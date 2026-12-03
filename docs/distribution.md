@@ -42,9 +42,9 @@ It checks that the current root package is still pure Python, the future native
 template is configured for PyO3 `abi3-py38`, and the wheel tag validator still
 rejects CPython-minor native tags such as `cp312-cp312`.
 
-PyPI publishing uses trusted publishing. The PyPI publisher entry must point to
-repository `dcc-mcp/adobepy`, workflow `.github/workflows/release.yml`, and
-environment `pypi`.
+PyPI publishing uses trusted publishing. Configure publisher entries for
+repository `dcc-mcp/adobepy`, workflows `.github/workflows/release-please.yml`
+and `.github/workflows/release.yml`, and environment `pypi`.
 
 Keep repository-level GitHub Actions workflow permissions at read-only by
 default. The release workflow grants `id-token: write` only on the PyPI publish
@@ -71,9 +71,8 @@ imports the public facades, including:
 from adobe.photoshop import Photoshop
 ```
 
-For the first PyPI release, create a GitHub release such as `v0.1.0` from the
-commit that has passed CI. The `release.yml` workflow publishes only after the
-GitHub release is published, or after a manual workflow dispatch explicitly sets
+Release Please creates releases and runs the automatic publisher. The separate
+`release.yml` workflow is manually dispatched and publishes to PyPI only when
 `publish_to_pypi=true`.
 
 Manual backfill for an existing tag:
@@ -90,7 +89,7 @@ PyPI trusted publisher configuration:
 | --- | --- |
 | Repository owner | `dcc-mcp` |
 | Repository name | `adobepy` |
-| Workflow | `release.yml` |
+| Workflow | `release-please.yml` (automatic), `release.yml` (manual) |
 | Environment | `pypi` |
 
 The `pypi` GitHub environment should require reviewer approval for production

@@ -43,10 +43,10 @@ rebuilds them before packaging. Run `npm run uxp:build` and `npm run cep:build`
 before using `install-bridge` directly from a source checkout.
 
 The distribution name is `adobepy` and the import name is `adobe`. The PyPI
-wheel carries the SDK and the `python -m adobe` entry point; the broker
-executable and bridge templates ship in the platform bundle on GitHub
-Releases. Run `python -m adobe doctor` to see which parts are present and where
-to obtain the missing ones.
+wheel carries the SDK, built bridge templates, and the `python -m adobe` entry
+point. The Windows runtime bundle on GitHub Releases supplies the broker and
+bootstrap helper as well. Run `python -m adobe doctor` to see which parts are
+present and where to obtain the missing ones.
 
 Installation, standalone use, broker startup, bridge loading, and
 troubleshooting are documented in [`install.md`](install.md).
@@ -65,7 +65,7 @@ Build a redistributable Windows package:
 vx just package
 ```
 
-The archive is written to `dist/adobepy-0.1.0-windows-x64.zip` with a sibling
+The archive is written to `dist/adobepy-<version>-windows-x64.zip` with a sibling
 SHA256 file. Usage and packaging notes are in `docs/usage.md` and
 `docs/distribution-contract.md`. Architecture boundaries and Adobe API source tracking
 are documented in `docs/architecture.md`, `docs/api-sources.md`, and

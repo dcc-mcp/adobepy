@@ -67,9 +67,10 @@ permissions:
 py3-none-any
 ```
 
-The CI gate at `scripts/check_wheel_compat.py` rejects any wheel that is not
-`py3-none-any`. If a future Phase adds a native extension, the ABI floor must be
-`cp38-abi3-*`. That guard is enforced by `scripts/check_native_abi3_config.py`.
+The CI gate at `scripts/check_wheel_compat.py` accepts `py3-none-any` or a
+native `cp38-abi3-*` wheel. If a future phase adds a native extension, the ABI
+floor must be `cp38-abi3-*`. The template guard is enforced by
+`scripts/check_native_abi3_config.py`.
 
 ### What is installed
 
@@ -180,8 +181,9 @@ named `adobepy-windows-x64`.
 
 `release-please.yml` is the sole publisher of the macOS and Linux standalone
 assets. `release.yml` is the manual rebuild path (`workflow_dispatch` with an
-explicit `release_tag`); it can upload Windows assets to that release, and has
-no macOS or Linux standalone jobs.
+explicit `release_tag`); it can upload the Windows runtime and a Windows
+standalone interpreter to that release. Availability depends on the assets
+actually attached to each release.
 
 ### Version scheme
 
@@ -222,7 +224,7 @@ Built by the `standalone-package` matrix in `release-please.yml`, on
 `macos-latest` and `ubuntu-latest` respectively. Each leg builds the wheel, runs
 `pyoxidizer build`, asserts the runner architecture, packages the `install`
 directory as a zip plus sha256, and then smoke-tests the interpreter in the
-build directory before uploading. The archive is not extracted for this smoke.
+extracted archive after checksum verification before uploading.
 
 The smoke test runs:
 
@@ -239,9 +241,9 @@ reachable. The Linux archive therefore carries no claim of Photoshop support.
 
 | Runtime id | Status |
 | --- | --- |
-| `macos-arm64` | Built by `release-please.yml`; not yet published (no release has cut it) |
-| `linux-x64` | Built by `release-please.yml`; not yet published (no release has cut it) |
-| `windows-x64` | Published, as the Windows runtime bundle in section 2 |
+| `macos-arm64` | Standalone archive published in 0.14.2 |
+| `linux-x64` | Standalone archive published in 0.14.2 |
+| `windows-x64` | Runtime bundle published in 0.14.2; manual workflow can build a separate standalone archive |
 | macOS x86_64 | Not published |
 | Linux arm64 | Not published |
 

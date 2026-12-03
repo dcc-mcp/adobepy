@@ -2,9 +2,8 @@
 
 `adobepy` has two installable parts:
 
-- the Python SDK (`adobepy` on PyPI);
-- the local broker and Adobe bridge templates (the Windows GitHub Release
-  bundle).
+- the Python SDK and built bridge templates (`adobepy` on PyPI);
+- the local broker and bootstrap helper (the Windows GitHub Release bundle).
 
 Install only the SDK for offline development or tests. Install the runtime
 bundle as well when Python must communicate with Photoshop, InDesign, Premiere
@@ -30,7 +29,7 @@ Create an isolated environment and install the released SDK:
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install adobepy==0.5.2
+python -m pip install adobepy==0.14.2
 ~~~
 
 Verify the package without starting Adobe or a broker:
@@ -40,8 +39,9 @@ python -c "from adobe.photoshop import Photoshop; from adobe.indesign import InD
 ~~~
 
 This installation provides the Python facades and the `python -m adobe`
-helpers. It does not provide the `adobepy` broker executable or the Adobe
-bridge templates, so it cannot drive an Adobe host on its own.
+helpers and built bridge templates. It does not provide the native `adobepy`
+broker executable or bootstrap helper, so it cannot drive an Adobe host on its
+own.
 
 Verify what this installation can and cannot do:
 
@@ -70,7 +70,7 @@ Use this option for the complete supported Windows workflow.
 2. Verify the archive before extracting it:
 
    ~~~powershell
-   $zip = 'C:\Tools\adobepy-0.5.2-windows-x64.zip'
+   $zip = 'C:\Tools\adobepy-0.14.2-windows-x64.zip'
    $expected = (Get-Content "$zip.sha256").Split()[0].ToLowerInvariant()
    $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
    if ($actual -ne $expected) { throw 'SHA256 verification failed' }
@@ -81,7 +81,7 @@ Use this option for the complete supported Windows workflow.
 
    ~~~powershell
    Expand-Archive $zip -DestinationPath C:\Tools\adobepy -Force
-   Set-Location C:\Tools\adobepy\adobepy-0.5.2-windows-x64
+   Set-Location C:\Tools\adobepy\adobepy-0.14.2-windows-x64
    ~~~
 
 4. Install the SDK wheel and optionally add the broker directory to the user
@@ -146,8 +146,8 @@ and CEP for the last two. Use the Adobe UXP Developer Tool or the applicable CEP
 development workflow to load the copied directory into the matching Adobe
 application.
 
-A wheel-only install can run the same step through Python, for example on
-macOS and Linux where no broker binary is published:
+A wheel-only install can stage a bridge through Python, for example on macOS
+and Linux. The published standalone interpreters do not supply a broker:
 
 ~~~bash
 python -m adobe install-bridge photoshop \
@@ -179,15 +179,16 @@ See [`docs/usage.md`](docs/usage.md) for host examples and
 ## Option 3: Use the standalone Python interpreter
 
 The `adobepy-standalone-<version>-<platform>.zip` artifact contains an embedded
-Python interpreter with the `adobepy` SDK already installed. It does not contain
-the Rust broker or Adobe bridge templates.
+Python interpreter with the `adobepy` SDK already installed. The archives do
+not contain a separate bridge tree or the Rust broker.
 
-Extract the matching artifact and run Python code directly:
+The 0.14.2 release includes macOS arm64 and Linux x86_64 standalone archives.
+Extract the matching artifact and run Python code directly; for example, on
+Linux x86_64:
 
-~~~powershell
-Expand-Archive .\adobepy-standalone-0.5.2-windows-x64.zip -DestinationPath C:\Tools\adobepy-python
-Set-Location C:\Tools\adobepy-python
-.\adobepy-python.exe -c "from adobe.photoshop import Photoshop; print('standalone SDK import OK')"
+~~~bash
+unzip adobepy-standalone-0.14.2-linux-x64.zip -d ./adobepy-python
+./adobepy-python/adobepy-python -c "from adobe.photoshop import Photoshop; print('standalone SDK import OK')"
 ~~~
 
 Use the full Windows runtime bundle as well when the standalone interpreter
@@ -243,8 +244,8 @@ pyoxidizer build --path pyadobe --var ADOBEPY_WHEEL $wheel.FullName
 ### `adobepy` is not recognized
 
 `pip install adobepy` does not provide the `adobepy` executable. The PyPI wheel
-ships the Python SDK and the `python -m adobe` helpers; the broker executable
-and bridge templates ship in the Windows runtime bundle described in Option 2.
+ships the Python SDK, built bridge templates, and the `python -m adobe` helpers;
+the broker executable ships in the Windows runtime bundle described in Option 2.
 
 Run the Python entry point to see what is missing and where to get it:
 
@@ -266,7 +267,7 @@ interpreter and reinstall into that same environment:
 
 ~~~powershell
 python -c "import sys; print(sys.executable)"
-python -m pip install --force-reinstall adobepy==0.5.2
+python -m pip install --force-reinstall adobepy==0.14.2
 ~~~
 
 ### `No module named 'adobepy'` after installing `adobepy`
