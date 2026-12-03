@@ -91,7 +91,8 @@ finally:
 ```
 
 The helper first checks the configured broker URL. If it responds with HTTP
-200, the helper reuses it only when a token is configured. Otherwise it
+200, the helper reuses it only when a token is configured; without one it
+raises `RuntimeError` and does not start a child. If the URL is unhealthy, it
 locates the executable and starts a child broker. A successful health check
 does not establish broker or host identity; see section 3 before claiming
 that an adapter is directly usable.
