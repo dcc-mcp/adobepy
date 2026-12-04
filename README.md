@@ -9,6 +9,49 @@ or CEP/ExtendScript bridges.
 Adobe adapters. The public Python surface mirrors Adobe's JavaScript DOM where
 possible, while adding Pythonic aliases for agent and script ergonomics.
 
+## Install the CLI
+
+Install the official `dccmcp` CLI from the
+[dcc-mcp-cli repository](https://github.com/dcc-mcp/dcc-mcp-cli). Its installer
+places `dccmcp` on `PATH` and creates `dcc-mcp-cli` as a compatibility alias for
+existing scripts. The CLI follows its own release line; shared runtime
+contracts and libraries live in `dcc-mcp-core`.
+
+Linux and macOS:
+
+```bash
+curl -fL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+cat install-cli.sh
+sh ./install-cli.sh
+```
+
+Windows PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+Get-Content -Raw .\install-cli.ps1
+& .\install-cli.ps1
+```
+
+Verify the CLI and review the available adapter components:
+
+```bash
+dccmcp --version
+dccmcp list
+```
+
+Use `dccmcp marketplace search` and
+`dccmcp marketplace install <package_name> --dcc <dcc_name>` to enable Adobe
+adapter Skills from the official catalog. See the
+[CLI README](https://github.com/dcc-mcp/dcc-mcp-cli#install) and the
+[agent guide](https://dcc-mcp.github.io/agents) for current self-update and
+application-specific setup commands. Existing `dcc-mcp-cli` automation can
+keep using the compatibility alias after switching its installation source.
+
+The SDK and broker setup below remains the direct path for `adobepy`; the CLI
+manages the surrounding DCC MCP components and does not replace the Adobe
+runtime bundle or bridge loader.
+
 Implemented pieces:
 
 - Rust `adobepy` CLI with `broker`, `doctor`, `install-bridge`, and `repl`.
