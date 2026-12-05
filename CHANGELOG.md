@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.3](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.2...adobepy-v0.14.3) (2026-12-05)
+
+
+### Bug Fixes
+
+* update ws to resolve audit failure ([8ca6d59](https://github.com/dcc-mcp/adobepy/commit/8ca6d59d98fbb53b4ebdce1644cbdb11013a8a71))
+
+
+### Documentation
+
+* correct distribution and install contracts ([01567fb](https://github.com/dcc-mcp/adobepy/commit/01567fb2a34d2d660dca7eac817f000e05bfce2e))
+
 ## [0.14.2](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.1...adobepy-v0.14.2) (2026-11-19)
 
 
