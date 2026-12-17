@@ -633,7 +633,9 @@ async function testPremiereBridge() {
     duration: 30,
     enabled: true,
     selected: true,
-    typename: "TrackItem"
+    typename: "TrackItem",
+    getSpeed: () => 1.8,
+    isSpeedReversed: () => false
   };
   const audioClip = {
     id: "clip-a",
@@ -644,7 +646,9 @@ async function testPremiereBridge() {
     duration: 30,
     enabled: true,
     selected: false,
-    typename: "TrackItem"
+    typename: "TrackItem",
+    getSpeed: () => 0.5,
+    isSpeedReversed: () => true
   };
   const mediaItem = {
     id: "media-1",
@@ -867,7 +871,13 @@ async function testPremiereBridge() {
   assert.strictEqual(result(await rpc(env, "premiere", "project", "createSequence", [{ name: "DCC Intro" }])).name, "DCC Intro");
   assert.strictEqual(result(await rpc(env, "premiere", "sequence", "getVideoTracks", ["seq-1"]))[0].isTargeted, true);
   assert.strictEqual(result(await rpc(env, "premiere", "sequence", "getAudioTracks", ["seq-1"]))[0].isMuted, true);
-  assert.strictEqual(result(await rpc(env, "premiere", "track", "getClips", ["seq-1", "video", "v1"]))[0].mediaPath, "C:/media/shot.mov");
+  const videoClips = result(await rpc(env, "premiere", "track", "getClips", ["seq-1", "video", "v1"]));
+  assert.strictEqual(videoClips[0].mediaPath, "C:/media/shot.mov");
+  assert.strictEqual(videoClips[0].speed, 1.8);
+  assert.strictEqual(videoClips[0].speedReversed, false);
+  const audioClips = result(await rpc(env, "premiere", "track", "getClips", ["seq-1", "audio", "a1"]));
+  assert.strictEqual(audioClips[0].speed, 0.5);
+  assert.strictEqual(audioClips[0].speedReversed, true);
   assert.strictEqual(result(await rpc(env, "premiere", "clip", "getSelected", ["seq-1"]))[0].isSelected, true);
   assert.strictEqual(result(await rpc(env, "premiere", "marker", "getMarkers", ["seq-1"]))[0].comments, "cut here");
   const created = result(await rpc(env, "premiere", "marker", "create", ["seq-1", { name: "Review", start: 42, comments: "check" }]));

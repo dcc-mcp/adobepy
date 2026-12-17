@@ -179,6 +179,8 @@
         {"name": "in_point", "type": "Any"},
         {"name": "out_point", "type": "Any"},
         {"name": "duration", "type": "Any"},
+        {"name": "speed", "type": "float | None"},
+        {"name": "speed_reversed", "type": "bool | None"},
         {"name": "is_enabled", "type": "bool | None"},
         {"name": "is_selected", "type": "bool | None"},
         {"name": "typename", "type": "str | None"}

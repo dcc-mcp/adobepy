@@ -1358,6 +1358,20 @@ class ClipProxy:
         return self._payload.get("duration")
 
     @property
+    def speed(self) -> float | None:
+        """Playback speed as a multiplier (1.0 = normal); read-only, Premiere's UXP API has no speed setter."""
+        return self._payload.get("speed")
+
+    @property
+    def speed_reversed(self) -> bool | None:
+        payload = self._payload
+        return payload.get("speedReversed") if "speedReversed" in payload else payload.get("speed_reversed")
+
+    @property
+    def speedReversed(self) -> bool | None:
+        return self.speed_reversed
+
+    @property
     def is_enabled(self) -> bool | None:
         return self._payload.get("isEnabled")
 
