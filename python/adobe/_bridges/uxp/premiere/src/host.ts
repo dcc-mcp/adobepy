@@ -137,7 +137,9 @@ async function createSequence(request: RpcRequest) {
   const create = property<Callable>(project, "createSequence");
   if (presetPath && createWithPreset) return serializeSequence(await maybePromise(createWithPreset.call(project, name, presetPath)));
   if (!create) unavailable("Premiere project.createSequence");
-  return serializeSequence(await maybePromise(create.call(project, name, presetPath)));
+  // Premiere rejects an explicit undefined preset ("Illegal Parameter type"): omit the argument when absent.
+  const created = presetPath ? create.call(project, name, presetPath) : create.call(project, name);
+  return serializeSequence(await maybePromise(created));
 }
 
 async function editProjectItem(request: RpcRequest, overwrite: boolean) {
