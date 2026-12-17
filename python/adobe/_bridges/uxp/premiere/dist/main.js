@@ -916,6 +916,8 @@
       inPoint: serializeTime(await readValue(clip, "getInPoint", "inPoint")),
       outPoint: serializeTime(await readValue(clip, "getOutPoint", "outPoint")),
       duration: serializeTime(await readValue(clip, "getDuration", "duration")),
+      speed: asNumber(await readValue(clip, "getSpeed", "speed")),
+      speedReversed: booleanValue(await readValue(clip, "isSpeedReversed", "speedReversed")),
       isEnabled,
       isSelected: booleanValue(await readValue(clip, "getIsSelected", "isSelected", "selected")),
       typename: asString(property(clip, "typename")) ?? asString(property(clip, "typeName"))

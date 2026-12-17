@@ -1154,6 +1154,22 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(clip.id_source, "native")
         self.assertEqual(clip.idSource, "native")
 
+    def test_premiere_clip_speed(self):
+        clip = ClipProxy({"id": "c1", "speed": 1.5, "speedReversed": True})
+        self.assertEqual(clip.speed, 1.5)
+        self.assertIs(clip.speed_reversed, True)
+        self.assertIs(clip.speedReversed, True)
+
+        snake = ClipProxy({"id": "c2", "speed": 0.5, "speed_reversed": False})
+        self.assertEqual(snake.speed, 0.5)
+        self.assertIs(snake.speed_reversed, False)
+        self.assertIs(snake.speedReversed, False)
+
+        empty = ClipProxy({"id": "c3"})
+        self.assertIsNone(empty.speed)
+        self.assertIsNone(empty.speed_reversed)
+        self.assertIsNone(empty.speedReversed)
+
     def test_photoshop_contract(self):
         client = CapturingClient()
         app = Photoshop(client=client)
