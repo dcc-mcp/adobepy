@@ -90,7 +90,12 @@ finally:
     broker.stop()
 ```
 
-After locating `adobepy.exe`, the helper starts the broker as a child process.
+The helper first checks the configured broker URL. If it responds with HTTP
+200, the helper reuses it only when a token is configured; without one it
+raises `RuntimeError` and does not start a child. If the URL is unhealthy, it
+locates the executable and starts a child broker. A successful health check
+does not establish broker or host identity; see section 3 before claiming
+that an adapter is directly usable.
 
 Bootstrap work performed by the broker uses a different executable,
 `adobepy-bootstrap-helper.exe`. It is an internal fixed sibling of
@@ -122,12 +127,11 @@ Automated installers should pass the token through `ADOBEPY_TOKEN` or
 
 ### 2.3 Lifecycle Ownership
 
-The DCC MCP adapter **owns** the broker process lifecycle. Specifically:
-
-- The adapter spawns the broker as a managed subprocess.
-- The adapter sends `Ctrl+C` (or terminates) on shutdown.
-- The adapter must not start multiple broker instances for the same port.
-- If the broker exits unexpectedly, the adapter may restart it.
+The returned handle owns only a process started by that call. `stop()`
+terminates that child, and kills it if it does not exit within the timeout.
+For a reused broker the handle has no child process, so `stop()` leaves that
+broker running. Coordinate callers that may start a broker on the same port;
+the helper does not provide a cross-process startup lock.
 
 ### 2.4 Port Allocation
 
