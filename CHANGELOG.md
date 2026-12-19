@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.4](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.3...adobepy-v0.14.4) (2026-12-19)
+
+
+### Documentation
+
+* clarify broker process ownership ([ec50702](https://github.com/dcc-mcp/adobepy/commit/ec50702366827af3d7bd81fcfb8720266f1e39e7))
+
 ## [0.14.3](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.2...adobepy-v0.14.3) (2026-12-12)
 
 
