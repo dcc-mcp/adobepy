@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.5](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.4...adobepy-v0.14.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **premiere:** omit undefined presetPath in createSequence ([#126](https://github.com/dcc-mcp/adobepy/issues/126)) ([de5b1bd](https://github.com/dcc-mcp/adobepy/commit/de5b1bdef5df854604ed61f68b49535f28eb234d))
+
 ## [0.14.4](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.3...adobepy-v0.14.4) (2026-12-19)
 
 
