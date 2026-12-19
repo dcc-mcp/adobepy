@@ -720,7 +720,9 @@ async function testPremiereBridge() {
       events.push({ kind: "project.saveAs", path });
       this.path = path;
     },
-    createSequence(name) {
+    createSequence(name, ...rest) {
+      // Premiere rejects an explicit undefined preset argument ("Illegal Parameter type").
+      if (rest.length && rest[0] === undefined) throw new Error("Illegal Parameter type");
       const created = { ...sequence, id: `seq-${this.sequences.length + 1}`, sequenceId: `sequence-${this.sequences.length + 1}`, name };
       this.sequences.push(created);
       events.push({ kind: "project.createSequence", name });

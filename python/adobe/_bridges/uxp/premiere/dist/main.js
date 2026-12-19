@@ -598,7 +598,8 @@
     const create = property(project, "createSequence");
     if (presetPath && createWithPreset) return serializeSequence(await maybePromise(createWithPreset.call(project, name, presetPath)));
     if (!create) unavailable("Premiere project.createSequence");
-    return serializeSequence(await maybePromise(create.call(project, name, presetPath)));
+    const created = presetPath ? create.call(project, name, presetPath) : create.call(project, name);
+    return serializeSequence(await maybePromise(created));
   }
   async function editProjectItem(request, overwrite) {
     const sequence = await requireSequence(request.args?.[0]);
