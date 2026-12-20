@@ -715,8 +715,8 @@ async function testPremiereBridge() {
       return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 };
     },
     getMedia: async () => ({ start: Promise.resolve({ seconds: 0, add: (d) => ({ seconds: d.seconds, mark: "media-end" }) }), duration: Promise.resolve({ seconds: 4 }) }),
-    createSetInOutPointsAction: (inPoint, outPoint) => {
-      if (mediaItem.failRestore && inPoint && inPoint.mark === "previous-in") {
+    createSetInOutPointsAction(inPoint, outPoint) {
+      if ((this.failRestore || (this.id === "media-1" && mediaItem.failRestore)) && inPoint && inPoint.mark === "previous-in") {
         throw new Error("Simulated restore failure");
       }
       return { kind: "item.inOut", inPoint, outPoint };
@@ -936,13 +936,12 @@ async function testPremiereBridge() {
               return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack, usedMarks };
             },
             createOverwriteItemAction(item, time, videoTrack, audioTrack) {
-              if (item.id === "media-1") {
-                if (mediaItem.failOverwriteOnce) {
-                  mediaItem.failOverwriteOnce = false;
+              if (item.failOverwriteOnce || (item.id === "media-1" && mediaItem.failOverwriteOnce)) {
+                  if (item.failOverwriteOnce) item.failOverwriteOnce = false;
+                  else mediaItem.failOverwriteOnce = false;
                   throw new Error("Simulated one-shot overwrite failure");
-                }
-                if (mediaItem.failOverwrite) throw new Error("Simulated overwrite failure");
               }
+              if (item.failOverwrite || (item.id === "media-1" && mediaItem.failOverwrite)) throw new Error("Simulated overwrite failure");
               const usedMarks = mediaItem.statefulMarks && item.id === "media-1"
                 ? { inPoint: mediaItem.currentIn, outPoint: mediaItem.currentOut }
                 : undefined;
@@ -1768,25 +1767,33 @@ async function testPremiereBridge() {
     const collisionLegacyProj = { guid: sharedGuid2, path: "/projects/legacy.prproj" };
     const collisionLegacyItem = makeCopyItem(collisionLegacyProj, {
       id: "media-collision",
-      currentIn: { seconds: 0 },
-      currentOut: { seconds: 4 }
+      currentIn: { seconds: 0, mark: "previous-in" },
+      currentOut: { seconds: 4, mark: "previous-out" }
     });
     project.path = collisionLegacyProj.path;
     binItem.children = [collisionLegacyItem];
     mediaItem.statefulMarks = true;
     mediaItem.currentIn = { seconds: 0, mark: "collision-in" };
     mediaItem.currentOut = { seconds: 4, mark: "collision-out" };
-    mediaItem.failOverwriteOnce = true;
-    mediaItem.failRestore = true;
+    collisionLegacyItem.failOverwriteOnce = true;
+    collisionLegacyItem.failRestore = true;
     assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-collision", time: 16, sourceIn: 1, sourceOut: 2 }])).code, -32004);
-    mediaItem.failOverwriteOnce = false;
-    mediaItem.failRestore = false;
+    collisionLegacyItem.failOverwriteOnce = false;
+    collisionLegacyItem.failRestore = false;
     project.path = "";
     assert.strictEqual(result(await rpc(env, "premiere", "project", "saveAs", [newlySavedProjObj.path])).path, newlySavedProjObj.path);
     const collisionPathlessItem = makeCopyItem(pathlessProjObj2, { id: "media-collision", currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
     project.path = "";
     binItem.children = [collisionPathlessItem];
-    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 16 }])).edited, true);
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 16 }])).code, -32004);
+    project.path = collisionLegacyProj.path;
+    collisionLegacyItem.currentIn = { seconds: 0 };
+    collisionLegacyItem.currentOut = { seconds: 4 };
+    binItem.children = [collisionLegacyItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 17 }])).edited, true);
+    project.path = "";
+    binItem.children = [collisionPathlessItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 18 }])).edited, true);
 
     const newlySavedItem = makeCopyItem(newlySavedProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
     project.path = newlySavedProjObj.path;
