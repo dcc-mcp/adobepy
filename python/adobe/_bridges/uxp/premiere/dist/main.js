@@ -479,6 +479,9 @@
   var COLLECTION_LIMIT = 1e4;
   var TICKS_PER_SECOND = 254016e6;
   var projectEditTail = Promise.resolve();
+  var editRequestCounter = 0;
+  var taintedProjectItemsByKey = /* @__PURE__ */ new Map();
+  var taintedProjectItemsByRef = /* @__PURE__ */ new WeakMap();
   async function withProjectEditLock(fn) {
     const previous = projectEditTail;
     let release;
@@ -676,6 +679,7 @@
     return serializeSequence(await maybePromise(created));
   }
   async function editProjectItem(request, overwrite) {
+    const requestSeq = ++editRequestCounter;
     const sequence = await requireSequence(request.args?.[0]);
     const payload = isObject(request.args?.[1]) ? request.args?.[1] : {};
     const item = await requireProjectItem(property(payload, "projectItem") ?? property(payload, "project_item"));
@@ -696,6 +700,8 @@
     const ranged = sourceIn !== void 0 || sourceOut !== void 0;
     if (!ranged && !scaleToFrameSize) {
       await withProjectEditLock(async () => {
+        const itemKeys = await projectItemTaintKeys(item);
+        await assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere);
         await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
       });
       const readback2 = await readBackAfterEdit(sequence, item);
@@ -712,6 +718,8 @@
     if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
     const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
     await withProjectEditLock(async () => {
+      const itemKeys = await projectItemTaintKeys(item);
+      await assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere);
       let previousIn = { kind: "unset" };
       let previousOut = { kind: "unset" };
       let rangeIn = sourceIn;
@@ -720,33 +728,9 @@
       let bothUnset = false;
       let singleIn = false;
       if (ranged) {
-        const mediaTypeEnum = property(property(premiere, "Constants") ?? property(premiere, "constants"), "MediaType");
-        const videoType = property(mediaTypeEnum, "VIDEO");
-        const audioType = property(mediaTypeEnum, "AUDIO");
-        const mediaTargets = [];
-        if (videoType !== void 0) mediaTargets.push({ label: "video", value: videoType });
-        if (audioType !== void 0) mediaTargets.push({ label: "audio", value: audioType });
-        if (!mediaTargets.length) mediaTargets.push({ label: "default", value: void 0 });
-        const readings = [];
-        const unknownDetails = [];
-        for (const target of mediaTargets) {
-          const inState = await readMarkState(clipItem, "getInPoint", "inPoint", target.value);
-          const outState = await readMarkState(clipItem, "getOutPoint", "outPoint", target.value);
-          if (inState.kind === "unknown") unknownDetails.push(`${target.label} inPoint: ${inState.reason}`);
-          if (outState.kind === "unknown") unknownDetails.push(`${target.label} outPoint: ${outState.reason}`);
-          readings.push({ label: target.label, inState, outState });
-        }
-        if (unknownDetails.length) {
-          unavailable(`Premiere project item marks could not be read (${unknownDetails.join("; ")})`);
-        }
-        if (readings.length === 2) {
-          const [videoReading, audioReading] = readings;
-          if (!markStatesEqual(videoReading.inState, audioReading.inState) || !markStatesEqual(videoReading.outState, audioReading.outState)) {
-            unavailable("Premiere project item video and audio marks differ and cannot be restored separately");
-          }
-        }
-        previousIn = readings[0].inState;
-        previousOut = readings[0].outState;
+        const currentMarks = await readItemMarkStates(clipItem, premiere);
+        previousIn = currentMarks.inState;
+        previousOut = currentMarks.outState;
         bothSet = previousIn.kind === "set" && previousOut.kind === "set";
         bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
         singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
@@ -796,6 +780,12 @@
             await executeProjectActions(project, restoreActions, commandName);
             notes.push("temporary project item marks were restored");
           } catch (restoreError) {
+            markProjectItemTainted(item, itemKeys, {
+              reason: errorMessage(restoreError),
+              expectedIn: previousIn,
+              expectedOut: previousOut,
+              taintedAfterSeq: editRequestCounter
+            });
             notes.push(
               `failed to restore temporary project item marks (${errorMessage(restoreError)}); temporary marks may remain on the item, so inspect the project before retrying`
             );
@@ -878,6 +868,94 @@
       projectItem: serializedItem,
       ...warnings.length ? { readbackWarnings: warnings } : {}
     };
+  }
+  async function projectItemTaintKeys(item) {
+    const keys = [];
+    const id = await projectItemId(item);
+    if (id !== void 0 && id !== null && String(id) !== "") keys.push(`id:${String(id)}`);
+    const treePath = asString(property(item, "treePath"));
+    if (treePath) keys.push(`tree:${treePath}`);
+    if (!keys.length) {
+      const mediaPath = await projectItemMediaPath(item);
+      if (mediaPath) keys.push(`media:${mediaPath}`);
+      const name = asString(property(item, "name"));
+      if (name) keys.push(`name:${name}`);
+    }
+    return Array.from(new Set(keys));
+  }
+  function getTaintedMarkState(item, keys) {
+    for (const key of keys) {
+      const found = taintedProjectItemsByKey.get(key);
+      if (found) return found;
+    }
+    if (isObject(item)) return taintedProjectItemsByRef.get(item);
+    return void 0;
+  }
+  function markProjectItemTainted(item, keys, state) {
+    for (const key of keys) taintedProjectItemsByKey.set(key, state);
+    if (isObject(item)) taintedProjectItemsByRef.set(item, state);
+  }
+  function clearTaintedMarkState(item, keys) {
+    for (const key of keys) taintedProjectItemsByKey.delete(key);
+    if (isObject(item)) taintedProjectItemsByRef.delete(item);
+  }
+  async function readItemMarkStates(clipItem, premiere) {
+    const mediaTypeEnum = property(property(premiere, "Constants") ?? property(premiere, "constants"), "MediaType");
+    const videoType = property(mediaTypeEnum, "VIDEO");
+    const audioType = property(mediaTypeEnum, "AUDIO");
+    const mediaTargets = [];
+    if (videoType !== void 0) mediaTargets.push({ label: "video", value: videoType });
+    if (audioType !== void 0) mediaTargets.push({ label: "audio", value: audioType });
+    if (!mediaTargets.length) mediaTargets.push({ label: "default", value: void 0 });
+    const readings = [];
+    const unknownDetails = [];
+    for (const target of mediaTargets) {
+      const inState = await readMarkState(clipItem, "getInPoint", "inPoint", target.value);
+      const outState = await readMarkState(clipItem, "getOutPoint", "outPoint", target.value);
+      if (inState.kind === "unknown") unknownDetails.push(`${target.label} inPoint: ${inState.reason}`);
+      if (outState.kind === "unknown") unknownDetails.push(`${target.label} outPoint: ${outState.reason}`);
+      readings.push({ label: target.label, inState, outState });
+    }
+    if (unknownDetails.length) {
+      unavailable(`Premiere project item marks could not be read (${unknownDetails.join("; ")})`);
+    }
+    if (readings.length === 2) {
+      const [videoReading, audioReading] = readings;
+      if (!markStatesEqual(videoReading.inState, audioReading.inState) || !markStatesEqual(videoReading.outState, audioReading.outState)) {
+        unavailable("Premiere project item video and audio marks differ and cannot be restored separately");
+      }
+    }
+    return { inState: readings[0].inState, outState: readings[0].outState };
+  }
+  async function assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere) {
+    const taint = getTaintedMarkState(item, itemKeys);
+    if (!taint) return;
+    if (requestSeq <= taint.taintedAfterSeq) {
+      unavailable(
+        `Premiere project item marks may remain modified after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
+      );
+    }
+    const clipItem = await castProjectItem(item, "ClipProjectItem");
+    if (!clipItem) {
+      unavailable(
+        `Premiere project item marks could not be verified after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
+      );
+    }
+    let current;
+    try {
+      current = await readItemMarkStates(clipItem, premiere);
+    } catch (verifyError) {
+      unavailable(
+        `Premiere project item marks could not be verified after a previous failed restore (${taint.reason}: ${errorMessage(verifyError)}); inspect and restore the item marks before retrying`
+      );
+    }
+    if (markStatesEqual(current.inState, taint.expectedIn) && markStatesEqual(current.outState, taint.expectedOut)) {
+      clearTaintedMarkState(item, itemKeys);
+      return;
+    }
+    unavailable(
+      `Premiere project item marks still do not match their original values after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
+    );
   }
   function markStatesEqual(a, b) {
     if (a.kind === "unset" && b.kind === "unset") return true;
