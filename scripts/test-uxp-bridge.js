@@ -670,7 +670,14 @@ async function testPremiereBridge() {
       this.mediaFile = path;
       this.offline = false;
       return true;
-    }
+    },
+    marksSet: true,
+    getInPoint(mediaType) { return this.marksSet ? { seconds: 0, mark: "previous-in", mediaType } : { seconds: -400000 }; },
+    getOutPoint(mediaType) { return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 }; },
+    getMedia: async () => ({ start: Promise.resolve({ seconds: 0, add: (d) => ({ seconds: d.seconds, mark: "media-end" }) }), duration: Promise.resolve({ seconds: 4 }) }),
+    createSetInOutPointsAction: (inPoint, outPoint) => ({ kind: "item.inOut", inPoint, outPoint }),
+    createClearInOutPointsAction: () => ({ kind: "item.clearInOut" }),
+    createSetScaleToFrameSizeAction: () => ({ kind: "item.scaleToFrameSize" })
   };
   const binItem = {
     id: "bin-1",
@@ -816,6 +823,7 @@ async function testPremiereBridge() {
       },
       Exporter: exporter,
       ClipProjectItem: { cast: (item) => item.typename === "ClipProjectItem" ? item : undefined },
+      Constants: { MediaType: { VIDEO: "VIDEO", AUDIO: "AUDIO" } },
       TickTime: {
         TIME_INVALID: { seconds: -1 },
         createWithSeconds(seconds) {
@@ -835,6 +843,7 @@ async function testPremiereBridge() {
               return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack };
             },
             createOverwriteItemAction(item, time, videoTrack, audioTrack) {
+              if (mediaItem.failOverwrite) throw new Error("Simulated overwrite failure");
               return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack };
             }
           };
@@ -936,6 +945,47 @@ async function testPremiereBridge() {
   assert.strictEqual(overwritten.mode, "overwrite");
   assert.ok(events.some((event) => event.kind === "project.transaction" && event.actions[0].kind === "sequence.insert" && event.actions[0].time.seconds === 2.5));
   assert.ok(events.some((event) => event.kind === "project.transaction" && event.actions[0].kind === "sequence.overwrite" && event.actions[0].time.ticks === "254016000000"));
+  // Source range: marks are committed first (Premiere builds the edit from marks at creation time), then edit + restore.
+  const ranged = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 10, videoTrack: 1, sourceIn: 2, sourceOut: { ticks: "1016064000000" }, scaleToFrameSize: true }]));
+  assert.strictEqual(ranged.mode, "overwrite");
+  assert.strictEqual(ranged.scaleToFrameSize, true);
+  const [rangePrep, rangedTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
+  assert.deepStrictEqual(rangePrep.actions.map((action) => action.kind), ["item.scaleToFrameSize", "item.inOut"]);
+  assert.deepStrictEqual(rangedTx.actions.map((action) => action.kind), ["sequence.overwrite", "item.inOut"]);
+  assert.strictEqual(rangePrep.actions[1].inPoint.seconds, 2);
+  assert.strictEqual(rangePrep.actions[1].outPoint.ticks, "1016064000000");
+  assert.strictEqual(rangedTx.actions[0].time.seconds, 10);
+  assert.strictEqual(rangedTx.actions[1].inPoint.mark, "previous-in");
+  assert.strictEqual(rangedTx.actions[1].outPoint.mark, "previous-out");
+  // Open range runs to the media end (not the item's own out mark) and restores marks.
+  const insertedRange = result(await rpc(env, "premiere", "sequence", "insertProjectItem", ["seq-1", { projectItem: "media-1", time: 0, source_in: 1 }]));
+  assert.strictEqual(insertedRange.mode, "insert");
+  const [insertPrep, insertTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
+  assert.deepStrictEqual(insertPrep.actions.map((action) => action.kind), ["item.inOut"]);
+  assert.deepStrictEqual(insertTx.actions.map((action) => action.kind), ["sequence.insert", "item.inOut"]);
+  assert.strictEqual(insertPrep.actions[0].outPoint.mark, "media-end");
+  // Item without marks: open side comes from media, marks are cleared afterwards.
+  mediaItem.marksSet = false;
+  result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1 }]));
+  const [unmarkedPrep, unmarkedTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
+  assert.deepStrictEqual(unmarkedPrep.actions.map((action) => action.kind), ["item.inOut"]);
+  assert.deepStrictEqual(unmarkedTx.actions.map((action) => action.kind), ["sequence.overwrite", "item.clearInOut"]);
+  assert.strictEqual(unmarkedPrep.actions[0].outPoint.mark, "media-end");
+  mediaItem.marksSet = true;
+  // Invalid ranges are rejected before any transaction runs.
+  const txCountBeforeInvalid = events.filter((event) => event.kind === "project.transaction").length;
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 5, sourceOut: 2 }])).code, -32004);
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 3, sourceOut: 3 }])).code, -32004);
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeInvalid);
+  // If the edit fails after marks were committed, the previous marks are restored in a fallback transaction.
+  mediaItem.failOverwrite = true;
+  const txCountBeforeFail = events.filter((event) => event.kind === "project.transaction").length;
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 3 }])).code, -32004);
+  mediaItem.failOverwrite = false;
+  const failTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeFail);
+  assert.deepStrictEqual(failTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["item.inOut"]]);
+  assert.strictEqual(failTxs[1].actions[0].inPoint.mark, "previous-in");
+  assert.strictEqual(failTxs[1].actions[0].outPoint.mark, "previous-out");
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getManager")).isAMEInstalled, true);
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getPresets"))[0].path, "C:/presets/h264.epr");
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getExportFileExtension", [{ sequence: "seq-1", presetPath: "C:/presets/h264.epr" }])), "mp4");

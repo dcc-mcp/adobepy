@@ -203,6 +203,11 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
   const time = premiereTickTime(property(payload, "time") ?? 0);
   const videoTrack = asNumber(property(payload, "videoTrack") ?? property(payload, "video_track")) ?? 0;
   const audioTrack = asNumber(property(payload, "audioTrack") ?? property(payload, "audio_track")) ?? 0;
+  // Optional source range: the project item's in/out are set for the edit and restored (or cleared) afterwards, so
+  // the timeline clip uses that part of the media while the item keeps its own marks.
+  const sourceIn = optionalTickTime(firstDefined(payload, "sourceIn", "source_in", "inPoint", "in_point"));
+  const sourceOut = optionalTickTime(firstDefined(payload, "sourceOut", "source_out", "outPoint", "out_point"));
+  const scaleToFrameSize = booleanValue(firstDefined(payload, "scaleToFrameSize", "scale_to_frame_size")) === true;
   const premiere = premiereModule();
   const editorType = property(premiere, "SequenceEditor");
   const getEditor = property<Callable>(editorType, "getEditor");
@@ -210,11 +215,124 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
   const method = property<Callable>(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
   const project = await activeProject();
   if (!method) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
-  const createAction = () => overwrite
+  const createEdit = () => overwrite
     ? method.call(editor, item, time, videoTrack, audioTrack)
     : method.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
-  await executeProjectAction(project, createAction, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
-  return { edited: true, mode: overwrite ? "overwrite" : "insert", sequence: await serializeSequence(sequence), projectItem: await serializeProjectItem(item) };
+  const ranged = sourceIn !== undefined || sourceOut !== undefined;
+  if (!ranged && !scaleToFrameSize) {
+    await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
+    return { edited: true, mode: overwrite ? "overwrite" : "insert", sequence: await serializeSequence(sequence), projectItem: await serializeProjectItem(item) };
+  }
+  const clipItem = await castProjectItem(item, "ClipProjectItem");
+  if (!clipItem) unavailable("Premiere ClipProjectItem (source range / scale to frame size need a media clip)");
+  const setInOut = property<Callable>(clipItem, "createSetInOutPointsAction");
+  const clearInOut = property<Callable>(clipItem, "createClearInOutPointsAction");
+  const setScale = property<Callable>(clipItem, "createSetScaleToFrameSizeAction");
+  if (ranged && !setInOut) unavailable("Premiere ClipProjectItem.createSetInOutPointsAction");
+  if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
+  // UXP 25.6: getInPoint/getOutPoint take a media type and return a negative sentinel when no mark is set.
+  let previousIn: unknown;
+  let previousOut: unknown;
+  let rangeIn: unknown = sourceIn;
+  let rangeOut: unknown = sourceOut;
+  let hadMarks = false;
+  if (ranged) {
+    const videoType = property(property(property(premiere, "Constants"), "MediaType"), "VIDEO");
+    previousIn = await readMark(clipItem, "getInPoint", "inPoint", videoType);
+    previousOut = await readMark(clipItem, "getOutPoint", "outPoint", videoType);
+    hadMarks = isSetMark(previousIn) && isSetMark(previousOut);
+    if (!hadMarks && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+    // An open range runs to the media's start or end; the item's own marks are not used, so the result does not
+    // depend on hidden project state.
+    if (rangeIn === undefined || rangeOut === undefined) {
+      const bounds = await mediaBounds(clipItem);
+      if (rangeIn === undefined) rangeIn = bounds?.start;
+      if (rangeOut === undefined) rangeOut = bounds?.end;
+      if (rangeIn === undefined || rangeOut === undefined) unavailable("Premiere media start/duration (give both sourceIn and sourceOut)");
+    }
+    const order = compareTickTimes(rangeIn, rangeOut);
+    if (order !== undefined && order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
+  }
+  const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
+  // Two transactions: Premiere 25.6 builds the insert/overwrite action from the item's marks at creation time, so the
+  // marks must already be committed when that action is created (one compound action places the whole media).
+  const prepare: Array<() => unknown> = [];
+  if (scaleToFrameSize) prepare.push(() => setScale!.call(clipItem));
+  if (ranged) prepare.push(() => setInOut!.call(clipItem, rangeIn, rangeOut));
+  await executeProjectActions(project, prepare, commandName);
+  const restore = () => hadMarks ? setInOut!.call(clipItem, previousIn, previousOut) : clearInOut!.call(clipItem);
+  try {
+    await executeProjectActions(project, ranged ? [createEdit, restore] : [createEdit], commandName);
+  } catch (error) {
+    if (ranged) await executeProjectActions(project, [restore], commandName).catch(() => undefined);
+    throw error;
+  }
+  return {
+    edited: true,
+    mode: overwrite ? "overwrite" : "insert",
+    sourceIn: sourceIn === undefined ? undefined : serializeTime(sourceIn),
+    sourceOut: sourceOut === undefined ? undefined : serializeTime(sourceOut),
+    scaleToFrameSize,
+    sequence: await serializeSequence(sequence),
+    projectItem: await serializeProjectItem(item)
+  };
+}
+
+function firstDefined(payload: unknown, ...names: string[]): unknown {
+  for (const name of names) {
+    const value = property(payload, name);
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}
+
+function optionalTickTime(value: unknown) {
+  return value === undefined || value === null ? undefined : premiereTickTime(value);
+}
+
+function compareTickTimes(a: unknown, b: unknown): number | undefined {
+  const aTicks = asString(property(a, "ticks"));
+  const bTicks = asString(property(b, "ticks"));
+  if (aTicks !== undefined && bTicks !== undefined && /^-?\d+$/.test(aTicks) && /^-?\d+$/.test(bTicks)) {
+    const left = BigInt(aTicks);
+    const right = BigInt(bTicks);
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
+  const aSeconds = asNumber(property(a, "seconds"));
+  const bSeconds = asNumber(property(b, "seconds"));
+  if (aSeconds !== undefined && bSeconds !== undefined && Number.isFinite(aSeconds) && Number.isFinite(bSeconds)) {
+    return aSeconds < bSeconds ? -1 : aSeconds > bSeconds ? 1 : 0;
+  }
+  return undefined;
+}
+
+async function readMark(item: unknown, method: string, prop: string, mediaType: unknown) {
+  const getter = property<Callable>(item, method);
+  if (getter) {
+    try {
+      return await maybePromise(mediaType === undefined ? getter.call(item) : getter.call(item, mediaType));
+    } catch {
+      return undefined;
+    }
+  }
+  return property(item, prop);
+}
+
+function isSetMark(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  const seconds = asNumber(property(value, "seconds"));
+  return seconds === undefined || seconds >= 0;
+}
+
+async function mediaBounds(clipItem: unknown) {
+  const getMedia = property<Callable>(clipItem, "getMedia");
+  const media = getMedia ? await maybePromise(getMedia.call(clipItem)) : undefined;
+  if (!media) return undefined;
+  const start = await maybePromise(property(media, "start"));
+  const duration = await maybePromise(property(media, "duration"));
+  const add = property<Callable>(start, "add");
+  if (!start || !duration || !add) return undefined;
+  return { start, end: add.call(start, duration) };
 }
 
 function premiereTickTime(value: unknown) {
@@ -233,6 +351,11 @@ function premiereTickTime(value: unknown) {
 }
 
 async function executeProjectAction(project: unknown, createAction: () => unknown, commandName: string) {
+  await executeProjectActions(project, [createAction], commandName);
+}
+
+// All actions go into one compound action (one undo step); they are created inside the transaction, in order.
+async function executeProjectActions(project: unknown, createActions: Array<() => unknown>, commandName: string) {
   const execute = property<Callable>(project, "executeTransaction");
   if (!execute) unavailable("Premiere project.executeTransaction");
   let result: unknown;
@@ -240,7 +363,7 @@ async function executeProjectAction(project: unknown, createAction: () => unknow
     result = execute.call(project, (compound: unknown) => {
       const add = property<Callable>(compound, "addAction") ?? property<Callable>(compound, "add");
       if (!add) unavailable("Premiere compound action");
-      add.call(compound, createAction());
+      for (const createAction of createActions) add.call(compound, createAction());
     }, commandName);
   };
   const lockedAccess = property<Callable>(project, "lockedAccess");

@@ -1425,7 +1425,67 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(root.children[0].name, "Dailies")
         media_item = root.children[0].children[0]
         self.assertTrue(created_sequence.insert_project_item(media_item, time=1.5)["edited"])
+        plain_insert_payload = premiere_client.calls[-1]["args"][1]
+        self.assertNotIn("sourceIn", plain_insert_payload)
+        self.assertNotIn("sourceOut", plain_insert_payload)
+        self.assertNotIn("scaleToFrameSize", plain_insert_payload)
         self.assertEqual(created_sequence.overwrite_project_item(media_item)["mode"], "overwrite")
+        plain_overwrite_payload = premiere_client.calls[-1]["args"][1]
+        self.assertNotIn("sourceIn", plain_overwrite_payload)
+        self.assertNotIn("sourceOut", plain_overwrite_payload)
+        self.assertNotIn("scaleToFrameSize", plain_overwrite_payload)
+        self.assertTrue(
+            created_sequence.insert_project_item(
+                media_item,
+                time=2.0,
+                source_in=1.0,
+                source_out=3.5,
+                scale_to_frame_size=True,
+            )["edited"]
+        )
+        ranged_insert = premiere_client.calls[-1]["args"][1]
+        self.assertEqual(ranged_insert["sourceIn"], 1.0)
+        self.assertEqual(ranged_insert["sourceOut"], 3.5)
+        self.assertIs(ranged_insert["scaleToFrameSize"], True)
+        self.assertEqual(
+            created_sequence.insertProjectItem(
+                media_item,
+                time=2.5,
+                sourceIn=0.5,
+                sourceOut=2.5,
+                scaleToFrameSize=True,
+            )["mode"],
+            "insert",
+        )
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceIn"], 0.5)
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceOut"], 2.5)
+        self.assertIs(premiere_client.calls[-1]["args"][1]["scaleToFrameSize"], True)
+        self.assertEqual(
+            created_sequence.overwrite_project_item(
+                media_item,
+                time=4.0,
+                source_in=1.2,
+                source_out=4.2,
+                scale_to_frame_size=True,
+            )["mode"],
+            "overwrite",
+        )
+        ranged_overwrite = premiere_client.calls[-1]["args"][1]
+        self.assertEqual(ranged_overwrite["sourceIn"], 1.2)
+        self.assertEqual(ranged_overwrite["sourceOut"], 4.2)
+        self.assertIs(ranged_overwrite["scaleToFrameSize"], True)
+        self.assertEqual(
+            created_sequence.overwriteProjectItem(
+                media_item,
+                sourceIn=0.25,
+                sourceOut=1.75,
+                scaleToFrameSize=True,
+            )["mode"],
+            "overwrite",
+        )
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceIn"], 0.25)
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceOut"], 1.75)
+        self.assertIs(premiere_client.calls[-1]["args"][1]["scaleToFrameSize"], True)
         self.assertEqual(media_item.media_path, "C:/media/shot.mov")
         relinked = premiere.project.change_media_path(media_item, "C:/moved/shot.mov")
         self.assertEqual(relinked["mediaPath"], "C:/moved/shot.mov")

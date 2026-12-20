@@ -656,6 +656,9 @@
     const time = premiereTickTime(property(payload, "time") ?? 0);
     const videoTrack = asNumber(property(payload, "videoTrack") ?? property(payload, "video_track")) ?? 0;
     const audioTrack = asNumber(property(payload, "audioTrack") ?? property(payload, "audio_track")) ?? 0;
+    const sourceIn = optionalTickTime(firstDefined(payload, "sourceIn", "source_in", "inPoint", "in_point"));
+    const sourceOut = optionalTickTime(firstDefined(payload, "sourceOut", "source_out", "outPoint", "out_point"));
+    const scaleToFrameSize = booleanValue(firstDefined(payload, "scaleToFrameSize", "scale_to_frame_size")) === true;
     const premiere = premiereModule();
     const editorType = property(premiere, "SequenceEditor");
     const getEditor = property(editorType, "getEditor");
@@ -663,9 +666,111 @@
     const method = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
     const project = await activeProject();
     if (!method) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
-    const createAction = () => overwrite ? method.call(editor, item, time, videoTrack, audioTrack) : method.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
-    await executeProjectAction(project, createAction, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
-    return { edited: true, mode: overwrite ? "overwrite" : "insert", sequence: await serializeSequence(sequence), projectItem: await serializeProjectItem(item) };
+    const createEdit = () => overwrite ? method.call(editor, item, time, videoTrack, audioTrack) : method.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
+    const ranged = sourceIn !== void 0 || sourceOut !== void 0;
+    if (!ranged && !scaleToFrameSize) {
+      await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
+      return { edited: true, mode: overwrite ? "overwrite" : "insert", sequence: await serializeSequence(sequence), projectItem: await serializeProjectItem(item) };
+    }
+    const clipItem = await castProjectItem(item, "ClipProjectItem");
+    if (!clipItem) unavailable("Premiere ClipProjectItem (source range / scale to frame size need a media clip)");
+    const setInOut = property(clipItem, "createSetInOutPointsAction");
+    const clearInOut = property(clipItem, "createClearInOutPointsAction");
+    const setScale = property(clipItem, "createSetScaleToFrameSizeAction");
+    if (ranged && !setInOut) unavailable("Premiere ClipProjectItem.createSetInOutPointsAction");
+    if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
+    let previousIn;
+    let previousOut;
+    let rangeIn = sourceIn;
+    let rangeOut = sourceOut;
+    let hadMarks = false;
+    if (ranged) {
+      const videoType = property(property(property(premiere, "Constants"), "MediaType"), "VIDEO");
+      previousIn = await readMark(clipItem, "getInPoint", "inPoint", videoType);
+      previousOut = await readMark(clipItem, "getOutPoint", "outPoint", videoType);
+      hadMarks = isSetMark(previousIn) && isSetMark(previousOut);
+      if (!hadMarks && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+      if (rangeIn === void 0 || rangeOut === void 0) {
+        const bounds = await mediaBounds(clipItem);
+        if (rangeIn === void 0) rangeIn = bounds?.start;
+        if (rangeOut === void 0) rangeOut = bounds?.end;
+        if (rangeIn === void 0 || rangeOut === void 0) unavailable("Premiere media start/duration (give both sourceIn and sourceOut)");
+      }
+      const order = compareTickTimes(rangeIn, rangeOut);
+      if (order !== void 0 && order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
+    }
+    const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
+    const prepare = [];
+    if (scaleToFrameSize) prepare.push(() => setScale.call(clipItem));
+    if (ranged) prepare.push(() => setInOut.call(clipItem, rangeIn, rangeOut));
+    await executeProjectActions(project, prepare, commandName);
+    const restore = () => hadMarks ? setInOut.call(clipItem, previousIn, previousOut) : clearInOut.call(clipItem);
+    try {
+      await executeProjectActions(project, ranged ? [createEdit, restore] : [createEdit], commandName);
+    } catch (error) {
+      if (ranged) await executeProjectActions(project, [restore], commandName).catch(() => void 0);
+      throw error;
+    }
+    return {
+      edited: true,
+      mode: overwrite ? "overwrite" : "insert",
+      sourceIn: sourceIn === void 0 ? void 0 : serializeTime(sourceIn),
+      sourceOut: sourceOut === void 0 ? void 0 : serializeTime(sourceOut),
+      scaleToFrameSize,
+      sequence: await serializeSequence(sequence),
+      projectItem: await serializeProjectItem(item)
+    };
+  }
+  function firstDefined(payload, ...names) {
+    for (const name of names) {
+      const value = property(payload, name);
+      if (value !== void 0 && value !== null) return value;
+    }
+    return void 0;
+  }
+  function optionalTickTime(value) {
+    return value === void 0 || value === null ? void 0 : premiereTickTime(value);
+  }
+  function compareTickTimes(a, b) {
+    const aTicks = asString(property(a, "ticks"));
+    const bTicks = asString(property(b, "ticks"));
+    if (aTicks !== void 0 && bTicks !== void 0 && /^-?\d+$/.test(aTicks) && /^-?\d+$/.test(bTicks)) {
+      const left = BigInt(aTicks);
+      const right = BigInt(bTicks);
+      return left < right ? -1 : left > right ? 1 : 0;
+    }
+    const aSeconds = asNumber(property(a, "seconds"));
+    const bSeconds = asNumber(property(b, "seconds"));
+    if (aSeconds !== void 0 && bSeconds !== void 0 && Number.isFinite(aSeconds) && Number.isFinite(bSeconds)) {
+      return aSeconds < bSeconds ? -1 : aSeconds > bSeconds ? 1 : 0;
+    }
+    return void 0;
+  }
+  async function readMark(item, method, prop, mediaType) {
+    const getter = property(item, method);
+    if (getter) {
+      try {
+        return await maybePromise(mediaType === void 0 ? getter.call(item) : getter.call(item, mediaType));
+      } catch {
+        return void 0;
+      }
+    }
+    return property(item, prop);
+  }
+  function isSetMark(value) {
+    if (value === void 0 || value === null) return false;
+    const seconds = asNumber(property(value, "seconds"));
+    return seconds === void 0 || seconds >= 0;
+  }
+  async function mediaBounds(clipItem) {
+    const getMedia = property(clipItem, "getMedia");
+    const media = getMedia ? await maybePromise(getMedia.call(clipItem)) : void 0;
+    if (!media) return void 0;
+    const start = await maybePromise(property(media, "start"));
+    const duration = await maybePromise(property(media, "duration"));
+    const add = property(start, "add");
+    if (!start || !duration || !add) return void 0;
+    return { start, end: add.call(start, duration) };
   }
   function premiereTickTime(value) {
     const tickTime = property(premiereModule(), "TickTime");
@@ -682,6 +787,9 @@
     return createWithSeconds.call(tickTime, seconds);
   }
   async function executeProjectAction(project, createAction, commandName) {
+    await executeProjectActions(project, [createAction], commandName);
+  }
+  async function executeProjectActions(project, createActions, commandName) {
     const execute = property(project, "executeTransaction");
     if (!execute) unavailable("Premiere project.executeTransaction");
     let result;
@@ -689,7 +797,7 @@
       result = execute.call(project, (compound) => {
         const add = property(compound, "addAction") ?? property(compound, "add");
         if (!add) unavailable("Premiere compound action");
-        add.call(compound, createAction());
+        for (const createAction of createActions) add.call(compound, createAction());
       }, commandName);
     };
     const lockedAccess = property(project, "lockedAccess");
