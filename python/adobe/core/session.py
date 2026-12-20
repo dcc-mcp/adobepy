@@ -42,6 +42,20 @@ class HostSession:
             )
         return capabilities
 
+    def require_feature(self, feature: str) -> HostCapabilities:
+        capabilities = self.capabilities()
+        if capabilities is None:
+            raise CapabilityError(
+                f"no bridge capabilities are available for host '{self.host}' "
+                f"target '{getattr(self.client, 'target', 'default')}'"
+            )
+        if not capabilities.supports_feature(feature):
+            raise CapabilityError(
+                f"host '{self.host}' bridge does not support feature '{feature}'",
+                data={"host": self.host, "feature": feature, "target": capabilities.target},
+            )
+        return capabilities
+
     def runtime_identity(
         self, expected: RuntimeIdentityAttestation | None = None
     ) -> RuntimeIdentityAttestation:

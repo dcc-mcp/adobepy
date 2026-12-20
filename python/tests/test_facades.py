@@ -2,6 +2,7 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
+from adobe.core.errors import CapabilityError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
@@ -17,6 +18,56 @@ class CapturingClient:
     def __init__(self):
         self.calls = []
         self.async_calls = []
+        self.capability_features = None
+
+    def capabilities(self):
+        features = (
+            (
+                "project",
+                "sequence",
+                "track",
+                "clip",
+                "projectItem",
+                "bin",
+                "marker",
+                "encoder",
+                "export",
+                "structuredDom",
+                "sourceRangeEdit",
+                "scaleToFrameSizeEdit",
+            )
+            if self.capability_features is None
+            else tuple(self.capability_features)
+        )
+        return [
+            {
+                "target": self.target,
+                "capabilities": {
+                    "host": "premiere",
+                    "bridgeKind": "uxp",
+                    "bridgeVersion": "0.1.0",
+                    "hostVersion": "25.6",
+                    "namespaces": [
+                        "app",
+                        "project",
+                        "sequence",
+                        "track",
+                        "clip",
+                        "projectItem",
+                        "bin",
+                        "marker",
+                        "encoder",
+                        "export",
+                        "dom",
+                        "raw",
+                    ],
+                    "features": list(features),
+                    "methods": {
+                        "sequence": ["getVideoTracks", "getAudioTracks", "insertProjectItem", "overwriteProjectItem"],
+                    },
+                },
+            }
+        ]
 
     def call(self, host, namespace, method, args=None, options=None, target=None):
         self.calls.append({"host": host, "namespace": namespace, "method": method, "args": list(args or []), "options": options or {}})
@@ -2116,6 +2167,23 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(doc.exports.pdf("C:/out/poster.pdf").preset, "saveAs")
         self.assertEqual(doc.exports.save_as("C:/out/poster-copy.ai").format, "ai")
         self.assertEqual(doc.exports.saveAs("C:/out/poster-copy2.ai").path, "C:/out/poster-copy2.ai")
+
+    def test_premiere_source_range_requires_bridge_features(self):
+        client = CapturingClient()
+        client.capability_features = ("project", "sequence")
+        premiere = Premiere(client=client)
+        sequence = premiere.active_sequence
+        self.assertIsNotNone(sequence)
+        client.calls.clear()
+        with self.assertRaises(CapabilityError):
+            sequence.insert_project_item("media-1", time=1.0, source_in=0.5)
+        self.assertEqual(client.calls, [])
+        with self.assertRaises(CapabilityError):
+            sequence.overwrite_project_item("media-1", time=2.0, scale_to_frame_size=True)
+        self.assertEqual(client.calls, [])
+        self.assertTrue(sequence.insert_project_item("media-1", time=1.5)["edited"])
+        self.assertEqual(sequence.overwrite_project_item("media-1", time=2.0)["mode"], "overwrite")
+        self.assertEqual(len(client.calls), 2)
 
     def test_raw_session(self):
         client = CapturingClient()

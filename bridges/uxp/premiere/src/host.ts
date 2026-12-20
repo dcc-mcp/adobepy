@@ -6,6 +6,12 @@ import { asNumber, asString, evalJavaScript, isObject, maybePromise, optionalReq
 
 type Callable = (...args: unknown[]) => unknown;
 const COLLECTION_LIMIT = 10000;
+const TICKS_PER_SECOND = 254016000000;
+
+type MarkState =
+  | { kind: "set"; value: unknown }
+  | { kind: "unset" }
+  | { kind: "unknown"; reason: string };
 
 const domRuntime = new DomRuntime({
   roots(name) {
@@ -23,7 +29,7 @@ export const premiereAdapter: HostAdapter = {
       bridgeVersion: "0.1.0",
       hostVersion: premiereVersion(),
       namespaces: ["app", "project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-      features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom"],
+      features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit"],
       methods: {
         app: ["getVersion"],
         project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "importFiles", "open"],
@@ -226,22 +232,38 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
   const clipItem = await castProjectItem(item, "ClipProjectItem");
   if (!clipItem) unavailable("Premiere ClipProjectItem (source range / scale to frame size need a media clip)");
   const setInOut = property<Callable>(clipItem, "createSetInOutPointsAction");
+  const setInPoint = property<Callable>(clipItem, "createSetInPointAction");
+  const setOutPoint = property<Callable>(clipItem, "createSetOutPointAction");
   const clearInOut = property<Callable>(clipItem, "createClearInOutPointsAction");
   const setScale = property<Callable>(clipItem, "createSetScaleToFrameSizeAction");
   if (ranged && !setInOut) unavailable("Premiere ClipProjectItem.createSetInOutPointsAction");
   if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
   // UXP 25.6: getInPoint/getOutPoint take a media type and return a negative sentinel when no mark is set.
-  let previousIn: unknown;
-  let previousOut: unknown;
+  let previousIn: MarkState = { kind: "unset" };
+  let previousOut: MarkState = { kind: "unset" };
   let rangeIn: unknown = sourceIn;
   let rangeOut: unknown = sourceOut;
-  let hadMarks = false;
+  let bothSet = false;
+  let bothUnset = false;
+  let singleIn = false;
   if (ranged) {
     const videoType = property(property(property(premiere, "Constants"), "MediaType"), "VIDEO");
-    previousIn = await readMark(clipItem, "getInPoint", "inPoint", videoType);
-    previousOut = await readMark(clipItem, "getOutPoint", "outPoint", videoType);
-    hadMarks = isSetMark(previousIn) && isSetMark(previousOut);
-    if (!hadMarks && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+    previousIn = await readMarkState(clipItem, "getInPoint", "inPoint", videoType);
+    previousOut = await readMarkState(clipItem, "getOutPoint", "outPoint", videoType);
+    if (previousIn.kind === "unknown" || previousOut.kind === "unknown") {
+      const details = [
+        previousIn.kind === "unknown" ? `inPoint: ${previousIn.reason}` : undefined,
+        previousOut.kind === "unknown" ? `outPoint: ${previousOut.reason}` : undefined
+      ].filter(Boolean).join("; ");
+      unavailable(`Premiere project item marks could not be read (${details})`);
+    }
+    bothSet = previousIn.kind === "set" && previousOut.kind === "set";
+    bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
+    singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
+    const singleOut = previousIn.kind === "unset" && previousOut.kind === "set";
+    if (!bothSet && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+    if (singleIn && !setInPoint) unavailable("Premiere ClipProjectItem.createSetInPointAction (cannot restore single-ended inPoint mark)");
+    if (singleOut && !setOutPoint) unavailable("Premiere ClipProjectItem.createSetOutPointAction (cannot restore single-ended outPoint mark)");
     // An open range runs to the media's start or end; the item's own marks are not used, so the result does not
     // depend on hidden project state.
     if (rangeIn === undefined || rangeOut === undefined) {
@@ -251,7 +273,8 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
       if (rangeIn === undefined || rangeOut === undefined) unavailable("Premiere media start/duration (give both sourceIn and sourceOut)");
     }
     const order = compareTickTimes(rangeIn, rangeOut);
-    if (order !== undefined && order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
+    if (order === undefined) unavailable("Premiere source range (cannot compare sourceIn and sourceOut)");
+    if (order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
   }
   const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
   // Two transactions: Premiere 25.6 builds the insert/overwrite action from the item's marks at creation time, so the
@@ -260,11 +283,40 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
   if (scaleToFrameSize) prepare.push(() => setScale!.call(clipItem));
   if (ranged) prepare.push(() => setInOut!.call(clipItem, rangeIn, rangeOut));
   await executeProjectActions(project, prepare, commandName);
-  const restore = () => hadMarks ? setInOut!.call(clipItem, previousIn, previousOut) : clearInOut!.call(clipItem);
+  const restoreActions: Array<() => unknown> = [];
+  if (ranged) {
+    if (bothSet && previousIn.kind === "set" && previousOut.kind === "set") {
+      const savedIn = previousIn.value;
+      const savedOut = previousOut.value;
+      restoreActions.push(() => setInOut!.call(clipItem, savedIn, savedOut));
+    } else if (bothUnset) {
+      restoreActions.push(() => clearInOut!.call(clipItem));
+    } else if (singleIn && previousIn.kind === "set") {
+      const savedIn = previousIn.value;
+      restoreActions.push(() => clearInOut!.call(clipItem));
+      restoreActions.push(() => setInPoint!.call(clipItem, savedIn));
+    } else if (previousOut.kind === "set") {
+      const savedOut = previousOut.value;
+      restoreActions.push(() => clearInOut!.call(clipItem));
+      restoreActions.push(() => setOutPoint!.call(clipItem, savedOut));
+    }
+  }
   try {
-    await executeProjectActions(project, ranged ? [createEdit, restore] : [createEdit], commandName);
+    await executeProjectActions(project, ranged ? [createEdit, ...restoreActions] : [createEdit], commandName);
   } catch (error) {
-    if (ranged) await executeProjectActions(project, [restore], commandName).catch(() => undefined);
+    const notes: string[] = [];
+    if (scaleToFrameSize) notes.push("scaleToFrameSize was already committed in the first transaction");
+    if (ranged) {
+      try {
+        await executeProjectActions(project, restoreActions, commandName);
+        notes.push("temporary project item marks were restored");
+      } catch (restoreError) {
+        notes.push(
+          `failed to restore temporary project item marks (${errorMessage(restoreError)}); temporary marks may remain on the item, so inspect the project before retrying`
+        );
+      }
+    }
+    if (notes.length) unavailable(`${errorMessage(error)} (${notes.join("; ")})`);
     throw error;
   }
   return {
@@ -273,6 +325,8 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
     sourceIn: sourceIn === undefined ? undefined : serializeTime(sourceIn),
     sourceOut: sourceOut === undefined ? undefined : serializeTime(sourceOut),
     scaleToFrameSize,
+    transactionsCommitted: 2,
+    marksRestored: ranged,
     sequence: await serializeSequence(sequence),
     projectItem: await serializeProjectItem(item)
   };
@@ -290,6 +344,20 @@ function optionalTickTime(value: unknown) {
   return value === undefined || value === null ? undefined : premiereTickTime(value);
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function toTicks(value: unknown): bigint | undefined {
+  const ticks = asString(property(value, "ticks"));
+  if (ticks !== undefined && /^-?\d+$/.test(ticks)) return BigInt(ticks);
+  const seconds = asNumber(property(value, "seconds"));
+  if (seconds !== undefined && Number.isFinite(seconds)) {
+    return BigInt(Math.round(seconds * TICKS_PER_SECOND));
+  }
+  return undefined;
+}
+
 function compareTickTimes(a: unknown, b: unknown): number | undefined {
   const aTicks = asString(property(a, "ticks"));
   const bTicks = asString(property(b, "ticks"));
@@ -303,25 +371,42 @@ function compareTickTimes(a: unknown, b: unknown): number | undefined {
   if (aSeconds !== undefined && bSeconds !== undefined && Number.isFinite(aSeconds) && Number.isFinite(bSeconds)) {
     return aSeconds < bSeconds ? -1 : aSeconds > bSeconds ? 1 : 0;
   }
+  const left = toTicks(a);
+  const right = toTicks(b);
+  if (left !== undefined && right !== undefined) {
+    return left < right ? -1 : left > right ? 1 : 0;
+  }
   return undefined;
 }
 
-async function readMark(item: unknown, method: string, prop: string, mediaType: unknown) {
+async function readMarkState(item: unknown, method: string, prop: string, mediaType: unknown): Promise<MarkState> {
   const getter = property<Callable>(item, method);
   if (getter) {
     try {
-      return await maybePromise(mediaType === undefined ? getter.call(item) : getter.call(item, mediaType));
-    } catch {
-      return undefined;
+      const value = await maybePromise(mediaType === undefined ? getter.call(item) : getter.call(item, mediaType));
+      return isUnsetMark(value) ? { kind: "unset" } : { kind: "set", value };
+    } catch (error) {
+      return { kind: "unknown", reason: errorMessage(error) };
     }
   }
-  return property(item, prop);
+  if (isObject(item) && prop in item) {
+    try {
+      const value = property(item, prop);
+      return isUnsetMark(value) ? { kind: "unset" } : { kind: "set", value };
+    } catch (error) {
+      return { kind: "unknown", reason: errorMessage(error) };
+    }
+  }
+  return { kind: "unknown", reason: `missing ${method}/${prop}` };
 }
 
-function isSetMark(value: unknown): boolean {
-  if (value === undefined || value === null) return false;
+function isUnsetMark(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
   const seconds = asNumber(property(value, "seconds"));
-  return seconds === undefined || seconds >= 0;
+  if (seconds !== undefined && Number.isFinite(seconds) && seconds < 0) return true;
+  const ticks = asString(property(value, "ticks"));
+  if (ticks !== undefined && /^-?\d+$/.test(ticks) && BigInt(ticks) < BigInt(0)) return true;
+  return false;
 }
 
 async function mediaBounds(clipItem: unknown) {
@@ -363,7 +448,11 @@ async function executeProjectActions(project: unknown, createActions: Array<() =
     result = execute.call(project, (compound: unknown) => {
       const add = property<Callable>(compound, "addAction") ?? property<Callable>(compound, "add");
       if (!add) unavailable("Premiere compound action");
-      for (const createAction of createActions) add.call(compound, createAction());
+      for (const createAction of createActions) {
+        const action = createAction();
+        if (!action) unavailable("Premiere action creation failed");
+        if (add.call(compound, action) === false) unavailable("Premiere compound action addAction failed");
+      }
     }, commandName);
   };
   const lockedAccess = property<Callable>(project, "lockedAccess");

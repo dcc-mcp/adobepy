@@ -477,6 +477,7 @@
 
   // bridges/uxp/premiere/src/host.ts
   var COLLECTION_LIMIT = 1e4;
+  var TICKS_PER_SECOND = 254016e6;
   var domRuntime = new DomRuntime({
     roots(name) {
       if (name === "app" || name === "module" || name === "premierepro") return premiereModule();
@@ -492,7 +493,7 @@
         bridgeVersion: "0.1.0",
         hostVersion: premiereVersion(),
         namespaces: ["app", "project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-        features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom"],
+        features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit"],
         methods: {
           app: ["getVersion"],
           project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "importFiles", "open"],
@@ -675,21 +676,37 @@
     const clipItem = await castProjectItem(item, "ClipProjectItem");
     if (!clipItem) unavailable("Premiere ClipProjectItem (source range / scale to frame size need a media clip)");
     const setInOut = property(clipItem, "createSetInOutPointsAction");
+    const setInPoint = property(clipItem, "createSetInPointAction");
+    const setOutPoint = property(clipItem, "createSetOutPointAction");
     const clearInOut = property(clipItem, "createClearInOutPointsAction");
     const setScale = property(clipItem, "createSetScaleToFrameSizeAction");
     if (ranged && !setInOut) unavailable("Premiere ClipProjectItem.createSetInOutPointsAction");
     if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
-    let previousIn;
-    let previousOut;
+    let previousIn = { kind: "unset" };
+    let previousOut = { kind: "unset" };
     let rangeIn = sourceIn;
     let rangeOut = sourceOut;
-    let hadMarks = false;
+    let bothSet = false;
+    let bothUnset = false;
+    let singleIn = false;
     if (ranged) {
       const videoType = property(property(property(premiere, "Constants"), "MediaType"), "VIDEO");
-      previousIn = await readMark(clipItem, "getInPoint", "inPoint", videoType);
-      previousOut = await readMark(clipItem, "getOutPoint", "outPoint", videoType);
-      hadMarks = isSetMark(previousIn) && isSetMark(previousOut);
-      if (!hadMarks && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+      previousIn = await readMarkState(clipItem, "getInPoint", "inPoint", videoType);
+      previousOut = await readMarkState(clipItem, "getOutPoint", "outPoint", videoType);
+      if (previousIn.kind === "unknown" || previousOut.kind === "unknown") {
+        const details = [
+          previousIn.kind === "unknown" ? `inPoint: ${previousIn.reason}` : void 0,
+          previousOut.kind === "unknown" ? `outPoint: ${previousOut.reason}` : void 0
+        ].filter(Boolean).join("; ");
+        unavailable(`Premiere project item marks could not be read (${details})`);
+      }
+      bothSet = previousIn.kind === "set" && previousOut.kind === "set";
+      bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
+      singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
+      const singleOut = previousIn.kind === "unset" && previousOut.kind === "set";
+      if (!bothSet && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+      if (singleIn && !setInPoint) unavailable("Premiere ClipProjectItem.createSetInPointAction (cannot restore single-ended inPoint mark)");
+      if (singleOut && !setOutPoint) unavailable("Premiere ClipProjectItem.createSetOutPointAction (cannot restore single-ended outPoint mark)");
       if (rangeIn === void 0 || rangeOut === void 0) {
         const bounds = await mediaBounds(clipItem);
         if (rangeIn === void 0) rangeIn = bounds?.start;
@@ -697,18 +714,48 @@
         if (rangeIn === void 0 || rangeOut === void 0) unavailable("Premiere media start/duration (give both sourceIn and sourceOut)");
       }
       const order = compareTickTimes(rangeIn, rangeOut);
-      if (order !== void 0 && order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
+      if (order === void 0) unavailable("Premiere source range (cannot compare sourceIn and sourceOut)");
+      if (order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
     }
     const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
     const prepare = [];
     if (scaleToFrameSize) prepare.push(() => setScale.call(clipItem));
     if (ranged) prepare.push(() => setInOut.call(clipItem, rangeIn, rangeOut));
     await executeProjectActions(project, prepare, commandName);
-    const restore = () => hadMarks ? setInOut.call(clipItem, previousIn, previousOut) : clearInOut.call(clipItem);
+    const restoreActions = [];
+    if (ranged) {
+      if (bothSet && previousIn.kind === "set" && previousOut.kind === "set") {
+        const savedIn = previousIn.value;
+        const savedOut = previousOut.value;
+        restoreActions.push(() => setInOut.call(clipItem, savedIn, savedOut));
+      } else if (bothUnset) {
+        restoreActions.push(() => clearInOut.call(clipItem));
+      } else if (singleIn && previousIn.kind === "set") {
+        const savedIn = previousIn.value;
+        restoreActions.push(() => clearInOut.call(clipItem));
+        restoreActions.push(() => setInPoint.call(clipItem, savedIn));
+      } else if (previousOut.kind === "set") {
+        const savedOut = previousOut.value;
+        restoreActions.push(() => clearInOut.call(clipItem));
+        restoreActions.push(() => setOutPoint.call(clipItem, savedOut));
+      }
+    }
     try {
-      await executeProjectActions(project, ranged ? [createEdit, restore] : [createEdit], commandName);
+      await executeProjectActions(project, ranged ? [createEdit, ...restoreActions] : [createEdit], commandName);
     } catch (error) {
-      if (ranged) await executeProjectActions(project, [restore], commandName).catch(() => void 0);
+      const notes = [];
+      if (scaleToFrameSize) notes.push("scaleToFrameSize was already committed in the first transaction");
+      if (ranged) {
+        try {
+          await executeProjectActions(project, restoreActions, commandName);
+          notes.push("temporary project item marks were restored");
+        } catch (restoreError) {
+          notes.push(
+            `failed to restore temporary project item marks (${errorMessage(restoreError)}); temporary marks may remain on the item, so inspect the project before retrying`
+          );
+        }
+      }
+      if (notes.length) unavailable(`${errorMessage(error)} (${notes.join("; ")})`);
       throw error;
     }
     return {
@@ -717,6 +764,8 @@
       sourceIn: sourceIn === void 0 ? void 0 : serializeTime(sourceIn),
       sourceOut: sourceOut === void 0 ? void 0 : serializeTime(sourceOut),
       scaleToFrameSize,
+      transactionsCommitted: 2,
+      marksRestored: ranged,
       sequence: await serializeSequence(sequence),
       projectItem: await serializeProjectItem(item)
     };
@@ -731,36 +780,65 @@
   function optionalTickTime(value) {
     return value === void 0 || value === null ? void 0 : premiereTickTime(value);
   }
+  function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  function toTicks(value) {
+    const ticks = asString(property(value, "ticks"));
+    if (ticks !== void 0 && /^-?\d+$/.test(ticks)) return BigInt(ticks);
+    const seconds = asNumber(property(value, "seconds"));
+    if (seconds !== void 0 && Number.isFinite(seconds)) {
+      return BigInt(Math.round(seconds * TICKS_PER_SECOND));
+    }
+    return void 0;
+  }
   function compareTickTimes(a, b) {
     const aTicks = asString(property(a, "ticks"));
     const bTicks = asString(property(b, "ticks"));
     if (aTicks !== void 0 && bTicks !== void 0 && /^-?\d+$/.test(aTicks) && /^-?\d+$/.test(bTicks)) {
-      const left = BigInt(aTicks);
-      const right = BigInt(bTicks);
-      return left < right ? -1 : left > right ? 1 : 0;
+      const left2 = BigInt(aTicks);
+      const right2 = BigInt(bTicks);
+      return left2 < right2 ? -1 : left2 > right2 ? 1 : 0;
     }
     const aSeconds = asNumber(property(a, "seconds"));
     const bSeconds = asNumber(property(b, "seconds"));
     if (aSeconds !== void 0 && bSeconds !== void 0 && Number.isFinite(aSeconds) && Number.isFinite(bSeconds)) {
       return aSeconds < bSeconds ? -1 : aSeconds > bSeconds ? 1 : 0;
     }
+    const left = toTicks(a);
+    const right = toTicks(b);
+    if (left !== void 0 && right !== void 0) {
+      return left < right ? -1 : left > right ? 1 : 0;
+    }
     return void 0;
   }
-  async function readMark(item, method, prop, mediaType) {
+  async function readMarkState(item, method, prop, mediaType) {
     const getter = property(item, method);
     if (getter) {
       try {
-        return await maybePromise(mediaType === void 0 ? getter.call(item) : getter.call(item, mediaType));
-      } catch {
-        return void 0;
+        const value = await maybePromise(mediaType === void 0 ? getter.call(item) : getter.call(item, mediaType));
+        return isUnsetMark(value) ? { kind: "unset" } : { kind: "set", value };
+      } catch (error) {
+        return { kind: "unknown", reason: errorMessage(error) };
       }
     }
-    return property(item, prop);
+    if (isObject(item) && prop in item) {
+      try {
+        const value = property(item, prop);
+        return isUnsetMark(value) ? { kind: "unset" } : { kind: "set", value };
+      } catch (error) {
+        return { kind: "unknown", reason: errorMessage(error) };
+      }
+    }
+    return { kind: "unknown", reason: `missing ${method}/${prop}` };
   }
-  function isSetMark(value) {
-    if (value === void 0 || value === null) return false;
+  function isUnsetMark(value) {
+    if (value === void 0 || value === null) return true;
     const seconds = asNumber(property(value, "seconds"));
-    return seconds === void 0 || seconds >= 0;
+    if (seconds !== void 0 && Number.isFinite(seconds) && seconds < 0) return true;
+    const ticks = asString(property(value, "ticks"));
+    if (ticks !== void 0 && /^-?\d+$/.test(ticks) && BigInt(ticks) < BigInt(0)) return true;
+    return false;
   }
   async function mediaBounds(clipItem) {
     const getMedia = property(clipItem, "getMedia");
@@ -797,7 +875,11 @@
       result = execute.call(project, (compound) => {
         const add = property(compound, "addAction") ?? property(compound, "add");
         if (!add) unavailable("Premiere compound action");
-        for (const createAction of createActions) add.call(compound, createAction());
+        for (const createAction of createActions) {
+          const action = createAction();
+          if (!action) unavailable("Premiere action creation failed");
+          if (add.call(compound, action) === false) unavailable("Premiere compound action addAction failed");
+        }
       }, commandName);
     };
     const lockedAccess = property(project, "lockedAccess");

@@ -672,10 +672,31 @@ async function testPremiereBridge() {
       return true;
     },
     marksSet: true,
-    getInPoint(mediaType) { return this.marksSet ? { seconds: 0, mark: "previous-in", mediaType } : { seconds: -400000 }; },
-    getOutPoint(mediaType) { return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 }; },
+    inMark: undefined,
+    outMark: undefined,
+    throwInMark: false,
+    throwOutMark: false,
+    rejectRestoreAddAction: false,
+    failRestore: false,
+    getInPoint(mediaType) {
+      if (this.throwInMark) throw new Error("Simulated inPoint read failure");
+      if (this.inMark !== undefined) return this.inMark;
+      return this.marksSet ? { seconds: 0, mark: "previous-in", mediaType } : { seconds: -400000 };
+    },
+    getOutPoint(mediaType) {
+      if (this.throwOutMark) throw new Error("Simulated outPoint read failure");
+      if (this.outMark !== undefined) return this.outMark;
+      return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 };
+    },
     getMedia: async () => ({ start: Promise.resolve({ seconds: 0, add: (d) => ({ seconds: d.seconds, mark: "media-end" }) }), duration: Promise.resolve({ seconds: 4 }) }),
-    createSetInOutPointsAction: (inPoint, outPoint) => ({ kind: "item.inOut", inPoint, outPoint }),
+    createSetInOutPointsAction: (inPoint, outPoint) => {
+      if (mediaItem.failRestore && inPoint && inPoint.mark === "previous-in") {
+        throw new Error("Simulated restore failure");
+      }
+      return { kind: "item.inOut", inPoint, outPoint };
+    },
+    createSetInPointAction: (inPoint) => ({ kind: "item.setIn", inPoint }),
+    createSetOutPointAction: (outPoint) => ({ kind: "item.setOut", outPoint }),
     createClearInOutPointsAction: () => ({ kind: "item.clearInOut" }),
     createSetScaleToFrameSizeAction: () => ({ kind: "item.scaleToFrameSize" })
   };
@@ -751,7 +772,22 @@ async function testPremiereBridge() {
     },
     executeTransaction(callback, commandName) {
       const actions = [];
-      callback({ addAction(action) { actions.push(action); } });
+      callback({
+        addAction(action) {
+          if (
+            mediaItem.rejectRestoreAddAction &&
+            action &&
+            (action.kind === "item.clearInOut" ||
+              action.kind === "item.setIn" ||
+              action.kind === "item.setOut" ||
+              (action.kind === "item.inOut" && action.inPoint && action.inPoint.mark === "previous-in"))
+          ) {
+            return false;
+          }
+          actions.push(action);
+          return true;
+        }
+      });
       events.push({ kind: "project.transaction", commandName, actions });
     },
     getRootItem() {
@@ -874,6 +910,8 @@ async function testPremiereBridge() {
     }
   });
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
+  assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
+  assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("getActiveSequence"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("importFiles"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("createSequence"));
@@ -949,6 +987,8 @@ async function testPremiereBridge() {
   const ranged = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 10, videoTrack: 1, sourceIn: 2, sourceOut: { ticks: "1016064000000" }, scaleToFrameSize: true }]));
   assert.strictEqual(ranged.mode, "overwrite");
   assert.strictEqual(ranged.scaleToFrameSize, true);
+  assert.strictEqual(ranged.transactionsCommitted, 2);
+  assert.strictEqual(ranged.marksRestored, true);
   const [rangePrep, rangedTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
   assert.deepStrictEqual(rangePrep.actions.map((action) => action.kind), ["item.scaleToFrameSize", "item.inOut"]);
   assert.deepStrictEqual(rangedTx.actions.map((action) => action.kind), ["sequence.overwrite", "item.inOut"]);
@@ -986,6 +1026,92 @@ async function testPremiereBridge() {
   assert.deepStrictEqual(failTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["item.inOut"]]);
   assert.strictEqual(failTxs[1].actions[0].inPoint.mark, "previous-in");
   assert.strictEqual(failTxs[1].actions[0].outPoint.mark, "previous-out");
+  // Single-ended mark with single-point setter: cleared then restored cleanly.
+  const txCountBeforeSingle = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
+  mediaItem.outMark = { seconds: -400000 };
+  try {
+    const singleRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(singleRes.transactionsCommitted, 2);
+    assert.strictEqual(singleRes.marksRestored, true);
+    const singleTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeSingle);
+    assert.deepStrictEqual(singleTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.clearInOut", "item.setIn"]]);
+    assert.strictEqual(singleTxs[1].actions[2].inPoint.mark, "single-in");
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
+  // Single-ended mark without single-point setter: rejected before any transaction runs.
+  const savedSetInPoint = mediaItem.createSetInPointAction;
+  const txCountBeforeNoSetter = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
+  mediaItem.outMark = { seconds: -400000 };
+  delete mediaItem.createSetInPointAction;
+  try {
+    const noSetterErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(noSetterErr.code, -32004);
+    assert.match(noSetterErr.message, /createSetInPointAction/);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeNoSetter);
+  } finally {
+    mediaItem.createSetInPointAction = savedSetInPoint;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
+  // Mark getter failure: rejected before any transaction runs instead of clearing marks.
+  const txCountBeforeReadFail = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.throwOutMark = true;
+  try {
+    const readErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(readErr.code, -32004);
+    assert.match(readErr.message, /outPoint/);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeReadFail);
+  } finally {
+    mediaItem.throwOutMark = false;
+  }
+  // Mixed seconds/ticks invalid range and uncomparable range bounds are rejected before any transaction runs.
+  const txCountBeforeMixed = events.filter((event) => event.kind === "project.transaction").length;
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 3, sourceOut: { ticks: "254016000000" } }])).code, -32004);
+  const savedGetMedia = mediaItem.getMedia;
+  mediaItem.getMedia = async () => ({ start: Promise.resolve({ label: "bad", add: () => ({ label: "bad-end" }) }), duration: Promise.resolve({ seconds: 4 }) });
+  try {
+    const uncomparableErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1 }]));
+    assert.strictEqual(uncomparableErr.code, -32004);
+    assert.match(uncomparableErr.message, /compare/i);
+  } finally {
+    mediaItem.getMedia = savedGetMedia;
+  }
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeMixed);
+  // addAction returning false on restore must fail loudly.
+  mediaItem.rejectRestoreAddAction = true;
+  try {
+    const addFalseErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 3 }]));
+    assert.strictEqual(addFalseErr.code, -32004);
+    assert.match(addFalseErr.message, /addAction/);
+  } finally {
+    mediaItem.rejectRestoreAddAction = false;
+  }
+  // Edit failure + restore failure surfaces both errors and instructs inspecting the project.
+  mediaItem.failOverwrite = true;
+  mediaItem.failRestore = true;
+  try {
+    const bothErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 3 }]));
+    assert.strictEqual(bothErr.code, -32004);
+    assert.match(bothErr.message, /Simulated overwrite failure/);
+    assert.match(bothErr.message, /Simulated restore failure/);
+    assert.match(bothErr.message, /inspect the project/i);
+  } finally {
+    mediaItem.failOverwrite = false;
+    mediaItem.failRestore = false;
+  }
+  // scaleToFrameSize-only edit failure notes that tx 1 already committed.
+  mediaItem.failOverwrite = true;
+  try {
+    const scaleFailErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, scaleToFrameSize: true }]));
+    assert.strictEqual(scaleFailErr.code, -32004);
+    assert.match(scaleFailErr.message, /scaleToFrameSize was already committed/);
+  } finally {
+    mediaItem.failOverwrite = false;
+  }
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getManager")).isAMEInstalled, true);
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getPresets"))[0].path, "C:/presets/h264.epr");
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getExportFileExtension", [{ sequence: "seq-1", presetPath: "C:/presets/h264.epr" }])), "mp4");
@@ -1397,6 +1523,8 @@ async function testDomDispatchMemberBoundary() {
     premierepro: { version: "25.6.0", HostConstructor }
   });
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
+  assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
+  assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
 
   const moduleRef = result(await rpc(env, "premiere", "dom", "root", ["module"]));
   assert.ok(moduleRef && typeof moduleRef.$adobepyRef === "string");

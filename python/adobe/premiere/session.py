@@ -1159,6 +1159,10 @@ class SequenceProxy:
         command_name: str,
         timeout_ms: int | None,
     ) -> dict[str, Any]:
+        if source_in is not None or source_out is not None:
+            self._session.require_feature("sourceRangeEdit")
+        if scale_to_frame_size:
+            self._session.require_feature("scaleToFrameSizeEdit")
         payload: dict[str, Any] = {
             "projectItem": _item_key(project_item),
             "time": time,
