@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.15.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.5...adobepy-v0.15.0) (2026-12-20)
+
+
+### Features
+
+* **premiere:** add project.open without dialogs and projectItem.changeMediaPath ([c41f403](https://github.com/dcc-mcp/adobepy/commit/c41f4035ecbf00259418612385e8bfd38aec21ec))
+* **premiere:** add project.open without dialogs and projectItem.changeMediaPath ([6bab38f](https://github.com/dcc-mcp/adobepy/commit/6bab38f53c19a161e6faf41ba62f7e40aa191f85))
+
+
+### Documentation
+
+* **readme:** fix stale loonghao link and link all Adobe adapters ([8814de9](https://github.com/dcc-mcp/adobepy/commit/8814de9a9d9b3e773521986298ca01c311d218b6))
+* **readme:** fix stale loonghao link and link all Adobe adapters ([76c676f](https://github.com/dcc-mcp/adobepy/commit/76c676f97e51740cf3cacb1d2ddcb866259733c8))
+
 ## [0.14.5](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.4...adobepy-v0.14.5) (2026-12-19)
 
 
