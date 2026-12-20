@@ -1764,6 +1764,30 @@ async function testPremiereBridge() {
     mediaItem.failOverwriteOnce = false;
     mediaItem.failRestore = false;
 
+    // 5g) A pathless save must not re-propagate an existing pathed taint as a nested `path:` suffix.
+    const collisionLegacyProj = { guid: sharedGuid2, path: "/projects/legacy.prproj" };
+    const collisionLegacyItem = makeCopyItem(collisionLegacyProj, {
+      id: "media-collision",
+      currentIn: { seconds: 0 },
+      currentOut: { seconds: 4 }
+    });
+    project.path = collisionLegacyProj.path;
+    binItem.children = [collisionLegacyItem];
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "collision-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "collision-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-collision", time: 16, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+    project.path = "";
+    assert.strictEqual(result(await rpc(env, "premiere", "project", "saveAs", [newlySavedProjObj.path])).path, newlySavedProjObj.path);
+    const collisionPathlessItem = makeCopyItem(pathlessProjObj2, { id: "media-collision", currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = "";
+    binItem.children = [collisionPathlessItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 16 }])).edited, true);
+
     const newlySavedItem = makeCopyItem(newlySavedProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
     project.path = newlySavedProjObj.path;
     binItem.children = [newlySavedItem];

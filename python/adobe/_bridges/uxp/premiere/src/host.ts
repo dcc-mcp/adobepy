@@ -577,6 +577,7 @@ function propagateProjectTaints(fromProjKey: string, toProjKey: string): void {
   for (const [key, taint] of taintedProjectItemsByKey.entries()) {
     if (!key.startsWith(fromPrefix)) continue;
     const itemSuffix = key.slice(fromPrefix.length);
+    if (itemSuffix.startsWith("path:")) continue;
     copies.push([
       `${toProjKey}|${itemSuffix}`,
       {
