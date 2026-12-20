@@ -26,11 +26,11 @@ export const premiereAdapter: HostAdapter = {
       features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom"],
       methods: {
         app: ["getVersion"],
-        project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "importFiles"],
+        project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "importFiles", "open"],
         sequence: ["getVideoTracks", "getAudioTracks", "insertProjectItem", "overwriteProjectItem"],
         track: ["getClips"],
         clip: ["getSelected"],
-        projectItem: ["getChildren", "getSelected", "findByMediaPath"],
+        projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath"],
         bin: ["create"],
         marker: ["getMarkers", "create"],
         encoder: ["getManager", "getPresets", "getExportFileExtension", "encodeFile", "encodeProjectItem", "exportSequence"],
@@ -51,6 +51,7 @@ export const premiereAdapter: HostAdapter = {
     if (request.namespace === "project" && request.method === "saveAs") return saveProjectAs(request);
     if (request.namespace === "project" && request.method === "createSequence") return createSequence(request);
     if (request.namespace === "project" && request.method === "importFiles") return importFiles(request);
+    if (request.namespace === "project" && request.method === "open") return openProject(request);
     if (request.namespace === "sequence" && request.method === "getVideoTracks") {
       return serializeTracks(await sequenceTracks(await requireSequence(request.args?.[0]), "video"), "video");
     }
@@ -64,6 +65,7 @@ export const premiereAdapter: HostAdapter = {
     if (request.namespace === "projectItem" && request.method === "getChildren") return projectItemChildren(request);
     if (request.namespace === "projectItem" && request.method === "getSelected") return selectedProjectItems();
     if (request.namespace === "projectItem" && request.method === "findByMediaPath") return projectItemsByMediaPath(request);
+    if (request.namespace === "projectItem" && request.method === "changeMediaPath") return changeProjectItemMediaPath(request);
     if (request.namespace === "bin" && request.method === "create") return createBin(request);
     if (request.namespace === "marker" && request.method === "getMarkers") return sequenceMarkers(await requireSequence(request.args?.[0]));
     if (request.namespace === "marker" && request.method === "create") return createMarker(request);
@@ -125,6 +127,58 @@ async function saveProjectAs(request: RpcRequest) {
   if (!path || !saveAs) unavailable("Premiere project saveAs");
   if (await maybePromise(saveAs.call(project, path)) === false) unavailable("Premiere project saveAs failed");
   return serializeProject(project);
+}
+
+// Project.open with OpenProjectOptions (Premiere 25.6+). Dialogs default to hidden so an unattended caller is
+// never blocked by "Link Media" / warnings / conversion prompts; missing media simply stays offline.
+async function openProject(request: RpcRequest) {
+  const premiere = premiereModule();
+  const payload = isObject(request.args?.[0]) ? request.args?.[0] : { path: request.args?.[0] };
+  const path = asString(property(payload, "path"));
+  if (!path) unavailable("Premiere project path");
+  const projectApi = property(premiere, "Project");
+  const open = property<Callable>(projectApi, "open");
+  if (!open) unavailable("Premiere Project.open");
+  const Options = property<new () => unknown>(premiere, "OpenProjectOptions");
+  const flag = (camel: string, snake: string, fallback: boolean) =>
+    booleanValue(property(payload, camel) ?? property(payload, snake)) ?? fallback;
+  let options: unknown;
+  if (Options) {
+    options = new Options();
+    const settings: Array<[string, boolean]> = [
+      ["setShowLocateFileDialog", flag("showLocateFileDialog", "show_locate_file_dialog", false)],
+      ["setShowWarningDialog", flag("showWarningDialog", "show_warning_dialog", false)],
+      ["setShowConvertProjectDialog", flag("showConvertProjectDialog", "show_convert_project_dialog", false)],
+      ["setAddToMRUList", flag("addToMRUList", "add_to_mru_list", true)]
+    ];
+    for (const [setter, value] of settings) property<Callable>(options, setter)?.call(options, value);
+  }
+  const project = await maybePromise(options === undefined ? open.call(projectApi, path) : open.call(projectApi, path, options));
+  if (!project) unavailable("Premiere Project.open failed");
+  return serializeProject(project);
+}
+
+// Relink one clip project item to another file and report the offline state before and after.
+async function changeProjectItemMediaPath(request: RpcRequest) {
+  const item = await requireProjectItem(request.args?.[0]);
+  const payload = isObject(request.args?.[1]) ? request.args?.[1] : { path: request.args?.[1] };
+  const path = asString(property(payload, "path") ?? property(payload, "mediaPath") ?? property(payload, "media_path"));
+  if (!path) unavailable("Premiere media path");
+  const clip = await castProjectItem(item, "ClipProjectItem");
+  if (!clip) unavailable("Premiere clip project item");
+  const canChange = property<Callable>(clip, "canChangeMediaPath");
+  if (canChange && (await maybePromise(canChange.call(clip))) === false) unavailable("Premiere cannot change this item's media path");
+  const change = property<Callable>(clip, "changeMediaFilePath");
+  if (!change) unavailable("Premiere ClipProjectItem.changeMediaFilePath");
+  const offlineBefore = booleanValue(await readValue(clip, "isOffline"));
+  const override = booleanValue(property(payload, "overrideCompatibilityCheck") ?? property(payload, "override_compatibility_check")) ?? false;
+  if (await maybePromise(change.call(clip, path, override)) === false) unavailable("Premiere changeMediaFilePath failed");
+  return {
+    item: await serializeProjectItem(item),
+    offlineBefore,
+    offlineAfter: booleanValue(await readValue(clip, "isOffline")),
+    mediaPath: await projectItemMediaPath(item)
+  };
 }
 
 async function createSequence(request: RpcRequest) {

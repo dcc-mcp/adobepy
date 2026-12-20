@@ -24,7 +24,8 @@
         {"name": "save", "returns": "Project", "mutates": true, "modal": true},
         {"name": "saveAs", "returns": "Project", "mutates": true, "modal": true},
         {"name": "createSequence", "returns": "Sequence", "mutates": true, "modal": true},
-        {"name": "importFiles", "returns": "list[ProjectItem]", "mutates": true, "modal": true}
+        {"name": "importFiles", "returns": "list[ProjectItem]", "mutates": true, "modal": true},
+        {"name": "open", "returns": "Project", "mutates": true, "modal": true}
       ]
     },
     {
@@ -43,7 +44,8 @@
       "methods": [
         {"name": "getChildren", "returns": "list[ProjectItem]"},
         {"name": "getSelected", "returns": "list[ProjectItem]"},
-        {"name": "findByMediaPath", "returns": "list[ProjectItem]"}
+        {"name": "findByMediaPath", "returns": "list[ProjectItem]"},
+        {"name": "changeMediaPath", "returns": "dict", "mutates": true, "modal": true}
       ]
     },
     {"name": "bin", "methods": [{"name": "create", "returns": "ProjectItem", "mutates": true, "modal": true}]},
@@ -103,7 +105,8 @@
       ],
       "methods": [
         {"name": "getSequence", "returns": "Sequence | None"},
-        {"name": "importFiles", "returns": "list[ProjectItem]"}
+        {"name": "importFiles", "returns": "list[ProjectItem]"},
+        {"name": "changeMediaPath", "returns": "dict"}
       ]
     },
     {
