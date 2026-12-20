@@ -112,11 +112,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - name: Verify checkout matches release tag
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            adobepy-v*) expected_version="${RELEASE_TAG#adobepy-v}" ;;
+            *) echo "::error title=Unexpected release tag::'$RELEASE_TAG' does not start with 'adobepy-v'"; exit 1 ;;
+          esac
+          node scripts/check-release-versions.js --expected "$expected_version"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -175,11 +186,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - name: Verify checkout matches release tag
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^adobepy-v(.+)$') {
+            throw "Unexpected release tag format: $env:RELEASE_TAG"
+          }
+          node scripts/check-release-versions.js --expected $Matches[1]
+          if ($LASTEXITCODE -ne 0) { throw "Release version check failed ($LASTEXITCODE)" }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -231,11 +253,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - name: Verify checkout matches release tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_TAG" in
+            adobepy-v*) expected_version="${RELEASE_TAG#adobepy-v}" ;;
+            *) echo "::error title=Unexpected release tag::'$RELEASE_TAG' does not start with 'adobepy-v'"; exit 1 ;;
+          esac
+          node scripts/check-release-versions.js --expected "$expected_version"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
