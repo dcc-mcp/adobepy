@@ -1592,6 +1592,120 @@ async function testPremiereBridge() {
     }
   }
   assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeBadMarks);
+  // Cross-project taint isolation, canonical ID scoping (no treePath collision, no stale WeakMap alias),
+  // and single-read TIME_INVALID capture before tx 1.
+  const savedProjectGuid = project.guid;
+  const savedProjectPath = project.path;
+  const savedRootChildren = rootItem.children.slice();
+  const savedBinChildren = binItem.children.slice();
+  const origMedia = mediaItem;
+  const makeWrappedItem = (overrides) => ({
+    ...origMedia,
+    ...overrides,
+    getInPoint(mediaType) {
+      return this.currentIn;
+    },
+    getOutPoint(mediaType) {
+      return this.currentOut;
+    }
+  });
+  try {
+    // 1) Taint Project A's media-1 (expected 0..4s, leftover 1..2s).
+    project.guid = "project-A";
+    project.path = "C:/A/cut.prproj";
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+
+    // Switch to Project B with same item ID "media-1" and marks 0..6s -> must NOT be blocked.
+    const projBItem = makeWrappedItem({ id: "media-1", name: "b.mov", treePath: "/Dailies/b.mov", currentIn: { seconds: 0 }, currentOut: { seconds: 6 } });
+    project.guid = "project-B";
+    project.path = "C:/B/other.prproj";
+    binItem.children = [projBItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0 }])).edited, true);
+
+    // 2) Project B item with marks matching A's expected (0..4s) must NOT clear Project A's taint.
+    projBItem.currentIn = { seconds: 0 };
+    projBItem.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 1 }])).edited, true);
+
+    // Switch back to Project A with a fresh wrapper object for media-1 (still 1..2s) -> must still be rejected with 0 tx.
+    const projAFreshWrapper = makeWrappedItem({ id: "media-1", currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.guid = "project-A";
+    project.path = "C:/A/cut.prproj";
+    binItem.children = [projAFreshWrapper];
+    const txBeforeAStillTainted = events.filter((event) => event.kind === "project.transaction").length;
+    const aStillBlocked = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 2 }]));
+    assert.strictEqual(aStillBlocked.code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeAStillTainted);
+
+    // 3) Same project, different ID sharing same treePath -> must NOT be falsely blocked.
+    const sameTreeItem = makeWrappedItem({ id: "media-same-tree", treePath: origMedia.treePath, currentIn: { seconds: 0 }, currentOut: { seconds: 5 } });
+    binItem.children = [projAFreshWrapper, sameTreeItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-same-tree", time: 3 }])).edited, true);
+
+    // 4) Clear Project A taint via fresh wrapper restored to 0..4s, then legitimately edit via original wrapper obj at 1..3s.
+    projAFreshWrapper.currentIn = { seconds: 0 };
+    projAFreshWrapper.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 4 }])).edited, true);
+    mediaItem.currentIn = { seconds: 1 };
+    mediaItem.currentOut = { seconds: 3 };
+    binItem.children = [mediaItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 5 }])).edited, true);
+  } finally {
+    project.guid = savedProjectGuid;
+    project.path = savedProjectPath;
+    rootItem.children = savedRootChildren;
+    binItem.children = savedBinChildren;
+    mediaItem.statefulMarks = false;
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+    mediaItem.currentIn = { seconds: 0 };
+    mediaItem.currentOut = { seconds: 4 };
+  }
+  // 5 & 6) TickTime.TIME_INVALID getter throwing: 1st read fails -> 0 tx; 2nd read fails -> still succeeds (cached before tx 1).
+  const savedTiDesc = Object.getOwnPropertyDescriptor(tickTimeMock, "TIME_INVALID");
+  const savedTiVal = tickTimeMock.TIME_INVALID;
+  mediaItem.inMark = { seconds: 0, mark: "single-in-ti" };
+  mediaItem.outMark = { seconds: -400000 };
+  try {
+    let reads1 = 0;
+    Object.defineProperty(tickTimeMock, "TIME_INVALID", {
+      configurable: true,
+      get() {
+        reads1 += 1;
+        throw new Error("Simulated TIME_INVALID read failure");
+      }
+    });
+    const txBeforeTiFail = events.filter((event) => event.kind === "project.transaction").length;
+    const tiErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }]));
+    assert.strictEqual(tiErr.code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeTiFail);
+
+    let reads2 = 0;
+    Object.defineProperty(tickTimeMock, "TIME_INVALID", {
+      configurable: true,
+      get() {
+        reads2 += 1;
+        if (reads2 > 1) throw new Error("Simulated second TIME_INVALID read failure");
+        return savedTiVal;
+      }
+    });
+    const tiOk = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }]));
+    assert.strictEqual(tiOk.edited, true);
+    assert.strictEqual(tiOk.marksRestored, true);
+    assert.strictEqual(reads2, 1);
+  } finally {
+    if (savedTiDesc) Object.defineProperty(tickTimeMock, "TIME_INVALID", savedTiDesc);
+    else tickTimeMock.TIME_INVALID = savedTiVal;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getManager")).isAMEInstalled, true);
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getPresets"))[0].path, "C:/presets/h264.epr");
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getExportFileExtension", [{ sequence: "seq-1", presetPath: "C:/presets/h264.epr" }])), "mp4");

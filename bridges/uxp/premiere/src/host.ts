@@ -22,6 +22,8 @@ interface TaintedMarkState {
 
 let projectEditTail: Promise<void> = Promise.resolve();
 let editRequestCounter = 0;
+let nextProjectObjectId = 0;
+const projectObjectIds = new WeakMap<object, number>();
 const taintedProjectItemsByKey = new Map<string, TaintedMarkState>();
 const taintedProjectItemsByRef = new WeakMap<object, TaintedMarkState>();
 
@@ -265,8 +267,8 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
   const ranged = sourceIn !== undefined || sourceOut !== undefined;
   if (!ranged && !scaleToFrameSize) {
     await withProjectEditLock(async () => {
-      const itemKeys = await projectItemTaintKeys(item);
-      await assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere);
+      const itemKey = await projectItemTaintKey(project, item);
+      await assertProjectItemNotTainted(item, itemKey, requestSeq, premiere);
       await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
     });
     const readback = await readBackAfterEdit(sequence, item);
@@ -285,26 +287,30 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
   // Serialize the entire read -> prepare -> edit -> restore sequence per bridge so concurrent requests targeting
   // the same project item never overwrite each other's temporary marks across the two transactions.
   await withProjectEditLock(async () => {
-    const itemKeys = await projectItemTaintKeys(item);
-    await assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere);
+    const itemKey = await projectItemTaintKey(project, item);
+    await assertProjectItemNotTainted(item, itemKey, requestSeq, premiere);
     // UXP 25.6: getInPoint/getOutPoint take a media type and return a negative sentinel when no mark is set.
     let previousIn: MarkState = { kind: "unset" };
     let previousOut: MarkState = { kind: "unset" };
     let rangeIn: unknown = sourceIn;
     let rangeOut: unknown = sourceOut;
-    let bothSet = false;
-    let bothUnset = false;
-    let singleIn = false;
+    const restoreActions: Array<() => unknown> = [];
     if (ranged) {
       const currentMarks = await readItemMarkStates(clipItem, premiere);
       previousIn = currentMarks.inState;
       previousOut = currentMarks.outState;
-      bothSet = previousIn.kind === "set" && previousOut.kind === "set";
-      bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
-      singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
+      const bothSet = previousIn.kind === "set" && previousOut.kind === "set";
+      const bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
+      const singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
       const singleOut = previousIn.kind === "unset" && previousOut.kind === "set";
-      const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
-      const hasTimeInvalid = timeInvalid !== undefined && timeInvalid !== null;
+      // Read TIME_INVALID once and build the full restore plan BEFORE tx 1 commits so nothing after tx 1 can throw
+      // outside the compensation/taint try/catch block.
+      let timeInvalid: unknown;
+      let hasTimeInvalid = false;
+      if (singleIn || singleOut) {
+        timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
+        hasTimeInvalid = timeInvalid !== undefined && timeInvalid !== null;
+      }
       if (bothUnset && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
       if (singleIn && !hasTimeInvalid) {
         if (!clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
@@ -325,17 +331,6 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
       const order = compareTickTimes(rangeIn, rangeOut);
       if (order === undefined) unavailable("Premiere source range (cannot compare sourceIn and sourceOut)");
       if (order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
-    }
-    // Two transactions: Premiere 25.6 builds the insert/overwrite action from the item's marks at creation time, so the
-    // marks must already be committed when that action is created (one compound action places the whole media).
-    const prepare: Array<() => unknown> = [];
-    if (scaleToFrameSize) prepare.push(() => setScale!.call(clipItem));
-    if (ranged) prepare.push(() => setInOut!.call(clipItem, rangeIn, rangeOut));
-    await executeProjectActions(project, prepare, commandName);
-    const restoreActions: Array<() => unknown> = [];
-    if (ranged) {
-      const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
-      const hasTimeInvalid = timeInvalid !== undefined && timeInvalid !== null;
       if (bothSet && previousIn.kind === "set" && previousOut.kind === "set") {
         const savedIn = previousIn.value;
         const savedOut = previousOut.value;
@@ -361,6 +356,12 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
         }
       }
     }
+    // Two transactions: Premiere 25.6 builds the insert/overwrite action from the item's marks at creation time, so the
+    // marks must already be committed when that action is created (one compound action places the whole media).
+    const prepare: Array<() => unknown> = [];
+    if (scaleToFrameSize) prepare.push(() => setScale!.call(clipItem));
+    if (ranged) prepare.push(() => setInOut!.call(clipItem, rangeIn, rangeOut));
+    await executeProjectActions(project, prepare, commandName);
     try {
       await executeProjectActions(project, ranged ? [createEdit, ...restoreActions] : [createEdit], commandName);
     } catch (error) {
@@ -371,7 +372,7 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
           await executeProjectActions(project, restoreActions, commandName);
           notes.push("temporary project item marks were restored");
         } catch (restoreError) {
-          markProjectItemTainted(item, itemKeys, {
+          markProjectItemTainted(item, itemKey, {
             reason: errorMessage(restoreError),
             expectedIn: previousIn,
             expectedOut: previousOut,
@@ -467,37 +468,55 @@ async function readBackAfterEdit(sequence: unknown, item: unknown) {
   };
 }
 
-async function projectItemTaintKeys(item: unknown): Promise<string[]> {
-  const keys: string[] = [];
-  const id = await projectItemId(item);
-  if (id !== undefined && id !== null && String(id) !== "") keys.push(`id:${String(id)}`);
-  const treePath = asString(property(item, "treePath"));
-  if (treePath) keys.push(`tree:${treePath}`);
-  if (!keys.length) {
-    const mediaPath = await projectItemMediaPath(item);
-    if (mediaPath) keys.push(`media:${mediaPath}`);
-    const name = asString(property(item, "name"));
-    if (name) keys.push(`name:${name}`);
+async function projectIdentityKey(project: unknown, item: unknown): Promise<string> {
+  const ownerProject = (await readValue(item, "getProject", "project")) ?? project;
+  const guid = serializeId(await readValue(ownerProject, "getGuid", "guid", "id"));
+  if (guid !== undefined && guid !== null && String(guid) !== "") return `proj:guid:${String(guid)}`;
+  const projectPath = asString(await readValue(ownerProject, "getPath", "path"));
+  if (projectPath) return `proj:path:${projectPath}`;
+  if (isObject(ownerProject)) {
+    let oid = projectObjectIds.get(ownerProject);
+    if (oid === undefined) {
+      oid = ++nextProjectObjectId;
+      projectObjectIds.set(ownerProject, oid);
+    }
+    return `proj:obj:${oid}`;
   }
-  return Array.from(new Set(keys));
+  return "proj:unknown";
 }
 
-function getTaintedMarkState(item: unknown, keys: string[]): TaintedMarkState | undefined {
-  for (const key of keys) {
-    const found = taintedProjectItemsByKey.get(key);
-    if (found) return found;
-  }
+async function projectItemTaintKey(project: unknown, item: unknown): Promise<string | undefined> {
+  const projKey = await projectIdentityKey(project, item);
+  const id = await projectItemId(item);
+  if (id !== undefined && id !== null && String(id) !== "") return `${projKey}|id:${String(id)}`;
+  const treePath = asString(property(item, "treePath"));
+  if (treePath) return `${projKey}|tree:${treePath}`;
+  const mediaPath = await projectItemMediaPath(item);
+  if (mediaPath) return `${projKey}|media:${mediaPath}`;
+  const name = asString(property(item, "name"));
+  if (name) return `${projKey}|name:${name}`;
+  return undefined;
+}
+
+function getTaintedMarkState(item: unknown, key: string | undefined): TaintedMarkState | undefined {
+  if (key !== undefined) return taintedProjectItemsByKey.get(key);
   if (isObject(item)) return taintedProjectItemsByRef.get(item);
   return undefined;
 }
 
-function markProjectItemTainted(item: unknown, keys: string[], state: TaintedMarkState): void {
-  for (const key of keys) taintedProjectItemsByKey.set(key, state);
+function markProjectItemTainted(item: unknown, key: string | undefined, state: TaintedMarkState): void {
+  if (key !== undefined) {
+    taintedProjectItemsByKey.set(key, state);
+    return;
+  }
   if (isObject(item)) taintedProjectItemsByRef.set(item, state);
 }
 
-function clearTaintedMarkState(item: unknown, keys: string[]): void {
-  for (const key of keys) taintedProjectItemsByKey.delete(key);
+function clearTaintedMarkState(item: unknown, key: string | undefined): void {
+  if (key !== undefined) {
+    taintedProjectItemsByKey.delete(key);
+    return;
+  }
   if (isObject(item)) taintedProjectItemsByRef.delete(item);
 }
 
@@ -554,8 +573,8 @@ async function readItemMarkStates(clipItem: unknown, premiere: unknown): Promise
   return { inState: readings[0].inState, outState: readings[0].outState };
 }
 
-async function assertProjectItemNotTainted(item: unknown, itemKeys: string[], requestSeq: number, premiere: unknown): Promise<void> {
-  const taint = getTaintedMarkState(item, itemKeys);
+async function assertProjectItemNotTainted(item: unknown, itemKey: string | undefined, requestSeq: number, premiere: unknown): Promise<void> {
+  const taint = getTaintedMarkState(item, itemKey);
   if (!taint) return;
   if (requestSeq <= taint.taintedAfterSeq) {
     unavailable(
@@ -577,7 +596,7 @@ async function assertProjectItemNotTainted(item: unknown, itemKeys: string[], re
     );
   }
   if (markStatesEqual(current.inState, taint.expectedIn) && markStatesEqual(current.outState, taint.expectedOut)) {
-    clearTaintedMarkState(item, itemKeys);
+    clearTaintedMarkState(item, itemKey);
     return;
   }
   unavailable(

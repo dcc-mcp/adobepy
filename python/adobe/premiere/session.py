@@ -1052,6 +1052,14 @@ class SequenceProxy:
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
+        """Insert a project item into the sequence.
+
+        When ``source_in``, ``source_out``, or ``scale_to_frame_size=True`` is
+        given, Premiere runs two transactions (2 undo steps): one undo reverts
+        the timeline edit and exposes the temporary source marks from step 1,
+        and a second undo restores the original state. ``scale_to_frame_size``
+        is committed in the first transaction.
+        """
         if source_in is not None or source_out is not None or scale_to_frame_size:
             return self._edit_project_item(
                 "insertProjectItemWithOptions",
@@ -1120,6 +1128,14 @@ class SequenceProxy:
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
+        """Overwrite the sequence with a project item.
+
+        When ``source_in``, ``source_out``, or ``scale_to_frame_size=True`` is
+        given, Premiere runs two transactions (2 undo steps): one undo reverts
+        the timeline edit and exposes the temporary source marks from step 1,
+        and a second undo restores the original state. ``scale_to_frame_size``
+        is committed in the first transaction.
+        """
         if source_in is not None or source_out is not None or scale_to_frame_size:
             return self._edit_project_item(
                 "overwriteProjectItemWithOptions",

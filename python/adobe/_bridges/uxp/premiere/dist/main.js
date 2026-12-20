@@ -480,6 +480,8 @@
   var TICKS_PER_SECOND = 254016e6;
   var projectEditTail = Promise.resolve();
   var editRequestCounter = 0;
+  var nextProjectObjectId = 0;
+  var projectObjectIds = /* @__PURE__ */ new WeakMap();
   var taintedProjectItemsByKey = /* @__PURE__ */ new Map();
   var taintedProjectItemsByRef = /* @__PURE__ */ new WeakMap();
   async function withProjectEditLock(fn) {
@@ -700,8 +702,8 @@
     const ranged = sourceIn !== void 0 || sourceOut !== void 0;
     if (!ranged && !scaleToFrameSize) {
       await withProjectEditLock(async () => {
-        const itemKeys = await projectItemTaintKeys(item);
-        await assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere);
+        const itemKey = await projectItemTaintKey(project, item);
+        await assertProjectItemNotTainted(item, itemKey, requestSeq, premiere);
         await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
       });
       const readback2 = await readBackAfterEdit(sequence, item);
@@ -718,25 +720,27 @@
     if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
     const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
     await withProjectEditLock(async () => {
-      const itemKeys = await projectItemTaintKeys(item);
-      await assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere);
+      const itemKey = await projectItemTaintKey(project, item);
+      await assertProjectItemNotTainted(item, itemKey, requestSeq, premiere);
       let previousIn = { kind: "unset" };
       let previousOut = { kind: "unset" };
       let rangeIn = sourceIn;
       let rangeOut = sourceOut;
-      let bothSet = false;
-      let bothUnset = false;
-      let singleIn = false;
+      const restoreActions = [];
       if (ranged) {
         const currentMarks = await readItemMarkStates(clipItem, premiere);
         previousIn = currentMarks.inState;
         previousOut = currentMarks.outState;
-        bothSet = previousIn.kind === "set" && previousOut.kind === "set";
-        bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
-        singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
+        const bothSet = previousIn.kind === "set" && previousOut.kind === "set";
+        const bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
+        const singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
         const singleOut = previousIn.kind === "unset" && previousOut.kind === "set";
-        const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
-        const hasTimeInvalid = timeInvalid !== void 0 && timeInvalid !== null;
+        let timeInvalid;
+        let hasTimeInvalid = false;
+        if (singleIn || singleOut) {
+          timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
+          hasTimeInvalid = timeInvalid !== void 0 && timeInvalid !== null;
+        }
         if (bothUnset && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
         if (singleIn && !hasTimeInvalid) {
           if (!clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
@@ -755,15 +759,6 @@
         const order = compareTickTimes(rangeIn, rangeOut);
         if (order === void 0) unavailable("Premiere source range (cannot compare sourceIn and sourceOut)");
         if (order >= 0) unavailable("Premiere source range (sourceIn must be less than sourceOut)");
-      }
-      const prepare = [];
-      if (scaleToFrameSize) prepare.push(() => setScale.call(clipItem));
-      if (ranged) prepare.push(() => setInOut.call(clipItem, rangeIn, rangeOut));
-      await executeProjectActions(project, prepare, commandName);
-      const restoreActions = [];
-      if (ranged) {
-        const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
-        const hasTimeInvalid = timeInvalid !== void 0 && timeInvalid !== null;
         if (bothSet && previousIn.kind === "set" && previousOut.kind === "set") {
           const savedIn = previousIn.value;
           const savedOut = previousOut.value;
@@ -788,6 +783,10 @@
           }
         }
       }
+      const prepare = [];
+      if (scaleToFrameSize) prepare.push(() => setScale.call(clipItem));
+      if (ranged) prepare.push(() => setInOut.call(clipItem, rangeIn, rangeOut));
+      await executeProjectActions(project, prepare, commandName);
       try {
         await executeProjectActions(project, ranged ? [createEdit, ...restoreActions] : [createEdit], commandName);
       } catch (error) {
@@ -798,7 +797,7 @@
             await executeProjectActions(project, restoreActions, commandName);
             notes.push("temporary project item marks were restored");
           } catch (restoreError) {
-            markProjectItemTainted(item, itemKeys, {
+            markProjectItemTainted(item, itemKey, {
               reason: errorMessage(restoreError),
               expectedIn: previousIn,
               expectedOut: previousOut,
@@ -887,34 +886,51 @@
       ...warnings.length ? { readbackWarnings: warnings } : {}
     };
   }
-  async function projectItemTaintKeys(item) {
-    const keys = [];
-    const id = await projectItemId(item);
-    if (id !== void 0 && id !== null && String(id) !== "") keys.push(`id:${String(id)}`);
-    const treePath = asString(property(item, "treePath"));
-    if (treePath) keys.push(`tree:${treePath}`);
-    if (!keys.length) {
-      const mediaPath = await projectItemMediaPath(item);
-      if (mediaPath) keys.push(`media:${mediaPath}`);
-      const name = asString(property(item, "name"));
-      if (name) keys.push(`name:${name}`);
+  async function projectIdentityKey(project, item) {
+    const ownerProject = await readValue(item, "getProject", "project") ?? project;
+    const guid = serializeId(await readValue(ownerProject, "getGuid", "guid", "id"));
+    if (guid !== void 0 && guid !== null && String(guid) !== "") return `proj:guid:${String(guid)}`;
+    const projectPath = asString(await readValue(ownerProject, "getPath", "path"));
+    if (projectPath) return `proj:path:${projectPath}`;
+    if (isObject(ownerProject)) {
+      let oid = projectObjectIds.get(ownerProject);
+      if (oid === void 0) {
+        oid = ++nextProjectObjectId;
+        projectObjectIds.set(ownerProject, oid);
+      }
+      return `proj:obj:${oid}`;
     }
-    return Array.from(new Set(keys));
+    return "proj:unknown";
   }
-  function getTaintedMarkState(item, keys) {
-    for (const key of keys) {
-      const found = taintedProjectItemsByKey.get(key);
-      if (found) return found;
-    }
+  async function projectItemTaintKey(project, item) {
+    const projKey = await projectIdentityKey(project, item);
+    const id = await projectItemId(item);
+    if (id !== void 0 && id !== null && String(id) !== "") return `${projKey}|id:${String(id)}`;
+    const treePath = asString(property(item, "treePath"));
+    if (treePath) return `${projKey}|tree:${treePath}`;
+    const mediaPath = await projectItemMediaPath(item);
+    if (mediaPath) return `${projKey}|media:${mediaPath}`;
+    const name = asString(property(item, "name"));
+    if (name) return `${projKey}|name:${name}`;
+    return void 0;
+  }
+  function getTaintedMarkState(item, key) {
+    if (key !== void 0) return taintedProjectItemsByKey.get(key);
     if (isObject(item)) return taintedProjectItemsByRef.get(item);
     return void 0;
   }
-  function markProjectItemTainted(item, keys, state) {
-    for (const key of keys) taintedProjectItemsByKey.set(key, state);
+  function markProjectItemTainted(item, key, state) {
+    if (key !== void 0) {
+      taintedProjectItemsByKey.set(key, state);
+      return;
+    }
     if (isObject(item)) taintedProjectItemsByRef.set(item, state);
   }
-  function clearTaintedMarkState(item, keys) {
-    for (const key of keys) taintedProjectItemsByKey.delete(key);
+  function clearTaintedMarkState(item, key) {
+    if (key !== void 0) {
+      taintedProjectItemsByKey.delete(key);
+      return;
+    }
     if (isObject(item)) taintedProjectItemsByRef.delete(item);
   }
   async function readItemMarkStates(clipItem, premiere) {
@@ -964,8 +980,8 @@
     }
     return { inState: readings[0].inState, outState: readings[0].outState };
   }
-  async function assertProjectItemNotTainted(item, itemKeys, requestSeq, premiere) {
-    const taint = getTaintedMarkState(item, itemKeys);
+  async function assertProjectItemNotTainted(item, itemKey, requestSeq, premiere) {
+    const taint = getTaintedMarkState(item, itemKey);
     if (!taint) return;
     if (requestSeq <= taint.taintedAfterSeq) {
       unavailable(
@@ -987,7 +1003,7 @@
       );
     }
     if (markStatesEqual(current.inState, taint.expectedIn) && markStatesEqual(current.outState, taint.expectedOut)) {
-      clearTaintedMarkState(item, itemKeys);
+      clearTaintedMarkState(item, itemKey);
       return;
     }
     unavailable(
