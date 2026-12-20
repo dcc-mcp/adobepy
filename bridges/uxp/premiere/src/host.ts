@@ -303,9 +303,17 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
       bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
       singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
       const singleOut = previousIn.kind === "unset" && previousOut.kind === "set";
-      if (!bothSet && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
-      if (singleIn && !setInPoint) unavailable("Premiere ClipProjectItem.createSetInPointAction (cannot restore single-ended inPoint mark)");
-      if (singleOut && !setOutPoint) unavailable("Premiere ClipProjectItem.createSetOutPointAction (cannot restore single-ended outPoint mark)");
+      const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
+      const hasTimeInvalid = timeInvalid !== undefined && timeInvalid !== null;
+      if (bothUnset && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+      if (singleIn && !hasTimeInvalid) {
+        if (!clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+        if (!setInPoint) unavailable("Premiere ClipProjectItem.createSetInPointAction (cannot restore single-ended inPoint mark)");
+      }
+      if (singleOut && !hasTimeInvalid) {
+        if (!clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+        if (!setOutPoint) unavailable("Premiere ClipProjectItem.createSetOutPointAction (cannot restore single-ended outPoint mark)");
+      }
       // An open range runs to the media's start or end; the item's own marks are not used, so the result does not
       // depend on hidden project state.
       if (rangeIn === undefined || rangeOut === undefined) {
@@ -326,6 +334,8 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
     await executeProjectActions(project, prepare, commandName);
     const restoreActions: Array<() => unknown> = [];
     if (ranged) {
+      const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
+      const hasTimeInvalid = timeInvalid !== undefined && timeInvalid !== null;
       if (bothSet && previousIn.kind === "set" && previousOut.kind === "set") {
         const savedIn = previousIn.value;
         const savedOut = previousOut.value;
@@ -334,12 +344,21 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
         restoreActions.push(() => clearInOut!.call(clipItem));
       } else if (singleIn && previousIn.kind === "set") {
         const savedIn = previousIn.value;
-        restoreActions.push(() => clearInOut!.call(clipItem));
-        restoreActions.push(() => setInPoint!.call(clipItem, savedIn));
+        if (hasTimeInvalid) {
+          // Premiere 25.6.3 exposes createSetInPointAction on the prototype but throws at runtime; TIME_INVALID restores in-only atomically.
+          restoreActions.push(() => setInOut!.call(clipItem, savedIn, timeInvalid));
+        } else {
+          restoreActions.push(() => clearInOut!.call(clipItem));
+          restoreActions.push(() => setInPoint!.call(clipItem, savedIn));
+        }
       } else if (previousOut.kind === "set") {
         const savedOut = previousOut.value;
-        restoreActions.push(() => clearInOut!.call(clipItem));
-        restoreActions.push(() => setOutPoint!.call(clipItem, savedOut));
+        if (hasTimeInvalid) {
+          restoreActions.push(() => setInOut!.call(clipItem, timeInvalid, savedOut));
+        } else {
+          restoreActions.push(() => clearInOut!.call(clipItem));
+          restoreActions.push(() => setOutPoint!.call(clipItem, savedOut));
+        }
       }
     }
     try {
@@ -490,20 +509,41 @@ async function readItemMarkStates(clipItem: unknown, premiere: unknown): Promise
   if (videoType !== undefined) mediaTargets.push({ label: "video", value: videoType });
   if (audioType !== undefined) mediaTargets.push({ label: "audio", value: audioType });
   if (!mediaTargets.length) mediaTargets.push({ label: "default", value: undefined });
-  const readings: Array<{ label: string; inState: MarkState; outState: MarkState }> = [];
+  const readings: Array<{ label: string; mediaType: unknown; inState: MarkState; outState: MarkState }> = [];
   const unknownDetails: string[] = [];
   for (const target of mediaTargets) {
     const inState = await readMarkState(clipItem, "getInPoint", "inPoint", target.value);
     const outState = await readMarkState(clipItem, "getOutPoint", "outPoint", target.value);
     if (inState.kind === "unknown") unknownDetails.push(`${target.label} inPoint: ${inState.reason}`);
     if (outState.kind === "unknown") unknownDetails.push(`${target.label} outPoint: ${outState.reason}`);
-    readings.push({ label: target.label, inState, outState });
+    readings.push({ label: target.label, mediaType: target.value, inState, outState });
   }
   if (unknownDetails.length) {
     unavailable(`Premiere project item marks could not be read (${unknownDetails.join("; ")})`);
   }
   if (readings.length === 2) {
     const [videoReading, audioReading] = readings;
+    const getChain = property<Callable>(clipItem, "getComponentChain");
+    if (getChain) {
+      const streamPresent = async (mediaType: unknown): Promise<boolean> => {
+        try {
+          const chain = await maybePromise(getChain.call(clipItem, mediaType));
+          return chain !== null && chain !== undefined;
+        } catch {
+          return true;
+        }
+      };
+      const hasVideo = await streamPresent(videoReading.mediaType);
+      const hasAudio = await streamPresent(audioReading.mediaType);
+      // Premiere 25.6.3 returns unset sentinels for the absent stream on audio-only/video-only clips; only ignore
+      // the absent stream when both of its marks are explicitly unset.
+      if (!hasVideo && hasAudio && videoReading.inState.kind === "unset" && videoReading.outState.kind === "unset") {
+        return { inState: audioReading.inState, outState: audioReading.outState };
+      }
+      if (!hasAudio && hasVideo && audioReading.inState.kind === "unset" && audioReading.outState.kind === "unset") {
+        return { inState: videoReading.inState, outState: videoReading.outState };
+      }
+    }
     if (
       !markStatesEqual(videoReading.inState, audioReading.inState) ||
       !markStatesEqual(videoReading.outState, audioReading.outState)

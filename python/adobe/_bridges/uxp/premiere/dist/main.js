@@ -735,9 +735,17 @@
         bothUnset = previousIn.kind === "unset" && previousOut.kind === "unset";
         singleIn = previousIn.kind === "set" && previousOut.kind === "unset";
         const singleOut = previousIn.kind === "unset" && previousOut.kind === "set";
-        if (!bothSet && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
-        if (singleIn && !setInPoint) unavailable("Premiere ClipProjectItem.createSetInPointAction (cannot restore single-ended inPoint mark)");
-        if (singleOut && !setOutPoint) unavailable("Premiere ClipProjectItem.createSetOutPointAction (cannot restore single-ended outPoint mark)");
+        const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
+        const hasTimeInvalid = timeInvalid !== void 0 && timeInvalid !== null;
+        if (bothUnset && !clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+        if (singleIn && !hasTimeInvalid) {
+          if (!clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+          if (!setInPoint) unavailable("Premiere ClipProjectItem.createSetInPointAction (cannot restore single-ended inPoint mark)");
+        }
+        if (singleOut && !hasTimeInvalid) {
+          if (!clearInOut) unavailable("Premiere ClipProjectItem.createClearInOutPointsAction");
+          if (!setOutPoint) unavailable("Premiere ClipProjectItem.createSetOutPointAction (cannot restore single-ended outPoint mark)");
+        }
         if (rangeIn === void 0 || rangeOut === void 0) {
           const bounds = await mediaBounds(clipItem);
           if (rangeIn === void 0) rangeIn = bounds?.start;
@@ -754,6 +762,8 @@
       await executeProjectActions(project, prepare, commandName);
       const restoreActions = [];
       if (ranged) {
+        const timeInvalid = property(property(premiere, "TickTime"), "TIME_INVALID");
+        const hasTimeInvalid = timeInvalid !== void 0 && timeInvalid !== null;
         if (bothSet && previousIn.kind === "set" && previousOut.kind === "set") {
           const savedIn = previousIn.value;
           const savedOut = previousOut.value;
@@ -762,12 +772,20 @@
           restoreActions.push(() => clearInOut.call(clipItem));
         } else if (singleIn && previousIn.kind === "set") {
           const savedIn = previousIn.value;
-          restoreActions.push(() => clearInOut.call(clipItem));
-          restoreActions.push(() => setInPoint.call(clipItem, savedIn));
+          if (hasTimeInvalid) {
+            restoreActions.push(() => setInOut.call(clipItem, savedIn, timeInvalid));
+          } else {
+            restoreActions.push(() => clearInOut.call(clipItem));
+            restoreActions.push(() => setInPoint.call(clipItem, savedIn));
+          }
         } else if (previousOut.kind === "set") {
           const savedOut = previousOut.value;
-          restoreActions.push(() => clearInOut.call(clipItem));
-          restoreActions.push(() => setOutPoint.call(clipItem, savedOut));
+          if (hasTimeInvalid) {
+            restoreActions.push(() => setInOut.call(clipItem, timeInvalid, savedOut));
+          } else {
+            restoreActions.push(() => clearInOut.call(clipItem));
+            restoreActions.push(() => setOutPoint.call(clipItem, savedOut));
+          }
         }
       }
       try {
@@ -914,13 +932,32 @@
       const outState = await readMarkState(clipItem, "getOutPoint", "outPoint", target.value);
       if (inState.kind === "unknown") unknownDetails.push(`${target.label} inPoint: ${inState.reason}`);
       if (outState.kind === "unknown") unknownDetails.push(`${target.label} outPoint: ${outState.reason}`);
-      readings.push({ label: target.label, inState, outState });
+      readings.push({ label: target.label, mediaType: target.value, inState, outState });
     }
     if (unknownDetails.length) {
       unavailable(`Premiere project item marks could not be read (${unknownDetails.join("; ")})`);
     }
     if (readings.length === 2) {
       const [videoReading, audioReading] = readings;
+      const getChain = property(clipItem, "getComponentChain");
+      if (getChain) {
+        const streamPresent = async (mediaType) => {
+          try {
+            const chain = await maybePromise(getChain.call(clipItem, mediaType));
+            return chain !== null && chain !== void 0;
+          } catch {
+            return true;
+          }
+        };
+        const hasVideo = await streamPresent(videoReading.mediaType);
+        const hasAudio = await streamPresent(audioReading.mediaType);
+        if (!hasVideo && hasAudio && videoReading.inState.kind === "unset" && videoReading.outState.kind === "unset") {
+          return { inState: audioReading.inState, outState: audioReading.outState };
+        }
+        if (!hasAudio && hasVideo && audioReading.inState.kind === "unset" && audioReading.outState.kind === "unset") {
+          return { inState: videoReading.inState, outState: videoReading.outState };
+        }
+      }
       if (!markStatesEqual(videoReading.inState, audioReading.inState) || !markStatesEqual(videoReading.outState, audioReading.outState)) {
         unavailable("Premiere project item video and audio marks differ and cannot be restored separately");
       }

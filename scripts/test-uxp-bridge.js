@@ -879,6 +879,15 @@ async function testPremiereBridge() {
       return { jobId: "job-frame", status: "exported" };
     }
   };
+  const tickTimeMock = {
+    TIME_INVALID: { seconds: -1 },
+    createWithSeconds(seconds) {
+      return { seconds };
+    },
+    createWithTicks(ticks) {
+      return { ticks };
+    }
+  };
   const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
     premierepro: {
       version: "25.6.0",
@@ -910,15 +919,7 @@ async function testPremiereBridge() {
       Exporter: exporter,
       ClipProjectItem: { cast: (item) => item.typename === "ClipProjectItem" ? item : undefined },
       Constants: { MediaType: { VIDEO: "VIDEO", AUDIO: "AUDIO" } },
-      TickTime: {
-        TIME_INVALID: { seconds: -1 },
-        createWithSeconds(seconds) {
-          return { seconds };
-        },
-        createWithTicks(ticks) {
-          return { ticks };
-        }
-      },
+      TickTime: tickTimeMock,
       SequenceEditor: {
         getEditor(sequenceToEdit) {
           return {
@@ -1094,33 +1095,59 @@ async function testPremiereBridge() {
   assert.deepStrictEqual(failTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["item.inOut"]]);
   assert.strictEqual(failTxs[1].actions[0].inPoint.mark, "previous-in");
   assert.strictEqual(failTxs[1].actions[0].outPoint.mark, "previous-out");
-  // Single-ended mark with single-point setter: cleared then restored cleanly.
+  // Single-ended mark with TickTime.TIME_INVALID: restored atomically via createSetInOutPointsAction (Premiere 25.6.3 bug workaround).
   const txCountBeforeSingle = events.filter((event) => event.kind === "project.transaction").length;
   mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
   mediaItem.outMark = { seconds: -400000 };
   try {
-    const singleRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    const singleRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
     assert.strictEqual(singleRes.transactionsCommitted, 2);
     assert.strictEqual(singleRes.marksRestored, true);
     const singleTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeSingle);
-    assert.deepStrictEqual(singleTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.clearInOut", "item.setIn"]]);
-    assert.strictEqual(singleTxs[1].actions[2].inPoint.mark, "single-in");
+    assert.deepStrictEqual(singleTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.inOut"]]);
+    assert.strictEqual(singleTxs[1].actions[1].inPoint.mark, "single-in");
+    assert.strictEqual(singleTxs[1].actions[1].outPoint, tickTimeMock.TIME_INVALID);
   } finally {
     mediaItem.inMark = undefined;
     mediaItem.outMark = undefined;
   }
-  // Single-ended mark without single-point setter: rejected before any transaction runs.
-  const savedSetInPoint = mediaItem.createSetInPointAction;
-  const txCountBeforeNoSetter = events.filter((event) => event.kind === "project.transaction").length;
-  mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
-  mediaItem.outMark = { seconds: -400000 };
-  delete mediaItem.createSetInPointAction;
+  const txCountBeforeSingleOut = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.inMark = { seconds: -400000 };
+  mediaItem.outMark = { seconds: 3.5, mark: "single-out" };
   try {
-    const noSetterErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    const singleOutRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(singleOutRes.transactionsCommitted, 2);
+    assert.strictEqual(singleOutRes.marksRestored, true);
+    const singleOutTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeSingleOut);
+    assert.deepStrictEqual(singleOutTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.inOut"]]);
+    assert.strictEqual(singleOutTxs[1].actions[1].inPoint, tickTimeMock.TIME_INVALID);
+    assert.strictEqual(singleOutTxs[1].actions[1].outPoint.mark, "single-out");
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
+  // Fallback when TickTime.TIME_INVALID is absent: uses clearInOut + single-point setter, or rejects before tx when missing.
+  const savedTimeInvalid = tickTimeMock.TIME_INVALID;
+  const savedSetInPoint = mediaItem.createSetInPointAction;
+  tickTimeMock.TIME_INVALID = undefined;
+  try {
+    const txCountBeforeFallback = events.filter((event) => event.kind === "project.transaction").length;
+    mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
+    mediaItem.outMark = { seconds: -400000 };
+    const fallbackRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(fallbackRes.transactionsCommitted, 2);
+    const fallbackTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeFallback);
+    assert.deepStrictEqual(fallbackTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.clearInOut", "item.setIn"]]);
+    assert.strictEqual(fallbackTxs[1].actions[2].inPoint.mark, "single-in");
+
+    const txCountBeforeNoSetter = events.filter((event) => event.kind === "project.transaction").length;
+    delete mediaItem.createSetInPointAction;
+    const noSetterErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
     assert.strictEqual(noSetterErr.code, -32004);
     assert.match(noSetterErr.message, /createSetInPointAction/);
     assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeNoSetter);
   } finally {
+    tickTimeMock.TIME_INVALID = savedTimeInvalid;
     mediaItem.createSetInPointAction = savedSetInPoint;
     mediaItem.inMark = undefined;
     mediaItem.outMark = undefined;
@@ -1472,8 +1499,47 @@ async function testPremiereBridge() {
     mediaItem.getMediaFilePath = savedGetMediaFilePath;
     if (savedTimebaseDescriptor) Object.defineProperty(sequence, "timebase", savedTimebaseDescriptor);
   }
-  // Audio-only marks, mismatched video/audio marks, and audio read errors are rejected before any transaction.
+  // Pure audio clip (VIDEO chain is null and VIDEO marks are unset): edits and restores AUDIO marks cleanly.
+  mediaItem.getComponentChain = (mediaType) => (mediaType === "AUDIO" ? {} : null);
+  mediaItem.inMark = { seconds: -400000 };
+  mediaItem.outMark = { seconds: -400000 };
+  mediaItem.audioInMark = { seconds: 1, mark: "audio-in" };
+  mediaItem.audioOutMark = { seconds: 3, mark: "audio-out" };
+  const txCountBeforeAudioOnlyOk = events.filter((event) => event.kind === "project.transaction").length;
+  try {
+    const audioOnlyOk = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(audioOnlyOk.edited, true);
+    assert.strictEqual(audioOnlyOk.marksRestored, true);
+    const audioTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeAudioOnlyOk);
+    assert.deepStrictEqual(audioTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.inOut"]]);
+    assert.strictEqual(audioTxs[1].actions[1].inPoint.mark, "audio-in");
+    assert.strictEqual(audioTxs[1].actions[1].outPoint.mark, "audio-out");
+  } finally {
+    delete mediaItem.getComponentChain;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  // Absent VIDEO stream unexpectedly returning a set mark must still fail closed (zero transactions).
   const txCountBeforeAv = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.getComponentChain = (mediaType) => (mediaType === "AUDIO" ? {} : null);
+  mediaItem.inMark = { seconds: 0.5 };
+  mediaItem.outMark = { seconds: -400000 };
+  mediaItem.audioInMark = { seconds: 1 };
+  mediaItem.audioOutMark = { seconds: 3 };
+  try {
+    const unexpectedErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(unexpectedErr.code, -32004);
+    assert.match(unexpectedErr.message, /video and audio marks differ/i);
+  } finally {
+    delete mediaItem.getComponentChain;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  // Audio-only marks without absent-stream confirmation, mismatched video/audio marks, and audio read errors are rejected before any transaction.
   mediaItem.inMark = { seconds: -400000 };
   mediaItem.outMark = { seconds: -400000 };
   mediaItem.audioInMark = { seconds: 1 };
@@ -1488,6 +1554,7 @@ async function testPremiereBridge() {
     mediaItem.audioInMark = undefined;
     mediaItem.audioOutMark = undefined;
   }
+  mediaItem.getComponentChain = () => ({});
   mediaItem.inMark = { seconds: 0 };
   mediaItem.outMark = { seconds: 4 };
   mediaItem.audioInMark = { seconds: 1 };
@@ -1497,6 +1564,7 @@ async function testPremiereBridge() {
     assert.strictEqual(mismatchErr.code, -32004);
     assert.match(mismatchErr.message, /video and audio marks differ/i);
   } finally {
+    delete mediaItem.getComponentChain;
     mediaItem.inMark = undefined;
     mediaItem.outMark = undefined;
     mediaItem.audioInMark = undefined;
