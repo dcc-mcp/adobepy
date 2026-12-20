@@ -401,6 +401,33 @@ class ReleasePathFailPropagationTests(unittest.TestCase):
                 f"PyPI publication must wait for {dependency}",
             )
 
+    def test_release_please_build_jobs_pin_checkout_to_release_tag(self) -> None:
+        text = RELEASE_PLEASE_FILE.read_text(encoding="utf-8")
+        for job_name in ("python-package", "windows-package", "standalone-package"):
+            job = _job_block(text, job_name)
+            self.assertTrue(job, f"release-please.yml must define {job_name}")
+            self.assertIn(
+                "ref: ${{ needs.release-please.outputs.tag_name }}",
+                job,
+                f"{job_name} must check out the release tag created by release-please",
+            )
+            self.assertIn(
+                "scripts/check-release-versions.js --expected",
+                job,
+                f"{job_name} must verify checked-out versions match the release tag",
+            )
+
+    def test_manual_release_build_jobs_pin_checkout_to_requested_tag(self) -> None:
+        text = RELEASE_FILE.read_text(encoding="utf-8")
+        for job_name in ("python-package", "windows-package", "windows-standalone-package"):
+            job = _job_block(text, job_name)
+            self.assertTrue(job, f"release.yml must define {job_name}")
+            self.assertIn(
+                "ref: ${{ inputs.release_tag || github.ref }}",
+                job,
+                f"{job_name} must check out the requested release_tag when supplied",
+            )
+
     def test_release_please_standalone_smoke_reads_the_final_archive(self) -> None:
         text = RELEASE_PLEASE_FILE.read_text(encoding="utf-8")
         job = _job_block(text, "standalone-package")
