@@ -60,13 +60,15 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   python-package:
+    needs:
+      - resolve-target
     name: Build Python package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ needs.resolve-target.outputs.tag != '' && format('refs/tags/{0}', needs.resolve-target.outputs.tag) || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -124,7 +126,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ needs.resolve-target.outputs.tag != '' && format('refs/tags/{0}', needs.resolve-target.outputs.tag) || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -172,7 +174,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ inputs.release_tag || github.ref }}
+          ref: ${{ needs.resolve-target.outputs.tag != '' && format('refs/tags/{0}', needs.resolve-target.outputs.tag) || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22

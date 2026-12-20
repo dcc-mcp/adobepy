@@ -15,4 +15,4 @@ concurrency:
 
 jobs:
   toolchain:
-    uses: dcc-mcp/.github/.github/workflows/vx-just-toolchain.yml@1abc2755a2827aff859dba49c1af95332f4fd7e7
+    uses: dcc-mcp/.github/.github/workflows/vx-just-toolchain.yml@ab20046de1a5c7ac470d5546f7d5d750d9255a20
