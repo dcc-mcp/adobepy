@@ -1052,6 +1052,20 @@ class SequenceProxy:
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
+        if source_in is not None or source_out is not None or scale_to_frame_size:
+            return self._edit_project_item(
+                "insertProjectItemWithOptions",
+                project_item,
+                time=time,
+                video_track=video_track,
+                audio_track=audio_track,
+                limit_shift=limit_shift,
+                source_in=source_in,
+                source_out=source_out,
+                scale_to_frame_size=scale_to_frame_size,
+                command_name=command_name or "Insert project item",
+                timeout_ms=timeout_ms,
+            )
         return self._edit_project_item(
             "insertProjectItem",
             project_item,
@@ -1106,6 +1120,19 @@ class SequenceProxy:
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
+        if source_in is not None or source_out is not None or scale_to_frame_size:
+            return self._edit_project_item(
+                "overwriteProjectItemWithOptions",
+                project_item,
+                time=time,
+                video_track=video_track,
+                audio_track=audio_track,
+                source_in=source_in,
+                source_out=source_out,
+                scale_to_frame_size=scale_to_frame_size,
+                command_name=command_name or "Overwrite project item",
+                timeout_ms=timeout_ms,
+            )
         return self._edit_project_item(
             "overwriteProjectItem",
             project_item,
@@ -1159,10 +1186,6 @@ class SequenceProxy:
         command_name: str,
         timeout_ms: int | None,
     ) -> dict[str, Any]:
-        if source_in is not None or source_out is not None:
-            self._session.require_feature("sourceRangeEdit")
-        if scale_to_frame_size:
-            self._session.require_feature("scaleToFrameSizeEdit")
         payload: dict[str, Any] = {
             "projectItem": _item_key(project_item),
             "time": time,

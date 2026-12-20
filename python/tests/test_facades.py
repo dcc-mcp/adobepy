@@ -2,7 +2,7 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
-from adobe.core.errors import CapabilityError
+from adobe.core.errors import CapabilityError, MethodNotFoundError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
@@ -18,56 +18,6 @@ class CapturingClient:
     def __init__(self):
         self.calls = []
         self.async_calls = []
-        self.capability_features = None
-
-    def capabilities(self):
-        features = (
-            (
-                "project",
-                "sequence",
-                "track",
-                "clip",
-                "projectItem",
-                "bin",
-                "marker",
-                "encoder",
-                "export",
-                "structuredDom",
-                "sourceRangeEdit",
-                "scaleToFrameSizeEdit",
-            )
-            if self.capability_features is None
-            else tuple(self.capability_features)
-        )
-        return [
-            {
-                "target": self.target,
-                "capabilities": {
-                    "host": "premiere",
-                    "bridgeKind": "uxp",
-                    "bridgeVersion": "0.1.0",
-                    "hostVersion": "25.6",
-                    "namespaces": [
-                        "app",
-                        "project",
-                        "sequence",
-                        "track",
-                        "clip",
-                        "projectItem",
-                        "bin",
-                        "marker",
-                        "encoder",
-                        "export",
-                        "dom",
-                        "raw",
-                    ],
-                    "features": list(features),
-                    "methods": {
-                        "sequence": ["getVideoTracks", "getAudioTracks", "insertProjectItem", "overwriteProjectItem"],
-                    },
-                },
-            }
-        ]
 
     def call(self, host, namespace, method, args=None, options=None, target=None):
         self.calls.append({"host": host, "namespace": namespace, "method": method, "args": list(args or []), "options": options or {}})
@@ -800,8 +750,8 @@ class CapturingClient:
                 return [{"id": "v1", "name": "V1", "index": 0, "mediaType": "video", "isLocked": False, "isMuted": False, "isTargeted": True}]
             if method == "getAudioTracks":
                 return [{"id": "a1", "name": "A1", "index": 0, "mediaType": "audio", "isLocked": False, "isMuted": True, "isTargeted": False}]
-            if method in {"insertProjectItem", "overwriteProjectItem"}:
-                return {"edited": True, "mode": "insert" if method == "insertProjectItem" else "overwrite"}
+            if method in {"insertProjectItem", "overwriteProjectItem", "insertProjectItemWithOptions", "overwriteProjectItemWithOptions"}:
+                return {"edited": True, "mode": "insert" if method.startswith("insert") else "overwrite"}
         if host == "premiere" and namespace == "track" and method == "getClips":
             if args[1] == "audio":
                 return [{"id": "clip-a", "name": "dialog.wav", "mediaPath": "C:/media/dialog.wav", "start": 0, "end": 30, "duration": 30, "isEnabled": True}]
@@ -2168,22 +2118,48 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(doc.exports.save_as("C:/out/poster-copy.ai").format, "ai")
         self.assertEqual(doc.exports.saveAs("C:/out/poster-copy2.ai").path, "C:/out/poster-copy2.ai")
 
-    def test_premiere_source_range_requires_bridge_features(self):
+    def test_premiere_options_use_dedicated_rpc_methods(self):
         client = CapturingClient()
-        client.capability_features = ("project", "sequence")
         premiere = Premiere(client=client)
         sequence = premiere.active_sequence
         self.assertIsNotNone(sequence)
         client.calls.clear()
-        with self.assertRaises(CapabilityError):
-            sequence.insert_project_item("media-1", time=1.0, source_in=0.5)
-        self.assertEqual(client.calls, [])
-        with self.assertRaises(CapabilityError):
-            sequence.overwrite_project_item("media-1", time=2.0, scale_to_frame_size=True)
-        self.assertEqual(client.calls, [])
         self.assertTrue(sequence.insert_project_item("media-1", time=1.5)["edited"])
+        self.assertEqual(client.calls[-1]["method"], "insertProjectItem")
         self.assertEqual(sequence.overwrite_project_item("media-1", time=2.0)["mode"], "overwrite")
-        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[-1]["method"], "overwriteProjectItem")
+        self.assertTrue(sequence.insert_project_item("media-1", time=1.0, source_in=0.5)["edited"])
+        self.assertEqual(client.calls[-1]["method"], "insertProjectItemWithOptions")
+        self.assertEqual(sequence.overwrite_project_item("media-1", time=2.0, source_out=3.0)["mode"], "overwrite")
+        self.assertEqual(client.calls[-1]["method"], "overwriteProjectItemWithOptions")
+        self.assertEqual(sequence.overwrite_project_item("media-1", time=2.5, scale_to_frame_size=True)["mode"], "overwrite")
+        self.assertEqual(client.calls[-1]["method"], "overwriteProjectItemWithOptions")
+
+        class RejectingClient(CapturingClient):
+            def __init__(self, exc):
+                super().__init__()
+                self.exc = exc
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"host": host, "namespace": namespace, "method": method})
+                if method in {"insertProjectItemWithOptions", "overwriteProjectItemWithOptions"}:
+                    raise self.exc
+                return super().call(host, namespace, method, args=args, options=options, target=target)
+
+        for exc in (CapabilityError("missing method"), MethodNotFoundError("not found")):
+            rejecting = RejectingClient(exc)
+            seq = Premiere(client=rejecting).active_sequence
+            self.assertIsNotNone(seq)
+            rejecting.calls.clear()
+            with self.assertRaises(type(exc)):
+                seq.insert_project_item("media-1", time=1.0, source_in=0.5)
+            self.assertEqual([call["method"] for call in rejecting.calls], ["insertProjectItemWithOptions"])
+            with self.assertRaises(type(exc)):
+                seq.overwrite_project_item("media-1", time=2.0, scale_to_frame_size=True)
+            self.assertEqual(
+                [call["method"] for call in rejecting.calls],
+                ["insertProjectItemWithOptions", "overwriteProjectItemWithOptions"],
+            )
 
     def test_raw_session(self):
         client = CapturingClient()

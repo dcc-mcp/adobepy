@@ -674,17 +674,30 @@ async function testPremiereBridge() {
     marksSet: true,
     inMark: undefined,
     outMark: undefined,
+    audioInMark: undefined,
+    audioOutMark: undefined,
     throwInMark: false,
     throwOutMark: false,
+    throwAudioOutMark: false,
     rejectRestoreAddAction: false,
     failRestore: false,
+    failOverwriteOnce: false,
+    statefulMarks: false,
+    currentIn: { seconds: 0 },
+    currentOut: { seconds: 4 },
+    overwriteSnapshots: [],
     getInPoint(mediaType) {
       if (this.throwInMark) throw new Error("Simulated inPoint read failure");
+      if (this.statefulMarks) return this.currentIn;
+      if (mediaType === "AUDIO" && this.audioInMark !== undefined) return this.audioInMark;
       if (this.inMark !== undefined) return this.inMark;
       return this.marksSet ? { seconds: 0, mark: "previous-in", mediaType } : { seconds: -400000 };
     },
     getOutPoint(mediaType) {
       if (this.throwOutMark) throw new Error("Simulated outPoint read failure");
+      if (this.throwAudioOutMark && mediaType === "AUDIO") throw new Error("Simulated audio outPoint read failure");
+      if (this.statefulMarks) return this.currentOut;
+      if (mediaType === "AUDIO" && this.audioOutMark !== undefined) return this.audioOutMark;
       if (this.outMark !== undefined) return this.outMark;
       return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 };
     },
@@ -789,6 +802,21 @@ async function testPremiereBridge() {
         }
       });
       events.push({ kind: "project.transaction", commandName, actions });
+      if (mediaItem.statefulMarks) {
+        for (const action of actions) {
+          if (action.kind === "item.inOut") {
+            mediaItem.currentIn = action.inPoint;
+            mediaItem.currentOut = action.outPoint;
+          } else if (action.kind === "item.clearInOut") {
+            mediaItem.currentIn = { seconds: -400000 };
+            mediaItem.currentOut = { seconds: -400000 };
+          } else if (action.kind === "item.setIn") {
+            mediaItem.currentIn = action.inPoint;
+          } else if (action.kind === "item.setOut") {
+            mediaItem.currentOut = action.outPoint;
+          }
+        }
+      }
     },
     getRootItem() {
       return rootItem;
@@ -879,7 +907,18 @@ async function testPremiereBridge() {
               return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack };
             },
             createOverwriteItemAction(item, time, videoTrack, audioTrack) {
+              if (mediaItem.failOverwriteOnce) {
+                mediaItem.failOverwriteOnce = false;
+                throw new Error("Simulated one-shot overwrite failure");
+              }
               if (mediaItem.failOverwrite) throw new Error("Simulated overwrite failure");
+              if (mediaItem.statefulMarks) {
+                mediaItem.overwriteSnapshots.push({
+                  time,
+                  inPoint: mediaItem.currentIn,
+                  outPoint: mediaItem.currentOut
+                });
+              }
               return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack };
             }
           };
@@ -916,6 +955,9 @@ async function testPremiereBridge() {
   assert.ok(env.sent[0].capabilities.methods.project.includes("importFiles"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("createSequence"));
   assert.ok(env.sent[0].capabilities.methods.sequence.includes("insertProjectItem"));
+  assert.ok(env.sent[0].capabilities.methods.sequence.includes("overwriteProjectItem"));
+  assert.ok(env.sent[0].capabilities.methods.sequence.includes("insertProjectItemWithOptions"));
+  assert.ok(env.sent[0].capabilities.methods.sequence.includes("overwriteProjectItemWithOptions"));
   assert.ok(env.sent[0].capabilities.methods.sequence.includes("getVideoTracks"));
   assert.ok(env.sent[0].capabilities.methods.track.includes("getClips"));
   assert.ok(env.sent[0].capabilities.methods.clip.includes("getSelected"));
@@ -984,7 +1026,7 @@ async function testPremiereBridge() {
   assert.ok(events.some((event) => event.kind === "project.transaction" && event.actions[0].kind === "sequence.insert" && event.actions[0].time.seconds === 2.5));
   assert.ok(events.some((event) => event.kind === "project.transaction" && event.actions[0].kind === "sequence.overwrite" && event.actions[0].time.ticks === "254016000000"));
   // Source range: marks are committed first (Premiere builds the edit from marks at creation time), then edit + restore.
-  const ranged = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 10, videoTrack: 1, sourceIn: 2, sourceOut: { ticks: "1016064000000" }, scaleToFrameSize: true }]));
+  const ranged = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 10, videoTrack: 1, sourceIn: 2, sourceOut: { ticks: "1016064000000" }, scaleToFrameSize: true }]));
   assert.strictEqual(ranged.mode, "overwrite");
   assert.strictEqual(ranged.scaleToFrameSize, true);
   assert.strictEqual(ranged.transactionsCommitted, 2);
@@ -998,7 +1040,7 @@ async function testPremiereBridge() {
   assert.strictEqual(rangedTx.actions[1].inPoint.mark, "previous-in");
   assert.strictEqual(rangedTx.actions[1].outPoint.mark, "previous-out");
   // Open range runs to the media end (not the item's own out mark) and restores marks.
-  const insertedRange = result(await rpc(env, "premiere", "sequence", "insertProjectItem", ["seq-1", { projectItem: "media-1", time: 0, source_in: 1 }]));
+  const insertedRange = result(await rpc(env, "premiere", "sequence", "insertProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, source_in: 1 }]));
   assert.strictEqual(insertedRange.mode, "insert");
   const [insertPrep, insertTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
   assert.deepStrictEqual(insertPrep.actions.map((action) => action.kind), ["item.inOut"]);
@@ -1106,12 +1148,175 @@ async function testPremiereBridge() {
   // scaleToFrameSize-only edit failure notes that tx 1 already committed.
   mediaItem.failOverwrite = true;
   try {
-    const scaleFailErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, scaleToFrameSize: true }]));
+    const scaleFailErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, scaleToFrameSize: true }]));
     assert.strictEqual(scaleFailErr.code, -32004);
     assert.match(scaleFailErr.message, /scaleToFrameSize was already committed/);
   } finally {
     mediaItem.failOverwrite = false;
   }
+  // Concurrent edits targeting the same item must be serialized so temporary marks never interleave.
+  const dispatchConcurrent = async (requests) => {
+    const startIdx = env.sent.length;
+    const ids = requests.map((req, idx) => `concurrent_${startIdx}_${idx}_${req.method}`);
+    for (let i = 0; i < requests.length; i += 1) {
+      env.socket.emit("message", {
+        data: JSON.stringify({
+          type: "request",
+          request: {
+            jsonrpc: "2.0",
+            id: ids[i],
+            host: "premiere",
+            namespace: "sequence",
+            method: requests[i].method,
+            args: requests[i].args,
+            options: requests[i].options || {}
+          }
+        })
+      });
+    }
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const replies = env.sent.slice(startIdx).filter((entry) => {
+        const msgId = entry.type === "response" ? entry.response.id : entry.error && entry.error.id;
+        return ids.includes(msgId);
+      });
+      if (replies.length === ids.length) {
+        return ids.map((id) => replies.find((entry) => (entry.type === "response" ? entry.response.id : entry.error.id) === id));
+      }
+      await waitForMicrotasks();
+    }
+    throw new Error(`Timed out waiting for concurrent responses: ${JSON.stringify(ids)}`);
+  };
+  project.lockedAccess = async (run) => {
+    await Promise.resolve();
+    run();
+    await Promise.resolve();
+  };
+  mediaItem.statefulMarks = true;
+  mediaItem.currentIn = { seconds: 0 };
+  mediaItem.currentOut = { seconds: 4 };
+  mediaItem.overwriteSnapshots = [];
+  try {
+    const [resA, resB, resPlain] = await dispatchConcurrent([
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 20, sourceIn: 2, sourceOut: 3 }] },
+      { method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 30 }] }
+    ]);
+    assert.strictEqual(result(resA).edited, true);
+    assert.strictEqual(result(resB).edited, true);
+    assert.strictEqual(result(resPlain).edited, true);
+    assert.deepStrictEqual(
+      mediaItem.overwriteSnapshots
+        .map((snap) => [snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds])
+        .sort((a, b) => a[0] - b[0]),
+      [
+        [10, 1, 2],
+        [20, 2, 3],
+        [30, 0, 4]
+      ]
+    );
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [0, 4]);
+    // A failed request must release the lock so the next queued request still succeeds.
+    mediaItem.overwriteSnapshots = [];
+    mediaItem.failOverwriteOnce = true;
+    const [failRes, afterFailRes] = await dispatchConcurrent([
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 40, sourceIn: 1, sourceOut: 2 }] },
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 50, sourceIn: 2, sourceOut: 3 }] }
+    ]);
+    assert.strictEqual(error(failRes).code, -32004);
+    assert.strictEqual(result(afterFailRes).edited, true);
+    assert.deepStrictEqual(
+      mediaItem.overwriteSnapshots.map((snap) => [snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds]),
+      [[50, 2, 3]]
+    );
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [0, 4]);
+  } finally {
+    delete project.lockedAccess;
+    mediaItem.statefulMarks = false;
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.overwriteSnapshots = [];
+  }
+  // Post-commit readback failures must still report edited: true with readbackWarnings.
+  const savedGetMediaFilePath = mediaItem.getMediaFilePath;
+  const savedTimebaseDescriptor = Object.getOwnPropertyDescriptor(sequence, "timebase");
+  mediaItem.getMediaFilePath = () => {
+    throw new Error("Simulated item readback failure");
+  };
+  try {
+    const plainReadback = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0 }]));
+    assert.strictEqual(plainReadback.edited, true);
+    assert.strictEqual(plainReadback.projectItem, null);
+    assert.strictEqual(plainReadback.sequence.id, "seq-1");
+    assert.ok(plainReadback.readbackWarnings.some((msg) => /projectItem readback failed/.test(msg)));
+    Object.defineProperty(sequence, "timebase", {
+      get() {
+        throw new Error("Simulated sequence readback failure");
+      },
+      configurable: true
+    });
+    const rangedReadback = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }]));
+    assert.strictEqual(rangedReadback.edited, true);
+    assert.strictEqual(rangedReadback.sequence, null);
+    assert.strictEqual(rangedReadback.projectItem, null);
+    assert.strictEqual(rangedReadback.transactionsCommitted, 2);
+    assert.strictEqual(rangedReadback.marksRestored, true);
+    assert.ok(rangedReadback.readbackWarnings.some((msg) => /sequence readback failed/.test(msg)));
+    assert.ok(rangedReadback.readbackWarnings.some((msg) => /projectItem readback failed/.test(msg)));
+  } finally {
+    mediaItem.getMediaFilePath = savedGetMediaFilePath;
+    if (savedTimebaseDescriptor) Object.defineProperty(sequence, "timebase", savedTimebaseDescriptor);
+  }
+  // Audio-only marks, mismatched video/audio marks, and audio read errors are rejected before any transaction.
+  const txCountBeforeAv = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.inMark = { seconds: -400000 };
+  mediaItem.outMark = { seconds: -400000 };
+  mediaItem.audioInMark = { seconds: 1 };
+  mediaItem.audioOutMark = { seconds: 3 };
+  try {
+    const audioOnlyErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(audioOnlyErr.code, -32004);
+    assert.match(audioOnlyErr.message, /video and audio marks differ/i);
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  mediaItem.inMark = { seconds: 0 };
+  mediaItem.outMark = { seconds: 4 };
+  mediaItem.audioInMark = { seconds: 1 };
+  mediaItem.audioOutMark = { seconds: 5 };
+  try {
+    const mismatchErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(mismatchErr.code, -32004);
+    assert.match(mismatchErr.message, /video and audio marks differ/i);
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  mediaItem.throwAudioOutMark = true;
+  try {
+    const audioReadErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(audioReadErr.code, -32004);
+    assert.match(audioReadErr.message, /audio outPoint/i);
+  } finally {
+    mediaItem.throwAudioOutMark = false;
+  }
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeAv);
+  // Empty, non-object, NaN, invalid ticks, and sign-contradictory mark values are rejected with zero transactions.
+  const txCountBeforeBadMarks = events.filter((event) => event.kind === "project.transaction").length;
+  for (const badMark of [null, undefined, {}, { seconds: Number.NaN }, { ticks: "bad" }, { seconds: 1, ticks: "-1" }]) {
+    const savedGetIn = mediaItem.getInPoint;
+    mediaItem.getInPoint = () => badMark;
+    try {
+      const badMarkErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+      assert.strictEqual(badMarkErr.code, -32004, `expected -32004 for mark ${String(badMark)}`);
+    } finally {
+      mediaItem.getInPoint = savedGetIn;
+    }
+  }
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeBadMarks);
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getManager")).isAMEInstalled, true);
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getPresets"))[0].path, "C:/presets/h264.epr");
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getExportFileExtension", [{ sequence: "seq-1", presetPath: "C:/presets/h264.epr" }])), "mp4");

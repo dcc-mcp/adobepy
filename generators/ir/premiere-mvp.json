@@ -34,7 +34,9 @@
         {"name": "getVideoTracks", "returns": "list[Track]"},
         {"name": "getAudioTracks", "returns": "list[Track]"},
         {"name": "insertProjectItem", "returns": "dict", "mutates": true, "modal": true},
-        {"name": "overwriteProjectItem", "returns": "dict", "mutates": true, "modal": true}
+        {"name": "overwriteProjectItem", "returns": "dict", "mutates": true, "modal": true},
+        {"name": "insertProjectItemWithOptions", "returns": "dict", "mutates": true, "modal": true},
+        {"name": "overwriteProjectItemWithOptions", "returns": "dict", "mutates": true, "modal": true}
       ]
     },
     {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}]},
