@@ -679,6 +679,8 @@ class CapturingClient:
                 return {"id": "project-1", "name": "cut", "path": "C:/cut", "itemCount": 3}
             if method == "saveAs":
                 return {"id": "project-1", "name": "cut", "path": args[0], "itemCount": 3}
+            if method == "open":
+                return {"id": "project-2", "guid": "project-2", "name": "other", "path": args[0]["path"], "itemCount": 1}
             if method == "createSequence":
                 return {**sequence, "name": args[0]["name"]}
             if method == "importFiles":
@@ -724,6 +726,13 @@ class CapturingClient:
                 return [media_item]
             if method == "findByMediaPath":
                 return [media_item] if "shot" in args[1] else []
+            if method == "changeMediaPath":
+                return {
+                    "item": {**media_item, "mediaPath": args[1]["path"], "isOffline": False},
+                    "offlineBefore": True,
+                    "offlineAfter": False,
+                    "mediaPath": args[1]["path"],
+                }
         if host == "premiere" and namespace == "bin" and method == "create":
             return {
                 "id": "bin-2",
@@ -1418,6 +1427,23 @@ class FacadeTests(unittest.TestCase):
         self.assertTrue(created_sequence.insert_project_item(media_item, time=1.5)["edited"])
         self.assertEqual(created_sequence.overwrite_project_item(media_item)["mode"], "overwrite")
         self.assertEqual(media_item.media_path, "C:/media/shot.mov")
+        relinked = premiere.project.change_media_path(media_item, "C:/moved/shot.mov")
+        self.assertEqual(relinked["mediaPath"], "C:/moved/shot.mov")
+        relink_call = premiere_client.calls[-1]
+        self.assertEqual((relink_call["namespace"], relink_call["method"]), ("projectItem", "changeMediaPath"))
+        self.assertEqual(relink_call["args"], ["media-1", {"path": "C:/moved/shot.mov", "overrideCompatibilityCheck": False}])
+        relinked_camel = premiere.project.changeMediaPath("media-1", "C:/moved2/shot.mov", overrideCompatibilityCheck=True)
+        self.assertEqual(relinked_camel["mediaPath"], "C:/moved2/shot.mov")
+        self.assertTrue(premiere_client.calls[-1]["args"][1]["overrideCompatibilityCheck"])
+        opened = premiere.app.open_project("C:/edits/other.prproj", add_to_mru_list=False)
+        self.assertEqual(opened.path, "C:/edits/other.prproj")
+        open_call = premiere_client.calls[-1]
+        self.assertEqual((open_call["namespace"], open_call["method"]), ("project", "open"))
+        self.assertEqual(open_call["args"][0]["showLocateFileDialog"], False)
+        self.assertEqual(open_call["args"][0]["addToMRUList"], False)
+        opened_camel = premiere.app.openProject("C:/edits/other2.prproj", showLocateFileDialog=True)
+        self.assertEqual(opened_camel.path, "C:/edits/other2.prproj")
+        self.assertTrue(premiere_client.calls[-1]["args"][0]["showLocateFileDialog"])
         self.assertTrue(media_item.canProxy)
         self.assertFalse(media_item.isOffline)
         self.assertEqual(root.findItemsMatchingMediaPath("shot")[0].typename, "ClipProjectItem")

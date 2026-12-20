@@ -659,8 +659,18 @@ async function testPremiereBridge() {
     typename: "ClipProjectItem",
     canProxy: () => true,
     hasProxy: () => false,
-    isOffline: () => false,
-    getMediaFilePath: () => "C:/media/shot.mov"
+    offline: false,
+    canChange: true,
+    mediaFile: "C:/media/shot.mov",
+    isOffline() { return this.offline; },
+    getMediaFilePath() { return this.mediaFile; },
+    canChangeMediaPath() { return this.canChange; },
+    changeMediaFilePath(path, override) {
+      events.push({ kind: "item.changeMediaFilePath", path, override });
+      this.mediaFile = path;
+      this.offline = false;
+      return true;
+    }
   };
   const binItem = {
     id: "bin-1",
@@ -836,8 +846,19 @@ async function testPremiereBridge() {
           return [mediaItem];
         }
       },
+      OpenProjectOptions: class {
+        constructor() { this.settings = {}; }
+        setShowLocateFileDialog(value) { this.settings.locate = value; }
+        setShowWarningDialog(value) { this.settings.warning = value; }
+        setShowConvertProjectDialog(value) { this.settings.convert = value; }
+        setAddToMRUList(value) { this.settings.mru = value; }
+      },
       Project: {
         getActiveProject() {
+          return project;
+        },
+        open(path, options) {
+          events.push({ kind: "project.open", path, settings: options && options.settings });
           return project;
         }
       }
@@ -869,6 +890,18 @@ async function testPremiereBridge() {
   assert.strictEqual(result(await rpc(env, "premiere", "project", "getActiveSequence")).name, "Main edit");
   assert.strictEqual(result(await rpc(env, "premiere", "project", "saveAs", ["C:/edits/intro.prproj"])).path, "C:/edits/intro.prproj");
   assert.strictEqual(result(await rpc(env, "premiere", "project", "createSequence", [{ name: "DCC Intro" }])).name, "DCC Intro");
+  result(await rpc(env, "premiere", "project", "open", [{ path: "C:/edits/other.prproj" }]));
+  assert.deepStrictEqual(events.pop(), { kind: "project.open", path: "C:/edits/other.prproj", settings: { locate: false, warning: false, convert: false, mru: true } });
+  result(await rpc(env, "premiere", "project", "open", [{ path: "C:/edits/other.prproj", showLocateFileDialog: true, addToMRUList: false }]));
+  assert.deepStrictEqual(events.pop().settings, { locate: true, warning: false, convert: false, mru: false });
+  mediaItem.offline = true;
+  const relinked = result(await rpc(env, "premiere", "projectItem", "changeMediaPath", ["media-1", { path: "C:/moved/shot.mov" }]));
+  assert.deepStrictEqual([relinked.offlineBefore, relinked.offlineAfter, relinked.mediaPath], [true, false, "C:/moved/shot.mov"]);
+  assert.deepStrictEqual(events.pop(), { kind: "item.changeMediaFilePath", path: "C:/moved/shot.mov", override: false });
+  mediaItem.canChange = false;
+  assert.strictEqual(error(await rpc(env, "premiere", "projectItem", "changeMediaPath", ["media-1", { path: "C:/moved/shot.mov" }])).code, -32004);
+  mediaItem.canChange = true;
+  mediaItem.mediaFile = "C:/media/shot.mov";
   assert.strictEqual(result(await rpc(env, "premiere", "sequence", "getVideoTracks", ["seq-1"]))[0].isTargeted, true);
   assert.strictEqual(result(await rpc(env, "premiere", "sequence", "getAudioTracks", ["seq-1"]))[0].isMuted, true);
   const videoClips = result(await rpc(env, "premiere", "track", "getClips", ["seq-1", "video", "v1"]));

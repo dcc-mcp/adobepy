@@ -118,6 +118,52 @@ class PremiereApp:
     def encoder(self) -> "PremiereEncoder":
         return PremiereEncoder(self._session)
 
+    def open_project(
+        self,
+        path: str,
+        *,
+        show_locate_file_dialog: bool = False,
+        show_warning_dialog: bool = False,
+        show_convert_project_dialog: bool = False,
+        add_to_mru_list: bool = True,
+        timeout_ms: int | None = None,
+    ) -> "ProjectProxy":
+        """Open a project. Dialogs default to hidden: missing media stays offline instead of prompting."""
+        payload = self._session.invoke(
+            "project",
+            "open",
+            {
+                "path": path,
+                "showLocateFileDialog": show_locate_file_dialog,
+                "showWarningDialog": show_warning_dialog,
+                "showConvertProjectDialog": show_convert_project_dialog,
+                "addToMRUList": add_to_mru_list,
+            },
+            options=self._session.modal_options(
+                default_command_name="Open Premiere project", timeout_ms=timeout_ms
+            ),
+        )
+        return ProjectProxy(self._session, payload)
+
+    def openProject(
+        self,
+        path: str,
+        *,
+        showLocateFileDialog: bool = False,
+        showWarningDialog: bool = False,
+        showConvertProjectDialog: bool = False,
+        addToMRUList: bool = True,
+        timeoutMs: int | None = None,
+    ) -> "ProjectProxy":
+        return self.open_project(
+            path,
+            show_locate_file_dialog=showLocateFileDialog,
+            show_warning_dialog=showWarningDialog,
+            show_convert_project_dialog=showConvertProjectDialog,
+            add_to_mru_list=addToMRUList,
+            timeout_ms=timeoutMs,
+        )
+
     @property
     def export(self) -> "PremiereExport":
         return PremiereExport(self._session)
@@ -719,6 +765,38 @@ class ProjectProxy:
 
     def import_media(self, paths: str | list[str], **kwargs: Any) -> list["ProjectItemProxy"]:
         return self.import_files(paths, **kwargs)
+
+    def change_media_path(
+        self,
+        item: "ProjectItemProxy | str",
+        path: str,
+        *,
+        override_compatibility_check: bool = False,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Relink a clip project item to ``path``; returns offlineBefore / offlineAfter / mediaPath / item."""
+        return self._session.invoke(
+            "projectItem",
+            "changeMediaPath",
+            _item_key(item),
+            {"path": path, "overrideCompatibilityCheck": override_compatibility_check},
+            options=self._session.modal_options(command_name="Change media path", timeout_ms=timeout_ms),
+        )
+
+    def changeMediaPath(
+        self,
+        item: "ProjectItemProxy | str",
+        path: str,
+        *,
+        overrideCompatibilityCheck: bool = False,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.change_media_path(
+            item,
+            path,
+            override_compatibility_check=overrideCompatibilityCheck,
+            timeout_ms=timeoutMs,
+        )
 
 
 @dataclass
