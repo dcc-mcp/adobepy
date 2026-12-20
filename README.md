@@ -1,12 +1,16 @@
 # adobepy
 
+[Website](https://dcc-mcp.github.io/) · [llms.txt](https://dcc-mcp.github.io/llms.txt) · [Photoshop](https://github.com/dcc-mcp/dcc-mcp-photoshop) · [Illustrator](https://github.com/dcc-mcp/dcc-mcp-illustrator) · [After Effects](https://github.com/dcc-mcp/dcc-mcp-aftereffects) · [Premiere Pro](https://github.com/dcc-mcp/dcc-mcp-premiere)
+
 Shared Adobe desktop communication runtime for Python tools and DCC MCP
 adapters. Python talks to a local Rust broker; Adobe applications run thin UXP
 or CEP/ExtendScript bridges.
 
 `adobepy` is intended to be the common Adobe host layer for projects such as
-[`dcc-mcp-photoshop`](https://github.com/loonghao/dcc-mcp-photoshop) and future
-Adobe adapters. The public Python surface mirrors Adobe's JavaScript DOM where
+[`dcc-mcp-photoshop`](https://github.com/dcc-mcp/dcc-mcp-photoshop),
+[`dcc-mcp-illustrator`](https://github.com/dcc-mcp/dcc-mcp-illustrator),
+[`dcc-mcp-aftereffects`](https://github.com/dcc-mcp/dcc-mcp-aftereffects),
+and [`dcc-mcp-premiere`](https://github.com/dcc-mcp/dcc-mcp-premiere). The public Python surface mirrors Adobe's JavaScript DOM where
 possible, while adding Pythonic aliases for agent and script ergonomics.
 
 ## Install the CLI
