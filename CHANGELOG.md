@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.1](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.0...adobepy-v0.15.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ci:** address release checkout review findings ([3f2cf46](https://github.com/dcc-mcp/adobepy/commit/3f2cf46b7701631da0d37e67e356f2d1e4b0a245))
+* **ci:** pin release build checkouts to release tag ([6f95217](https://github.com/dcc-mcp/adobepy/commit/6f952173ee00fc02ada38928ab3e8a3a5218b006))
+
 ## [0.15.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.5...adobepy-v0.15.0) (2026-12-20)
 
 
