@@ -607,19 +607,35 @@
     return await collectionItems(sequences, true);
   }
   async function saveProject() {
-    const project = await activeProject();
-    const save = property(project, "save");
-    if (!save) unavailable("Premiere project save");
-    if (await maybePromise(save.call(project)) === false) unavailable("Premiere project save failed");
-    return serializeProject(project);
+    return await withProjectEditLock(async () => {
+      const project = await activeProject();
+      const save = property(project, "save");
+      if (!save) unavailable("Premiere project save");
+      const beforeId = await readProjectIdentity(project);
+      if (await maybePromise(save.call(project)) === false) unavailable("Premiere project save failed");
+      const afterId = await readProjectIdentity(project);
+      propagateProjectTaints(beforeId.key, afterId.key);
+      return serializeProject(project);
+    });
   }
   async function saveProjectAs(request) {
-    const project = await activeProject();
-    const path = asString(request.args?.[0]);
-    const saveAs = property(project, "saveAs");
-    if (!path || !saveAs) unavailable("Premiere project saveAs");
-    if (await maybePromise(saveAs.call(project, path)) === false) unavailable("Premiere project saveAs failed");
-    return serializeProject(project);
+    return await withProjectEditLock(async () => {
+      const project = await activeProject();
+      const path = asString(request.args?.[0]);
+      const saveAs = property(project, "saveAs");
+      if (!path || !saveAs) unavailable("Premiere project saveAs");
+      const beforeId = await readProjectIdentity(project);
+      if (await maybePromise(saveAs.call(project, path)) === false) unavailable("Premiere project saveAs failed");
+      const afterId = await readProjectIdentity(project);
+      propagateProjectTaints(beforeId.key, afterId.key);
+      const targetPath = normalizeProjectPath(path);
+      if (targetPath) {
+        const effectiveGuid = afterId.guid ?? beforeId.guid;
+        const requestedKey = effectiveGuid ? `proj:guid:${effectiveGuid}|path:${targetPath}` : `proj:path:${targetPath}`;
+        propagateProjectTaints(beforeId.key, requestedKey);
+      }
+      return serializeProject(project);
+    });
   }
   async function openProject(request) {
     const premiere = premiereModule();
@@ -702,8 +718,8 @@
     const ranged = sourceIn !== void 0 || sourceOut !== void 0;
     if (!ranged && !scaleToFrameSize) {
       await withProjectEditLock(async () => {
-        const itemKey = await projectItemTaintKey(project, item);
-        await assertProjectItemNotTainted(item, itemKey, requestSeq, premiere);
+        const lookup = await projectItemTaintLookup(project, item);
+        await assertProjectItemNotTainted(item, lookup, requestSeq, premiere);
         await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
       });
       const readback2 = await readBackAfterEdit(sequence, item);
@@ -720,8 +736,8 @@
     if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
     const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
     await withProjectEditLock(async () => {
-      const itemKey = await projectItemTaintKey(project, item);
-      await assertProjectItemNotTainted(item, itemKey, requestSeq, premiere);
+      const lookup = await projectItemTaintLookup(project, item);
+      await assertProjectItemNotTainted(item, lookup, requestSeq, premiere);
       let previousIn = { kind: "unset" };
       let previousOut = { kind: "unset" };
       let rangeIn = sourceIn;
@@ -797,7 +813,7 @@
             await executeProjectActions(project, restoreActions, commandName);
             notes.push("temporary project item marks were restored");
           } catch (restoreError) {
-            markProjectItemTainted(item, itemKey, {
+            markProjectItemTainted(item, lookup.primaryKey, {
               reason: errorMessage(restoreError),
               expectedIn: previousIn,
               expectedOut: previousOut,
@@ -886,33 +902,93 @@
       ...warnings.length ? { readbackWarnings: warnings } : {}
     };
   }
-  async function projectIdentityKey(project, item) {
-    const ownerProject = await readValue(item, "getProject", "project") ?? project;
-    const guid = serializeId(await readValue(ownerProject, "getGuid", "guid", "id"));
-    if (guid !== void 0 && guid !== null && String(guid) !== "") return `proj:guid:${String(guid)}`;
-    const projectPath = asString(await readValue(ownerProject, "getPath", "path"));
-    if (projectPath) return `proj:path:${projectPath}`;
+  function normalizeProjectPath(raw) {
+    if (!raw) return "";
+    let s = raw.trim();
+    if (!s) return "";
+    if (s.startsWith("\\\\?\\") || s.startsWith("//?/")) s = s.slice(4);
+    s = s.replace(/\\/g, "/");
+    const isUnc = s.startsWith("//");
+    s = isUnc ? `//${s.slice(2).replace(/\/+/g, "/")}` : s.replace(/\/+/g, "/");
+    while (s.length > 1 && s.endsWith("/") && !/^[A-Za-z]:\/$/.test(s)) {
+      s = s.slice(0, -1);
+    }
+    if (/^[A-Za-z]:\//.test(s) || isUnc) return s.toLowerCase();
+    return s;
+  }
+  async function readProjectIdentity(project, item) {
+    let ownerProject = project;
+    if (item !== void 0) {
+      try {
+        const itemProject = await readValue(item, "getProject", "project");
+        if (itemProject !== void 0 && itemProject !== null) ownerProject = itemProject;
+      } catch {
+        ownerProject = project;
+      }
+    }
+    let guid = "";
+    try {
+      const rawGuid = serializeId(await readValue(ownerProject, "getGuid", "guid", "id"));
+      if (rawGuid !== void 0 && rawGuid !== null && String(rawGuid) !== "") guid = String(rawGuid);
+    } catch {
+      guid = "";
+    }
+    let normPath = "";
+    try {
+      normPath = normalizeProjectPath(asString(await readValue(ownerProject, "getPath", "path")));
+    } catch {
+      normPath = "";
+    }
+    if (guid && normPath) return { key: `proj:guid:${guid}|path:${normPath}`, guid, path: normPath };
+    if (guid) return { key: `proj:guid:${guid}`, guid };
+    if (normPath) return { key: `proj:path:${normPath}`, path: normPath };
     if (isObject(ownerProject)) {
       let oid = projectObjectIds.get(ownerProject);
       if (oid === void 0) {
         oid = ++nextProjectObjectId;
         projectObjectIds.set(ownerProject, oid);
       }
-      return `proj:obj:${oid}`;
+      return { key: `proj:obj:${oid}` };
     }
-    return "proj:unknown";
+    return { key: "proj:unknown" };
   }
-  async function projectItemTaintKey(project, item) {
-    const projKey = await projectIdentityKey(project, item);
+  async function itemTaintSuffix(item) {
     const id = await projectItemId(item);
-    if (id !== void 0 && id !== null && String(id) !== "") return `${projKey}|id:${String(id)}`;
+    if (id !== void 0 && id !== null && String(id) !== "") return `id:${String(id)}`;
     const treePath = asString(property(item, "treePath"));
-    if (treePath) return `${projKey}|tree:${treePath}`;
+    if (treePath) return `tree:${treePath}`;
     const mediaPath = await projectItemMediaPath(item);
-    if (mediaPath) return `${projKey}|media:${mediaPath}`;
+    if (mediaPath) return `media:${mediaPath}`;
     const name = asString(property(item, "name"));
-    if (name) return `${projKey}|name:${name}`;
+    if (name) return `name:${name}`;
     return void 0;
+  }
+  async function projectItemTaintLookup(project, item) {
+    const projectId = await readProjectIdentity(project, item);
+    const itemSuffix = await itemTaintSuffix(item);
+    const primaryKey = itemSuffix !== void 0 ? `${projectId.key}|${itemSuffix}` : void 0;
+    return { projectId, itemSuffix, primaryKey };
+  }
+  function propagateProjectTaints(fromProjKey, toProjKey) {
+    if (!fromProjKey || !toProjKey || fromProjKey === toProjKey) return;
+    const fromPrefix = `${fromProjKey}|`;
+    const copies = [];
+    for (const [key, taint] of taintedProjectItemsByKey.entries()) {
+      if (!key.startsWith(fromPrefix)) continue;
+      const itemSuffix = key.slice(fromPrefix.length);
+      copies.push([
+        `${toProjKey}|${itemSuffix}`,
+        {
+          reason: taint.reason,
+          expectedIn: taint.expectedIn,
+          expectedOut: taint.expectedOut,
+          taintedAfterSeq: taint.taintedAfterSeq
+        }
+      ]);
+    }
+    for (const [targetKey, copy] of copies) {
+      taintedProjectItemsByKey.set(targetKey, copy);
+    }
   }
   function getTaintedMarkState(item, key) {
     if (key !== void 0) return taintedProjectItemsByKey.get(key);
@@ -980,35 +1056,66 @@
     }
     return { inState: readings[0].inState, outState: readings[0].outState };
   }
-  async function assertProjectItemNotTainted(item, itemKey, requestSeq, premiere) {
-    const taint = getTaintedMarkState(item, itemKey);
-    if (!taint) return;
-    if (requestSeq <= taint.taintedAfterSeq) {
+  async function assertProjectItemNotTainted(item, lookup, requestSeq, premiere) {
+    let cachedRead;
+    const verifyAgainstTaint = async (taint) => {
+      if (requestSeq <= taint.taintedAfterSeq) {
+        unavailable(
+          `Premiere project item marks may remain modified after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
+        );
+      }
+      if (!cachedRead) {
+        const clipItem = await castProjectItem(item, "ClipProjectItem");
+        if (!clipItem) {
+          cachedRead = { loaded: true, ok: false, kind: "cast", detail: "" };
+        } else {
+          try {
+            cachedRead = { loaded: true, ok: true, current: await readItemMarkStates(clipItem, premiere) };
+          } catch (verifyError) {
+            cachedRead = { loaded: true, ok: false, kind: "read", detail: errorMessage(verifyError) };
+          }
+        }
+      }
+      if (!cachedRead.ok) {
+        if (cachedRead.kind === "cast") {
+          unavailable(
+            `Premiere project item marks could not be verified after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
+          );
+        }
+        unavailable(
+          `Premiere project item marks could not be verified after a previous failed restore (${taint.reason}: ${cachedRead.detail}); inspect and restore the item marks before retrying`
+        );
+      }
+      if (markStatesEqual(cachedRead.current.inState, taint.expectedIn) && markStatesEqual(cachedRead.current.outState, taint.expectedOut)) {
+        return;
+      }
       unavailable(
-        `Premiere project item marks may remain modified after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
+        `Premiere project item marks still do not match their original values after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
       );
+    };
+    const exact = getTaintedMarkState(item, lookup.primaryKey);
+    if (exact) {
+      await verifyAgainstTaint(exact);
+      clearTaintedMarkState(item, lookup.primaryKey);
     }
-    const clipItem = await castProjectItem(item, "ClipProjectItem");
-    if (!clipItem) {
-      unavailable(
-        `Premiere project item marks could not be verified after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
-      );
+    if (lookup.itemSuffix && lookup.projectId.guid && lookup.projectId.path) {
+      const pathlessKey = `proj:guid:${lookup.projectId.guid}|${lookup.itemSuffix}`;
+      const pathlessTaint = taintedProjectItemsByKey.get(pathlessKey);
+      if (pathlessTaint && !pathlessTaint.verifiedPaths?.has(lookup.projectId.path)) {
+        await verifyAgainstTaint(pathlessTaint);
+        if (!pathlessTaint.verifiedPaths) pathlessTaint.verifiedPaths = /* @__PURE__ */ new Set();
+        pathlessTaint.verifiedPaths.add(lookup.projectId.path);
+      }
     }
-    let current;
-    try {
-      current = await readItemMarkStates(clipItem, premiere);
-    } catch (verifyError) {
-      unavailable(
-        `Premiere project item marks could not be verified after a previous failed restore (${taint.reason}: ${errorMessage(verifyError)}); inspect and restore the item marks before retrying`
-      );
+    if (lookup.itemSuffix && lookup.projectId.guid && !lookup.projectId.path) {
+      const prefix = `proj:guid:${lookup.projectId.guid}|path:`;
+      const suffix = `|${lookup.itemSuffix}`;
+      for (const [key, taint] of taintedProjectItemsByKey.entries()) {
+        if (key.startsWith(prefix) && key.endsWith(suffix)) {
+          await verifyAgainstTaint(taint);
+        }
+      }
     }
-    if (markStatesEqual(current.inState, taint.expectedIn) && markStatesEqual(current.outState, taint.expectedOut)) {
-      clearTaintedMarkState(item, itemKey);
-      return;
-    }
-    unavailable(
-      `Premiere project item marks still do not match their original values after a previous failed restore (${taint.reason}); inspect and restore the item marks before retrying`
-    );
   }
   function markStatesEqual(a, b) {
     if (a.kind === "unset" && b.kind === "unset") return true;

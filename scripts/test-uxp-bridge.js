@@ -1601,13 +1601,13 @@ async function testPremiereBridge() {
   const origMedia = mediaItem;
   const makeWrappedItem = (overrides) => ({
     ...origMedia,
-    ...overrides,
     getInPoint(mediaType) {
       return this.currentIn;
     },
     getOutPoint(mediaType) {
       return this.currentOut;
-    }
+    },
+    ...overrides
   });
   try {
     // 1) Taint Project A's media-1 (expected 0..4s, leftover 1..2s).
@@ -1657,6 +1657,130 @@ async function testPremiereBridge() {
     mediaItem.currentOut = { seconds: 3 };
     binItem.children = [mediaItem];
     assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 5 }])).edited, true);
+
+    // 5) Same-GUID project copy isolation, Windows path normalization, saveAs propagation, and pathless transitions.
+    const sharedGuid = "11111111-2222-3333-4444-555555555555";
+    const sharedGuid2 = "66666666-7777-8888-9999-000000000000";
+    const origProjObj = { guid: sharedGuid, path: "C:/Projects/original.prproj" };
+    const copyProjObj = { guid: sharedGuid, path: "C:/Projects/copy.prproj" };
+    const altCaseOrigProjObj = { guid: sharedGuid, path: "\\\\?\\C:\\Projects\\ORIGINAL.PRPROJ" };
+    const pathlessProjObj = { guid: sharedGuid, path: "" };
+    const pathlessProjObj2 = { guid: sharedGuid2, path: "" };
+    const newlySavedProjObj = { guid: sharedGuid2, path: "C:/Projects/newly_saved.prproj" };
+    const makeCopyItem = (ownerProj, overrides) => makeWrappedItem({
+      id: "media-1",
+      getProject: () => ownerProj,
+      ...overrides
+    });
+
+    // Taint original project item (expected 0..4s, leftover 1..2s).
+    const origSeedItem = makeCopyItem(origProjObj, {
+      getInPoint: () => mediaItem.currentIn,
+      getOutPoint: () => mediaItem.currentOut
+    });
+    project.guid = sharedGuid;
+    project.path = origProjObj.path;
+    binItem.children = [origSeedItem];
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 6, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+
+    // 5a) Copy with same GUID & item ID at a different path and marks 0..6s -> must NOT be blocked.
+    const copyItem06 = makeCopyItem(copyProjObj, { currentIn: { seconds: 0 }, currentOut: { seconds: 6 } });
+    project.path = copyProjObj.path;
+    binItem.children = [copyItem06];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 7 }])).edited, true);
+
+    // 5b) Copy with marks matching original expected (0..4s) must NOT unlock original project.
+    const copyItem04 = makeCopyItem(copyProjObj, { currentIn: { seconds: 0 }, currentOut: { seconds: 4 } });
+    binItem.children = [copyItem04];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 8 }])).edited, true);
+    const origFreshLeftover = makeCopyItem(origProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = origProjObj.path;
+    binItem.children = [origFreshLeftover];
+    const txBeforeOrigStillBlocked = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 9 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeOrigStillBlocked);
+
+    // 5c) Same GUID and same Windows path with different case / slashes / \\?\ prefix -> must stay blocked with 0 tx.
+    const altCaseItem = makeCopyItem(altCaseOrigProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = altCaseOrigProjObj.path;
+    binItem.children = [altCaseItem];
+    const txBeforeAltCase = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 10 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeAltCase);
+
+    // 5d) Pathed taint viewed through ambiguous pathless identity (same GUID, empty path) -> blocked at 1..2s,
+    //     and verifying 0..4s must NOT clear the original pathed taint.
+    const pathlessView12 = makeCopyItem(pathlessProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = "";
+    binItem.children = [pathlessView12];
+    const txBeforePathless12 = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 11 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforePathless12);
+    const pathlessView04 = makeCopyItem(pathlessProjObj, { currentIn: { seconds: 0 }, currentOut: { seconds: 4 } });
+    binItem.children = [pathlessView04];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 12 }])).edited, true);
+    project.path = origProjObj.path;
+    binItem.children = [origFreshLeftover];
+    const txBeforeOrigAfterPathless04 = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 13 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeOrigAfterPathless04);
+
+    // 5e) saveAs propagates taint to the new destination path until marks are actually restored.
+    project.guid = sharedGuid;
+    project.path = origProjObj.path;
+    assert.strictEqual(result(await rpc(env, "premiere", "project", "saveAs", ["C:/Projects/saved_as.prproj"])).path, "C:/Projects/saved_as.prproj");
+    const savedAsProjObj = { guid: sharedGuid, path: "C:/Projects/saved_as.prproj" };
+    const savedAsLeftover = makeCopyItem(savedAsProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    binItem.children = [savedAsLeftover];
+    const txBeforeSavedAsBlocked = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 14 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeSavedAsBlocked);
+    savedAsLeftover.currentIn = { seconds: 0 };
+    savedAsLeftover.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 15 }])).edited, true);
+
+    // 5f) Pathless taint checked after an external save assigns a path: blocked at 1..2s, allowed at 0..4s,
+    //     while returning to the unverified pathless state at 1..2s remains blocked.
+    const pathlessSeed = makeCopyItem(pathlessProjObj2, {
+      getInPoint: () => mediaItem.currentIn,
+      getOutPoint: () => mediaItem.currentOut
+    });
+    project.guid = sharedGuid2;
+    project.path = "";
+    binItem.children = [pathlessSeed];
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 16, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+
+    const newlySavedItem = makeCopyItem(newlySavedProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = newlySavedProjObj.path;
+    binItem.children = [newlySavedItem];
+    const txBeforeNewlySaved12 = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 17 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeNewlySaved12);
+
+    newlySavedItem.currentIn = { seconds: 0 };
+    newlySavedItem.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 18 }])).edited, true);
+
+    const pathlessStillLeftover = makeCopyItem(pathlessProjObj2, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = "";
+    binItem.children = [pathlessStillLeftover];
+    const txBeforePathlessReturn = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 19 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforePathlessReturn);
   } finally {
     project.guid = savedProjectGuid;
     project.path = savedProjectPath;
