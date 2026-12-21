@@ -493,7 +493,8 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
       }
     }
     if (!pending.wantsCurve || hasValue) continue;
-    var found = adobepyAfterEffectsFindKeyIndex(property, pending.time) > 0;
+    pending.keyIndex = adobepyAfterEffectsFindKeyIndex(property, pending.time);
+    var found = pending.keyIndex > 0;
     for (var other = 0; !found && other < plans.length; other += 1) {
       found = typeof plans[other].value !== "undefined" && Math.abs(plans[other].time - pending.time) <= 1e-4;
     }
@@ -507,7 +508,8 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
   for (index = 0; index < plans.length; index += 1) {
     var plan = plans[index];
     if (!plan.wantsCurve) continue;
-    var keyIndex = adobepyAfterEffectsFindKeyIndex(property, plan.time);
+    // Easing can retime roving keys. Only value writes can insert keys and shift indices.
+    var keyIndex = firstValue < 0 ? plan.keyIndex : adobepyAfterEffectsFindKeyIndex(property, plan.time);
     if (!keyIndex) throw new Error("Unable to locate keyframe at time " + plan.time);
     // Capture both sides first: setting temporal ease may reset interpolation on the side the caller omitted.
     var resolvedInInterp = typeof plan.inInterp !== "undefined" ? plan.inInterp : property.keyInInterpolationType(keyIndex);

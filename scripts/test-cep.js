@@ -475,6 +475,8 @@ function testExtendScriptDispatchers() {
         keyInTemporalEase(index) { return list[index - 1].inEase; },
         keyOutTemporalEase(index) { return list[index - 1].outEase; },
         setTemporalEaseAtKey(index, inEase, outEase) {
+          // AE can retime a roving middle key when only the first key's ease changes.
+          if (index === 1 && list[1]?.roving) list[1].time = 1.5;
           if (inEase.length !== dims || outEase.length !== dims) {
             throw new Error(`Expected ${dims} ease entries, got ${inEase.length}/${outEase.length}`);
           }
@@ -809,6 +811,14 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(position[1].outEase[0].speed, 75);
   assert.strictEqual(writePosition([{ ...endpoint, inInterpolation: "BEZIER" }]).result.name, "Title");
   assert.strictEqual(position[2].value[0], 900);
+  const firstEase = { time: 0, outEase: { speed: 0, influence: 75 } };
+  assert.strictEqual(writePosition([firstEase, { time: 1, out_ease: { speed: 42, influence: 55 } }]).result.name, "Title");
+  assert.strictEqual(position[1].time, 1.5);
+  assert.strictEqual(position[1].outEase[0].speed, 42);
+  assert.strictEqual(position.length, 3);
+  // Inserting a value shifts indices, so mixed batches still resolve curves by time.
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }, { time: 2, outInterpolation: "HOLD" }]).result.name, "Title");
+  assert.strictEqual(position[3].outInterpolation, "HOLD");
   // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
   assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
   assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);

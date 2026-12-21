@@ -118,7 +118,8 @@ default. An untouched side keeps its interpolation. Pass one ease object for
 all components or an array with one object per component. Spatial position
 uses one ease entry. Setting ease manually can turn off temporal Auto Bezier.
 
-After Effects can retime roving spatial keys when values change. Write the
+Curve-only batches target the keys at their original times, even if easing
+retimes a roving key. Value changes can also retime spatial keys. Write the
 values first, read the updated times with `get_keyframes`, then apply curves
 at those times. A batch targeting a roving key after a value write is
 rejected before editing. Curves require a bridge with `layer.setKeyframesWithOptions`;

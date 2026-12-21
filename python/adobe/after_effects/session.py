@@ -1150,7 +1150,16 @@ class LayerProxy:
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
         method = "setKeyframes"
-        if any(set(keyframe) - {"time", "value"} for keyframe in keyframes):
+        # The legacy dispatcher always writes a value. Match CEP's camelCase-first lookup.
+        if any(
+            "value" not in key
+            or key.get("interpolation") is not None
+            or key.get("inInterpolation", key.get("in_interpolation")) is not None
+            or key.get("outInterpolation", key.get("out_interpolation")) is not None
+            or key.get("inEase", key.get("in_ease")) is not None
+            or key.get("outEase", key.get("out_ease")) is not None
+            for key in keyframes
+        ):
             # An older dispatcher must reject the entire edit, even if the panel advertised curves.
             method = "setKeyframesWithOptions"
             self._session.require_method("layer", method)
