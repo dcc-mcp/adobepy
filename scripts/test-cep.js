@@ -813,6 +813,21 @@ function testExtendScriptDispatchers() {
   const rotSameBatch = dispatch(ae, "ae_get_rot_same_batch", "layer", "getKeyframes", [1, 11, "rotation"]).result;
   assert.strictEqual(rotSameBatch.length, 4);
   assert.strictEqual(rotSameBatch[3].outInterpolation, "HOLD");
+  // Ease alone selects Bezier on its own side, including when creating a key.
+  const easeOnly = [
+    { time: 1, outEase: { speed: 0, influence: 65 } },
+    { time: 2, value: 0, inEase: { speed: 0, influence: 55 } },
+  ];
+  assert.strictEqual(dispatch(ae, "ae_ease_only", "layer", "setKeyframes",
+    [1, 11, { property: "opacity", keyframes: easeOnly }]).result.name, "Title");
+  const eased = dispatch(ae, "ae_get_ease_only", "layer", "getKeyframes", [1, 11, "opacity"]).result;
+  assert.strictEqual(eased.length, 3);
+  assert.strictEqual(eased[1].inInterpolation, "LINEAR");
+  assert.strictEqual(eased[1].outInterpolation, "BEZIER");
+  assert.strictEqual(eased[1].outEase[0].influence, 65);
+  assert.strictEqual(eased[2].inInterpolation, "BEZIER");
+  assert.strictEqual(eased[2].outInterpolation, "LINEAR");
+  assert.strictEqual(eased[2].inEase[0].influence, 55);
   assert.strictEqual(dispatch(ae, "ae_render_queue", "renderQueue", "get").result.numItems, 1);
   assert.strictEqual(dispatch(ae, "ae_render_items", "renderQueue", "getItems").result[0].compName, "Main Comp");
   assert.strictEqual(dispatch(ae, "ae_render_item", "renderQueue", "getItemByIndex", [1]).result.status, "QUEUED");

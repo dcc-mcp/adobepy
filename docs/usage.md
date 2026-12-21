@@ -102,6 +102,22 @@ module.apply_template("Lossless")
 module.set_output_path("C:/renders/main.mov")
 ```
 
+Use `get_keyframes` to read transform key times in seconds, values, interpolation
+and temporal ease. Omit `value` to adjust an existing key without changing its value.
+
+```python
+title.set_keyframes("opacity", [{"time": 0, "value": 0}, {"time": 1, "value": 100}])
+title.set_keyframes("opacity", [{"time": 0, "outEase": {"speed": 0, "influence": 65}}])
+keys = title.get_keyframes("opacity")
+```
+
+`inEase` and `outEase` imply `BEZIER` on the specified side. An explicit
+`inInterpolation` or `outInterpolation` takes precedence over the shared
+`interpolation` setting (`LINEAR`, `HOLD`, or `BEZIER`), which overrides that
+default. An untouched side keeps its interpolation. Pass one ease object for
+all components or an array with one object per component. Spatial position
+uses one ease entry.
+
 Use `adobe.raw.RawSession("after-effects").eval_extendscript(...)` for APIs
 outside the typed composition, layer, transform, keyframe, and render-queue facade.
 

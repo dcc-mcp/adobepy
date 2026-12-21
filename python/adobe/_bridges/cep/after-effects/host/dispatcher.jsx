@@ -465,6 +465,9 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
     var outEase = typeof outEaseRaw !== "undefined" && outEaseRaw !== null
       ? adobepyAfterEffectsBuildEaseArray(outEaseRaw, easeDims, "keyframes[" + index + "].outEase")
       : undefined;
+    // Explicit interpolation wins. Only infer Bezier on a side with supplied ease.
+    if (inEase && typeof inInterp === "undefined") inInterp = KeyframeInterpolationType.BEZIER;
+    if (outEase && typeof outInterp === "undefined") outInterp = KeyframeInterpolationType.BEZIER;
     plans.push({
       time: time,
       value: entry.value,
