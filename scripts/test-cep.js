@@ -18,6 +18,7 @@ function waitForMicrotasks() {
 }
 
 async function main() {
+  testCepSystemPaths();
   assert.ok(fs.existsSync(bundlePath), `missing CEP bundle: ${bundlePath}`);
   const sent = [];
   const evalScripts = [];
@@ -47,7 +48,7 @@ async function main() {
   }
 
   const fakeCep = {
-    getSystemPath() { return "C:/extension"; },
+    getSystemPath() { return "file:///C:/extension"; },
     evalScript(script, callback) {
       if (script.startsWith("$.evalFile(")) { loadedScripts.push(script); callback("true"); return; }
       if (script.includes("typeof adobepyDispatch")) { runtimeChecks.push(script); callback("ready"); return; }
@@ -83,12 +84,16 @@ async function main() {
     setImmediate,
     WebSocket: FakeWebSocket,
     __adobe_cep__: fakeCep,
-    document: { getElementById() { return { textContent: "", addEventListener() {} }; } },
+    document: {
+      currentScript: { src: "file:///C:/extension/dist/main.js" },
+      getElementById() { return { textContent: "", addEventListener() {} }; }
+    },
     __ADOBEPY_TOKEN: "test-token",
     __ADOBEPY_BROKER_URL: "ws://127.0.0.1:47391/v1/bridge/after-effects/ws",
   };
-  context.globalThis = context;
-  vm.runInNewContext(fs.readFileSync(bundlePath, "utf8"), context, { filename: bundlePath });
+  context.globalThis = undefined;
+  context.window = context;
+  runCepPanel(bundlePath, context);
   await waitForMicrotasks();
   await waitForMicrotasks();
 
@@ -156,7 +161,7 @@ async function testIllustratorIdentityHello() {
   const fakeCep = {
     getSystemPath(name) {
       assert.strictEqual(name, "extension");
-      return "C:/Users/Public/Adobe/CEP/extensions/com.adobepy.bridge.illustrator";
+      return "file:///C:/Users/Public/Adobe/CEP/extensions/com.adobepy.bridge.illustrator";
     },
     evalScript(script, callback) {
       if (script.startsWith("$.evalFile(")) {
@@ -184,18 +189,22 @@ async function testIllustratorIdentityHello() {
     __ADOBEPY_TOKEN: "PRIVATE_TEST_TOKEN",
     __ADOBEPY_TARGET: "illustration",
     __ADOBEPY_BOOTSTRAP_NONCE: "a".repeat(64),
+    document: {
+      currentScript: {
+        src: "file:///C:/Users/Public/Adobe/CEP/extensions/com.adobepy.bridge.illustrator/dist/main.js"
+      }
+    },
     __ADOBEPY_HOST_IDENTITY: {
       pid: 4242,
-      processStartIdentity: "windows:133700000000000100",
+      processStartIdentity: "windows-filetime:133700000000000100",
       executablePath: "C:/Program Files/Adobe/Adobe Illustrator 2026/Support Files/Contents/Windows/Illustrator.exe",
       profileId: "illustrator-production"
     },
     crypto: { randomUUID: () => "9d31eb71-26cb-4c87-8b5a-4cadcc8e2f99" }
   };
-  context.globalThis = context;
-  vm.runInNewContext(fs.readFileSync(illustratorBundlePath, "utf8"), context, {
-    filename: illustratorBundlePath
-  });
+  context.globalThis = undefined;
+  context.window = context;
+  runCepPanel(illustratorBundlePath, context);
   await waitForMicrotasks();
   await waitForMicrotasks();
 
@@ -208,7 +217,7 @@ async function testIllustratorIdentityHello() {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(hello.identity)), {
     host: {
       pid: 4242,
-      processStartIdentity: "windows:133700000000000100",
+      processStartIdentity: "windows-filetime:133700000000000100",
       executablePath: "C:/Program Files/Adobe/Adobe Illustrator 2026/Support Files/Contents/Windows/Illustrator.exe",
       hostVersion: "28.2.0",
       profileId: "illustrator-production"
@@ -240,7 +249,7 @@ async function testAfterEffectsIdentityHello() {
   const fakeCep = {
     getSystemPath(name) {
       assert.strictEqual(name, "extension");
-      return "C:/Users/Public/Adobe/CEP/extensions/com.adobepy.bridge.after-effects";
+      return "file:///C:/Users/Public/Adobe/CEP/extensions/com.adobepy.bridge.after-effects";
     },
     evalScript(script, callback) {
       if (script.startsWith("$.evalFile(")) {
@@ -265,7 +274,12 @@ async function testAfterEffectsIdentityHello() {
     setImmediate,
     WebSocket: FakeWebSocket,
     __adobe_cep__: fakeCep,
-    document: { getElementById() { return { textContent: "", addEventListener() {} }; } },
+    document: {
+      currentScript: {
+        src: "file:///C:/Users/Public/Adobe/CEP/extensions/com.adobepy.bridge.after-effects/dist/main.js"
+      },
+      getElementById() { return { textContent: "", addEventListener() {} }; }
+    },
     __ADOBEPY_TOKEN: "PRIVATE_TEST_TOKEN",
     __ADOBEPY_TARGET: "retouch",
     // AE CEP has no broker-owned bootstrap: the generated adobepy.config.js
@@ -274,7 +288,7 @@ async function testAfterEffectsIdentityHello() {
     // fail-closed by the broker instead of being an AE-specific field.
     __ADOBEPY_HOST_IDENTITY: {
       pid: 4200,
-      processStartIdentity: "windows:133700000000000100",
+      processStartIdentity: "windows-filetime:133700000000000100",
       executablePath: "C:/Program Files/Adobe/Adobe After Effects 2026/Support Files/AfterFX.exe",
       profileId: "after-effects-production"
     },
@@ -297,7 +311,7 @@ async function testAfterEffectsIdentityHello() {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(hello.identity)), {
     host: {
       pid: 4200,
-      processStartIdentity: "windows:133700000000000100",
+      processStartIdentity: "windows-filetime:133700000000000100",
       executablePath: "C:/Program Files/Adobe/Adobe After Effects 2026/Support Files/AfterFX.exe",
       hostVersion: "25.0.0",
       profileId: "after-effects-production"
@@ -342,6 +356,10 @@ function testExtendScriptDispatchers() {
     fontSize: 48,
     fillColor: [1, 1, 1],
     strokeColor: [0, 0, 0],
+    applyFill: false,
+    applyStroke: false,
+    strokeWidth: 6,
+    strokeOverFill: false,
     tracking: 10,
     justification: "center",
   };
@@ -394,15 +412,79 @@ function testExtendScriptDispatchers() {
   };
   const aeTransformValues = {};
   const aeTransformKeyframes = {};
+  const aeTransformPropMeta = {
+    "ADBE Opacity": { valueType: "OneD" },
+    "ADBE Rotate Z": { valueType: "OneD" },
+    "ADBE Position": { valueType: "ThreeD_SPATIAL" },
+    "ADBE Anchor Point": { valueType: "ThreeD_SPATIAL" },
+    "ADBE Scale": { valueType: "ThreeD" },
+  };
   const aeLayerMoves = [];
+  function easeDimsFor(valueType) {
+    if (valueType === "TwoD") return 2;
+    if (valueType === "ThreeD") return 3;
+    return 1;
+  }
   const aeTransformGroup = {
     property(name) {
+      const valueType = (aeTransformPropMeta[name] || { valueType: "OneD" }).valueType;
+      const dims = easeDimsFor(valueType);
+      const list = (aeTransformKeyframes[name] ||= []);
       return {
+        propertyValueType: valueType,
+        isSpatial: valueType.endsWith("_SPATIAL"),
+        keyRoving(index) { return !!list[index - 1].roving; },
+        get numKeys() { return list.length; },
         setValue(value) {
           aeTransformValues[name] = value;
         },
         setValueAtTime(time, value) {
-          (aeTransformKeyframes[name] ||= []).push({ time, value });
+          const existing = list.find((k) => Math.abs(k.time - time) <= 1e-4);
+          if (existing) {
+            existing.value = value;
+            return;
+          }
+          const defaultEase = () => Array.from({ length: dims }, () => ({ speed: 0, influence: 33.333 }));
+          list.push({
+            time,
+            value,
+            inInterpolation: "LINEAR",
+            outInterpolation: "LINEAR",
+            inEase: defaultEase(),
+            outEase: defaultEase(),
+          });
+          list.sort((a, b) => a.time - b.time);
+        },
+        keyTime(index) { return list[index - 1].time; },
+        keyValue(index) { return list[index - 1].value; },
+        nearestKeyIndex(time) {
+          let best = 0;
+          let bestDiff = Infinity;
+          for (let i = 0; i < list.length; i += 1) {
+            const diff = Math.abs(list[i].time - time);
+            if (diff < bestDiff) { bestDiff = diff; best = i + 1; }
+          }
+          return best;
+        },
+        keyInInterpolationType(index) { return list[index - 1].inInterpolation; },
+        keyOutInterpolationType(index) { return list[index - 1].outInterpolation; },
+        setInterpolationTypeAtKey(index, inType, outType) {
+          list[index - 1].inInterpolation = inType;
+          list[index - 1].outInterpolation = outType;
+        },
+        keyInTemporalEase(index) { return list[index - 1].inEase; },
+        keyOutTemporalEase(index) { return list[index - 1].outEase; },
+        setTemporalEaseAtKey(index, inEase, outEase) {
+          // AE can retime a roving middle key when only the first key's ease changes.
+          if (index === 1 && list[1]?.roving) list[1].time = 1.5;
+          if (inEase.length !== dims || outEase.length !== dims) {
+            throw new Error(`Expected ${dims} ease entries, got ${inEase.length}/${outEase.length}`);
+          }
+          list[index - 1].inEase = inEase.map((e) => ({ speed: e.speed, influence: e.influence }));
+          list[index - 1].outEase = outEase.map((e) => ({ speed: e.speed, influence: e.influence }));
+          // Simulate AE switching interpolation to BEZIER when ease is applied.
+          list[index - 1].inInterpolation = "BEZIER";
+          list[index - 1].outInterpolation = "BEZIER";
         },
       };
     },
@@ -627,8 +709,32 @@ function testExtendScriptDispatchers() {
     ImportOptions: function ImportOptions(file) {
       this.file = file;
     },
+    TextDocument: function TextDocument(text) {
+      this.text = text;
+      // Match After Effects 2025 ExtendScript: style writes fail on an unassociated TextDocument.
+      for (const key of ["font", "fontSize", "fillColor", "strokeColor", "applyFill", "applyStroke", "strokeWidth", "strokeOverFill", "tracking", "justification"]) {
+        Object.defineProperty(this, key, {
+          enumerable: true,
+          get() { return undefined; },
+          set() { throw new Error("After Effects error: Unable to set value as it is not associated with a layer."); }
+        });
+      }
+    },
     GetSettingsFormat: { STRING: "STRING", STRING_SETTABLE: "STRING_SETTABLE", NUMBER: "NUMBER", NUMBER_SETTABLE: "NUMBER_SETTABLE" },
+    PropertyValueType: { OneD: "OneD", TwoD: "TwoD", ThreeD: "ThreeD", TwoD_SPATIAL: "TwoD_SPATIAL", ThreeD_SPATIAL: "ThreeD_SPATIAL" },
+    KeyframeInterpolationType: { LINEAR: "LINEAR", BEZIER: "BEZIER", HOLD: "HOLD" },
+    KeyframeEase: function KeyframeEase(speed, influence) {
+      this.speed = speed;
+      this.influence = influence;
+    },
   });
+  const collidingLayers = [{ id: 10, index: 1 }, { id: 11, index: 2 }, { id: 2, index: 3 }];
+  assert.strictEqual(ae.adobepyAfterEffectsFindLayer({ numLayers: 3, layer: (i) => collidingLayers[i - 1] }, 2), collidingLayers[2]);
+  ae.adobepyAfterEffectsSetSourceText(aeTextLayer, { text: "Hello" });
+  assert.strictEqual(aeTextProperty.value, aeTextDocument, "text update must mutate the layer-associated TextDocument in place");
+  for (const key of ["applyFill", "applyStroke", "strokeWidth", "strokeOverFill"]) {
+    assert.strictEqual(aeTextProperty.value[key], aeTextDocument[key], `text update lost ${key}`);
+  }
   assert.deepStrictEqual(dispatch(ae, "ae_app", "app", "getVersion").result, "24.4.1");
   assert.strictEqual(dispatch(ae, "ae_open", "app", "openProject", ["C:/templates/intro.aep"]).result.path, "C:/templates/intro.aep");
   assert.deepStrictEqual(dispatch(ae, "ae_project", "project", "getActive").result, { name: "intro.aep", path: "C:/templates/intro.aep", itemCount: 3 });
@@ -663,7 +769,95 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(dispatch(ae, "ae_move_before", "layer", "moveBefore", [1, 11, 12]).result.name, "Title");
   assert.strictEqual(dispatch(ae, "ae_move_after", "layer", "moveAfter", [1, 11, 12]).result.name, "Title");
   assert.deepStrictEqual(aeLayerMoves, [["moveToBeginning", 11], ["moveToEnd", 11], ["moveBefore", 11, 12], ["moveAfter", 11, 12]]);
-  assert.deepStrictEqual(normalizeVmValue(aeTransformKeyframes["ADBE Scale"]), [{ time: 0, value: [0, 0] }, { time: 1, value: [100, 100] }]);
+  const scaleReadback = dispatch(ae, "ae_get_scale_kf", "layer", "getKeyframes", [1, 11, "scale"]).result;
+  assert.strictEqual(scaleReadback.length, 2);
+  assert.strictEqual(scaleReadback[0].time, 0);
+  assert.deepStrictEqual(scaleReadback[0].value, [0, 0]);
+  assert.strictEqual(scaleReadback[0].inInterpolation, "LINEAR");
+  assert.strictEqual(scaleReadback[0].outInterpolation, "LINEAR");
+  assert.strictEqual(scaleReadback[0].inEase.length, 3);
+  // Asymmetric interpolation on opacity: update only outInterpolation on first keyframe without duplicating keys.
+  assert.strictEqual(dispatch(ae, "ae_op_kf", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, interpolation: "LINEAR" }, { time: 1, value: 100, interpolation: "LINEAR" }] }]).result.name, "Title");
+  assert.strictEqual(dispatch(ae, "ae_op_hold", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, outInterpolation: "HOLD" }] }]).result.name, "Title");
+  const opacityReadback = dispatch(ae, "ae_get_op_kf", "layer", "getKeyframes", [1, 11, "opacity"]).result;
+  assert.strictEqual(opacityReadback.length, 2);
+  assert.strictEqual(opacityReadback[0].inInterpolation, "LINEAR");
+  assert.strictEqual(opacityReadback[0].outInterpolation, "HOLD");
+  assert.strictEqual(opacityReadback[1].inInterpolation, "LINEAR");
+  // Spatial position (ThreeD_SPATIAL) requires 1 ease entry; omitting outEase preserves it; outInterpolation stays HOLD after ease write.
+  assert.strictEqual(dispatch(ae, "ae_pos_kf", "layer", "setKeyframes", [1, 11, { property: "position", keyframes: [{ time: 0, value: [0, 0, 0], inInterpolation: "BEZIER", outInterpolation: "HOLD", inEase: { speed: 12, influence: 60 }, outEase: { speed: 0, influence: 40 } }, { time: 1, value: [100, 50, 0], interpolation: "BEZIER", inEase: [{ speed: 0, influence: 85 }] }] }]).result.name, "Title");
+  const posReadback = dispatch(ae, "ae_get_pos_kf", "layer", "getKeyframes", [1, 11, "position"]).result;
+  assert.strictEqual(posReadback[0].inInterpolation, "BEZIER");
+  assert.strictEqual(posReadback[0].outInterpolation, "HOLD");
+  assert.deepStrictEqual(posReadback[0].inEase, [{ speed: 12, influence: 60 }]);
+  assert.deepStrictEqual(posReadback[0].outEase, [{ speed: 0, influence: 40 }]);
+  assert.deepStrictEqual(posReadback[1].inEase, [{ speed: 0, influence: 85 }]);
+  assert.strictEqual(posReadback[1].outEase[0].influence, 33.333);
+  // Changing a spatial value can retime roving keys before the curve pass.
+  const position = aeTransformKeyframes["ADBE Position"];
+  const writePosition = (keyframes) => dispatch(ae, "ae_roving", "layer", "setKeyframesWithOptions",
+    [1, 11, { property: "position", keyframes }]);
+  assert.strictEqual(writePosition([{ time: 2, value: [500, 50, 0] }]).result.name, "Title");
+  position[1].roving = true;
+  const beforeRoving = JSON.stringify(position);
+  const endpoint = { time: 2, value: [900, 50, 0] };
+  const curve = { time: 1, outEase: { speed: 75, influence: 60 } };
+  for (const batch of [[endpoint, curve], [curve, endpoint], [{ ...curve, value: [220, 50, 0] }],
+    [endpoint, { ...curve, value: [100, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }]]) {
+    assert.match(writePosition(batch).error.message, /roving/i);
+    assert.strictEqual(JSON.stringify(position), beforeRoving);
+  }
+  assert.strictEqual(writePosition([curve]).result.name, "Title");
+  assert.strictEqual(position[1].outEase[0].speed, 75);
+  assert.strictEqual(writePosition([{ ...endpoint, inInterpolation: "BEZIER" }]).result.name, "Title");
+  assert.strictEqual(position[2].value[0], 900);
+  const firstEase = { time: 0, outEase: { speed: 0, influence: 75 } };
+  assert.strictEqual(writePosition([firstEase, { time: 1, out_ease: { speed: 42, influence: 55 } }]).result.name, "Title");
+  assert.strictEqual(position[1].time, 1.5);
+  assert.strictEqual(position[1].outEase[0].speed, 42);
+  assert.strictEqual(position.length, 3);
+  // Inserting a value shifts indices, so mixed batches still resolve curves by time.
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }, { time: 2, outInterpolation: "HOLD" }]).result.name, "Title");
+  assert.strictEqual(position[3].outInterpolation, "HOLD");
+  // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
+  assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
+  assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);
+  assert.strictEqual(dispatch(ae, "ae_bad_ease_len", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 50 }, { speed: 0, influence: 50 }] }] }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "ae_bad_interp", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, interpolation: "EASE_MAGIC" }] }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "ae_bad_inf", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, inEase: { speed: 0, influence: 150 } }] }]).error.code, -32004);
+  // Updating one side's ease keeps the other side's interpolation even though the host resets both when ease is applied.
+  assert.strictEqual(dispatch(ae, "ae_rot_kf", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 0, value: 0 }, { time: 1, value: 50, inInterpolation: "LINEAR", outInterpolation: "HOLD" }, { time: 2, value: 100 }] }]).result.name, "Title");
+  assert.strictEqual(dispatch(ae, "ae_rot_in_ease", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 1, inInterpolation: "BEZIER", inEase: { speed: 0, influence: 65 } }] }]).result.name, "Title");
+  const rotReadback = dispatch(ae, "ae_get_rot_kf", "layer", "getKeyframes", [1, 11, "rotation"]).result;
+  assert.strictEqual(rotReadback.length, 3);
+  assert.strictEqual(rotReadback[1].inInterpolation, "BEZIER");
+  assert.strictEqual(rotReadback[1].outInterpolation, "HOLD");
+  assert.deepStrictEqual(rotReadback[1].inEase, [{ speed: 0, influence: 65 }]);
+  // A curve-only entry whose key is missing rejects the whole batch before any value is written.
+  assert.strictEqual(dispatch(ae, "ae_rot_missing", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 0, value: 55 }, { time: 1.5, outInterpolation: "HOLD" }] }]).error.code, -32004);
+  const rotAfterMissing = dispatch(ae, "ae_get_rot_missing", "layer", "getKeyframes", [1, 11, "rotation"]).result;
+  assert.strictEqual(rotAfterMissing.length, 3);
+  assert.strictEqual(rotAfterMissing[0].value, 0);
+  // A curve-only entry may target a key created earlier in the same batch.
+  assert.strictEqual(dispatch(ae, "ae_rot_same_batch", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 3, value: 120 }, { time: 3, outInterpolation: "HOLD" }] }]).result.name, "Title");
+  const rotSameBatch = dispatch(ae, "ae_get_rot_same_batch", "layer", "getKeyframes", [1, 11, "rotation"]).result;
+  assert.strictEqual(rotSameBatch.length, 4);
+  assert.strictEqual(rotSameBatch[3].outInterpolation, "HOLD");
+  // Ease alone selects Bezier on its own side, including when creating a key.
+  const easeOnly = [
+    { time: 1, outEase: { speed: 0, influence: 65 } },
+    { time: 2, value: 0, inEase: { speed: 0, influence: 55 } },
+  ];
+  assert.strictEqual(dispatch(ae, "ae_ease_only", "layer", "setKeyframes",
+    [1, 11, { property: "opacity", keyframes: easeOnly }]).result.name, "Title");
+  const eased = dispatch(ae, "ae_get_ease_only", "layer", "getKeyframes", [1, 11, "opacity"]).result;
+  assert.strictEqual(eased.length, 3);
+  assert.strictEqual(eased[1].inInterpolation, "LINEAR");
+  assert.strictEqual(eased[1].outInterpolation, "BEZIER");
+  assert.strictEqual(eased[1].outEase[0].influence, 65);
+  assert.strictEqual(eased[2].inInterpolation, "BEZIER");
+  assert.strictEqual(eased[2].outInterpolation, "LINEAR");
+  assert.strictEqual(eased[2].inEase[0].influence, 55);
   assert.strictEqual(dispatch(ae, "ae_render_queue", "renderQueue", "get").result.numItems, 1);
   assert.strictEqual(dispatch(ae, "ae_render_items", "renderQueue", "getItems").result[0].compName, "Main Comp");
   assert.strictEqual(dispatch(ae, "ae_render_item", "renderQueue", "getItemByIndex", [1]).result.status, "QUEUED");
@@ -982,6 +1176,9 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(dispatch(ai, "ai_text_frames", "textFrame", "getTextFrames").result[0].contents, "Hello Illustrator");
   assert.strictEqual(dispatch(ai, "ai_selected_text_frames", "textFrame", "getSelected").result[0].characterCount, 17);
   assert.strictEqual(dispatch(ai, "ai_text_frame_by_name", "textFrame", "getByName", ["Headline"]).result.kind, "PointText");
+  aiDocument.textFrames.push({ ...aiTextFrame, uuid: "numeric-name", name: "0" });
+  assert.strictEqual(dispatch(ai, "ai_numeric_frame_name", "textFrame", "getByName", ["0"]).result.name, "0");
+  aiDocument.textFrames.pop();
   assert.strictEqual(dispatch(ai, "ai_set_text_frame", "textFrame", "setContents", ["Headline", "Updated"]).result.contents, "Updated");
   assert.strictEqual(aiTextFrame.contents, "Updated");
   assert.strictEqual(dispatch(ai, "ai_stories", "story", "getStories").result[0].textFrameCount, 1);
@@ -1037,6 +1234,29 @@ function loadDispatcher(file, globals) {
   vm.runInNewContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   assert.strictEqual(typeof context.adobepyDispatch, "function");
   return context;
+}
+
+function runCepPanel(bundle, context) {
+  const panelRoot = path.dirname(path.dirname(bundle));
+  const html = fs.readFileSync(path.join(panelRoot, "index.html"), "utf8");
+  for (const script of html.matchAll(/<script(?: src="([^"]+)")?>([\s\S]*?)<\/script>/g)) {
+    const filename = script[1] ? path.join(panelRoot, script[1]) : "inline CEP bootstrap";
+    vm.runInNewContext(script[1] ? fs.readFileSync(filename, "utf8") : script[2], context, { filename });
+  }
+}
+
+function testCepSystemPaths() {
+  const source = fs.readFileSync(path.join(root, "bridges/cep/core/src/system-path.ts"), "utf8");
+  const compiled = require("esbuild").transformSync(source, { loader: "ts", format: "cjs" }).code;
+  const module = { exports: {} };
+  vm.runInNewContext(compiled, { module });
+  const normalize = module.exports.cepSystemPath;
+  assert.strictEqual(normalize("file:///C:/Adobe%20CEP/bridge"), "C:/Adobe CEP/bridge");
+  assert.strictEqual(normalize("file:///Users/test/Adobe%20CEP/bridge"), "/Users/test/Adobe CEP/bridge");
+  assert.strictEqual(normalize("C:\\Adobe\\bridge\\"), "C:/Adobe/bridge");
+  for (const value of [undefined, "relative/path", "file:///C:/bad%zz", "file:///C:/%2e%2e/bridge", "C:/bad\npath"]) {
+    assert.strictEqual(normalize(value), undefined);
+  }
 }
 
 function dispatch(context, id, namespace, method, args = [], options = undefined) {

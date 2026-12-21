@@ -102,6 +102,29 @@ module.apply_template("Lossless")
 module.set_output_path("C:/renders/main.mov")
 ```
 
+Use `get_keyframes` to read transform key times in seconds, values, interpolation
+and temporal ease. Omit `value` to adjust an existing key without changing its value.
+
+```python
+title.set_keyframes("opacity", [{"time": 0, "value": 0}, {"time": 1, "value": 100}])
+title.set_keyframes("opacity", [{"time": 0, "outEase": {"speed": 0, "influence": 65}}])
+keys = title.get_keyframes("opacity")
+```
+
+`inEase` and `outEase` imply `BEZIER` on the specified side. An explicit
+`inInterpolation` or `outInterpolation` takes precedence over the shared
+`interpolation` setting (`LINEAR`, `HOLD`, or `BEZIER`), which overrides that
+default. An untouched side keeps its interpolation. Pass one ease object for
+all components or an array with one object per component. Spatial position
+uses one ease entry. Setting ease manually can turn off temporal Auto Bezier.
+
+Curve-only batches target the keys at their original times, even if easing
+retimes a roving key. Value changes can also retime spatial keys. Write the
+values first, read the updated times with `get_keyframes`, then apply curves
+at those times. A batch targeting a roving key after a value write is
+rejected before editing. Curves require a bridge with `layer.setKeyframesWithOptions`;
+plain time/value writes still work with older bridges.
+
 Use `adobe.raw.RawSession("after-effects").eval_extendscript(...)` for APIs
 outside the typed composition, layer, transform, keyframe, and render-queue facade.
 
@@ -276,7 +299,46 @@ UXP templates cover Photoshop, InDesign, and Premiere. CEP templates cover After
 Effects and Illustrator. Host-specific loading, signing, and marketplace flows
 remain Adobe workflows.
 
+### Find the bridge panel
+
+| Host | Requirement | Native entry after loading the bridge |
+| --- | --- | --- |
+| After Effects | CEP range in `CSXS/manifest.xml` | **Window > Extensions > DCC-MCP / AdobePy Bridge** |
+| Premiere Pro | **25.6+**, manifest v5 | **Window > UXP Plugins**, then the **DCC-MCP / AdobePy Bridge** panel |
+
+These are panels in Adobe's existing menus, not a new top-level DCC-MCP menu.
+Python and DCC-MCP clients use the same bridge. Opening a panel does not verify
+its broker connection or trusted runtime identity.
+
+AE and Premiere panels show bridge startup, broker connection attempts,
+disconnects and failures. **Bridge service ready** means the host runtime has
+initialized and sent its hello over an open WebSocket. The current protocol has
+no accepted-hello or client-connection acknowledgement, so the panel explicitly
+keeps the broker/client connection **not verified**, even after a host request.
+Use the client's typed readiness and runtime-identity checks for acceptance.
+Error text stays generic; detailed diagnostics remain in bridge/broker logs.
+
+The visible label belongs to the installed manifest. Older AE templates,
+including adobepy 0.12.0, use **adobepy Bridge**. Editing a source template does
+not update an installed extension or a running host. An adapter pinned to an
+older audited SDK/CLI keeps that template until a matched upgrade; do not edit
+a receipted extension in place.
+
+For a missing entry, distinguish an unloaded/uninstalled bridge, an unsupported
+host version, a cached older payload, and a reported load failure. Premiere
+23.x cannot load this 25.6+ bridge. A directory on disk alone does not prove
+loading, and a UI tool error does not prove a plugin load failure. Use the
+approved loading workflow and separate connection/identity verification.
+
+Adobe documents [Premiere's menu](https://developer.adobe.com/premiere-pro/uxp/plugins/distribution/install/),
+[UXP entrypoints](https://developer.adobe.com/premiere-pro/uxp/plugins/concepts/entrypoints/),
+and [CEP panels](https://github.com/Adobe-CEP/CEP-Resources/blob/master/UXP-Migration-Guide/README.md#plugin-types).
+See [host identity and custom locations](host-identity.md) for the separate
+signature, path, version and runtime checks.
+
 The UXP manifests allow the default local broker WebSocket endpoints on
 `127.0.0.1:47391` and `localhost:47391`. If you run the broker on a different
-port or host, update the bridge manifest's `requiredPermissions.network.domains`
-before loading the plugin.
+port or host, add its exact WebSocket origin to the template manifest's
+`requiredPermissions.network.domains` before staging the plugin. Both installers
+reject an undeclared broker origin before copying files; they do not broaden
+the template's network permissions.

@@ -2,10 +2,13 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
+from adobe.core import CapabilityError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
+from adobe.photoshop.session import LayerProxy as PhotoshopLayerProxy
 from adobe.premiere import Premiere
+from adobe.premiere.session import ClipProxy
 from adobe.raw import RawSession
 
 
@@ -18,6 +21,8 @@ class CapturingClient:
 
     def call(self, host, namespace, method, args=None, options=None, target=None):
         self.calls.append({"host": host, "namespace": namespace, "method": method, "args": list(args or []), "options": options or {}})
+        if host == "photoshop" and namespace in {"layer", "text", "filter"} and args and isinstance(args[0], dict):
+            args = [args[0]["layerId"], *args[1:]]
         if namespace == "app":
             if method == "getDocuments":
                 return [{"id": 7, "name": "demo", "path": "C:/demo", "width": 100, "height": 50}]
@@ -53,7 +58,7 @@ class CapturingClient:
         if host == "photoshop" and namespace == "layer":
             if method == "getChildren":
                 return [{"id": 12, "name": "Child", "kind": "pixel"}]
-            return {"id": 11, "name": "Layer 1", "kind": "text", "isSmartObject": False}
+            return {"id": 11, "documentId": 7, "name": "Layer 1", "kind": "text", "isSmartObject": False}
         if namespace == "selection":
             if method == "get":
                 return {"bounds": {"top": 1, "left": 2, "bottom": 40, "right": 50}, "docId": args[0], "solid": True, "typename": "Selection"}
@@ -113,7 +118,7 @@ class CapturingClient:
                 "paragraphStyle": {"justification": "left", "hyphenation": False},
             }
             if method == "getActive":
-                return payload
+                return {"documentId": 7, **payload}
             if method == "getByLayerId":
                 return payload if args[0] == 11 else None
             if method == "setContents":
@@ -131,7 +136,7 @@ class CapturingClient:
         if namespace == "filter":
             return {"id": args[0], "name": "Layer 1", "kind": "pixel", "lastFilter": method}
         if namespace == "smartObject":
-            return {"id": args[0], "name": "Layer 1", "kind": "smartObject", "isSmartObject": True}
+            return {"id": 13 if method == "newSmartObjectViaCopy" else args[0]["layerId"], "name": "Layer 1", "kind": "smartObject", "isSmartObject": True}
         if namespace == "export":
             if method == "getPresets":
                 return [
@@ -648,6 +653,7 @@ class CapturingClient:
             sequence = {
                 "id": "seq-1",
                 "sequenceId": "sequence-1",
+                "guid": "guid-1",
                 "name": "Main edit",
                 "duration": 120.0,
                 "timebase": 25,
@@ -674,6 +680,8 @@ class CapturingClient:
                 return {"id": "project-1", "name": "cut", "path": "C:/cut", "itemCount": 3}
             if method == "saveAs":
                 return {"id": "project-1", "name": "cut", "path": args[0], "itemCount": 3}
+            if method == "open":
+                return {"id": "project-2", "guid": "project-2", "name": "other", "path": args[0]["path"], "itemCount": 1}
             if method == "createSequence":
                 return {**sequence, "name": args[0]["name"]}
             if method == "importFiles":
@@ -719,6 +727,13 @@ class CapturingClient:
                 return [media_item]
             if method == "findByMediaPath":
                 return [media_item] if "shot" in args[1] else []
+            if method == "changeMediaPath":
+                return {
+                    "item": {**media_item, "mediaPath": args[1]["path"], "isOffline": False},
+                    "offlineBefore": True,
+                    "offlineAfter": False,
+                    "mediaPath": args[1]["path"],
+                }
         if host == "premiere" and namespace == "bin" and method == "create":
             return {
                 "id": "bin-2",
@@ -845,12 +860,25 @@ class CapturingClient:
                 "hasAudio": False,
                 "typename": "TextLayer",
             }
+            if method == "getKeyframes":
+                return [
+                    {
+                        "index": 1,
+                        "time": 0,
+                        "value": [0, 0],
+                        "inInterpolation": "LINEAR",
+                        "outInterpolation": "HOLD",
+                        "inEase": [{"speed": 0, "influence": 33.333}],
+                        "outEase": [{"speed": 0, "influence": 33.333}],
+                    }
+                ]
             if method in {
                 "createText",
                 "createSolid",
                 "createFootage",
                 "setTransform",
                 "setKeyframes",
+                "setKeyframesWithOptions",
                 "moveToBeginning",
                 "moveToEnd",
                 "moveBefore",
@@ -1076,6 +1104,95 @@ class CapturingClient:
 
 
 class FacadeTests(unittest.TestCase):
+    def test_all_photoshop_layer_calls_preserve_document_scope(self):
+        client = CapturingClient()
+        session = PhotoshopSession(client)
+        layer = session.app.active_document.layers[0]
+        child = layer.layers[0]
+        self.assertEqual(client.calls[-1]["args"][0], {"layerId": 11, "documentId": 7})
+        child.hide()
+        self.assertEqual(client.calls[-1]["args"][0][0]["_target"], [{"_ref": "layer", "_id": 12}, {"_ref": "document", "_id": 7}])
+        for operation in (lambda: layer.filters.apply_gaussian_blur(2), lambda: layer.filters.apply("applyHighPass", 2)):
+            operation()
+            self.assertEqual(client.calls[-1]["args"][0], {"layerId": 11, "documentId": 7})
+        text = layer.text_item
+        self.assertEqual(client.calls[-1]["args"][0], {"layerId": 11, "documentId": 7})
+        for operation in (text.refresh, lambda: text.set_contents("Scoped"), lambda: text.character_style.update(size=32), lambda: text.paragraph_style.update(justification="center"), lambda: session.app.active_text.set_contents("Active")):
+            operation()
+            self.assertEqual(client.calls[-1]["args"][0], {"layerId": 11, "documentId": 7})
+        layer.hide()
+        self.assertIn({"_ref": "document", "_id": 7}, client.calls[-1]["args"][0][0]["_target"])
+        for payload in ({"id": 11}, {"documentId": 7}):
+            unbound = PhotoshopLayerProxy(session, payload)
+            for operation in (lambda: unbound.layers, lambda: unbound.text_item, unbound.hide, lambda: unbound.filters.apply_sharpen(), lambda: unbound.smart_object.edit_contents()):
+                before = len(client.calls)
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    operation()
+                self.assertEqual(len(client.calls), before)
+
+    def test_smart_object_targets_owning_document_across_calls(self):
+        client = CapturingClient()
+        layer = PhotoshopLayerProxy(PhotoshopSession(client), {"id": 11, "documentId": 7})
+        for method, args in (("convert_to_smart_object", ()), ("new_smart_object_via_copy", ()), ("edit_contents", ()), ("replace_contents", ("C:/replacement.psb",))):
+            before_id = layer.id
+            getattr(layer.smart_object, method)(*args)
+            self.assertEqual(client.calls[-1]["args"][0], {"layerId": before_id, "documentId": 7})
+            if method == "new_smart_object_via_copy":
+                self.assertEqual(layer.id, 13)
+        child = layer.layers[0]
+        child.smart_object.edit_contents()
+        self.assertEqual(client.calls[-1]["args"][0], {"layerId": 12, "documentId": 7})
+        PhotoshopSession(client).app.active_document.layers[0].smart_object.edit_contents()
+        self.assertEqual(client.calls[-1]["args"][0], {"layerId": 11, "documentId": 7})
+        before = len(client.calls)
+        with self.assertRaisesRegex(ValueError, "document"):
+            PhotoshopLayerProxy(PhotoshopSession(client), {"id": 11}).smart_object.edit_contents()
+        self.assertEqual(len(client.calls), before)
+
+    def test_premiere_clip_id_source(self):
+        for source in ("derived", "native", None):
+            with self.subTest(source=source):
+                payload = {"id": "sequence-1/video/0/0"}
+                if source is not None:
+                    payload["idSource"] = source
+                clip = ClipProxy(payload)
+                self.assertEqual(clip.id_source, source)
+                self.assertEqual(clip.idSource, source)
+                self.assertEqual(clip.id, payload["id"])
+
+    def test_premiere_clip_id_source_snake_case(self):
+        # Older hosts and the canonical wire form use snake_case; provenance
+        # must survive that shape instead of silently becoming None.
+        for source in ("derived", "native", None):
+            with self.subTest(source=source):
+                payload = {"id": "sequence-1/video/0/0"}
+                if source is not None:
+                    payload["id_source"] = source
+                clip = ClipProxy(payload)
+                self.assertEqual(clip.id_source, source)
+                self.assertEqual(clip.idSource, source)
+
+    def test_premiere_clip_id_source_prefers_camel_case(self):
+        clip = ClipProxy({"id": "x", "idSource": "native", "id_source": "derived"})
+        self.assertEqual(clip.id_source, "native")
+        self.assertEqual(clip.idSource, "native")
+
+    def test_premiere_clip_speed(self):
+        clip = ClipProxy({"id": "c1", "speed": 1.5, "speedReversed": True})
+        self.assertEqual(clip.speed, 1.5)
+        self.assertIs(clip.speed_reversed, True)
+        self.assertIs(clip.speedReversed, True)
+
+        snake = ClipProxy({"id": "c2", "speed": 0.5, "speed_reversed": False})
+        self.assertEqual(snake.speed, 0.5)
+        self.assertIs(snake.speed_reversed, False)
+        self.assertIs(snake.speedReversed, False)
+
+        empty = ClipProxy({"id": "c3"})
+        self.assertIsNone(empty.speed)
+        self.assertIsNone(empty.speed_reversed)
+        self.assertIsNone(empty.speedReversed)
+
     def test_photoshop_contract(self):
         client = CapturingClient()
         app = Photoshop(client=client)
@@ -1301,6 +1418,8 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(premiere.sequences[0].sequenceId, "sequence-1")
         self.assertEqual(premiere.active_sequence.name, "Main edit")
         self.assertEqual(premiere.project.getSequence("Main edit").duration, 120.0)
+        self.assertEqual(premiere.project.get_sequence("guid-1").name, "Main edit")
+        self.assertIsNone(premiere.project.get_sequence({"guid": "guid-1"}))
         self.assertEqual(premiere.project.save(command_name="Save project").path, "C:/cut")
         self.assertEqual(premiere_client.calls[-1]["options"]["commandName"], "Save project")
         self.assertEqual(premiere.project.save_as("C:/out/cut.prproj").path, "C:/out/cut.prproj")
@@ -1322,6 +1441,23 @@ class FacadeTests(unittest.TestCase):
         self.assertTrue(created_sequence.insert_project_item(media_item, time=1.5)["edited"])
         self.assertEqual(created_sequence.overwrite_project_item(media_item)["mode"], "overwrite")
         self.assertEqual(media_item.media_path, "C:/media/shot.mov")
+        relinked = premiere.project.change_media_path(media_item, "C:/moved/shot.mov")
+        self.assertEqual(relinked["mediaPath"], "C:/moved/shot.mov")
+        relink_call = premiere_client.calls[-1]
+        self.assertEqual((relink_call["namespace"], relink_call["method"]), ("projectItem", "changeMediaPath"))
+        self.assertEqual(relink_call["args"], ["media-1", {"path": "C:/moved/shot.mov", "overrideCompatibilityCheck": False}])
+        relinked_camel = premiere.project.changeMediaPath("media-1", "C:/moved2/shot.mov", overrideCompatibilityCheck=True)
+        self.assertEqual(relinked_camel["mediaPath"], "C:/moved2/shot.mov")
+        self.assertTrue(premiere_client.calls[-1]["args"][1]["overrideCompatibilityCheck"])
+        opened = premiere.app.open_project("C:/edits/other.prproj", add_to_mru_list=False)
+        self.assertEqual(opened.path, "C:/edits/other.prproj")
+        open_call = premiere_client.calls[-1]
+        self.assertEqual((open_call["namespace"], open_call["method"]), ("project", "open"))
+        self.assertEqual(open_call["args"][0]["showLocateFileDialog"], False)
+        self.assertEqual(open_call["args"][0]["addToMRUList"], False)
+        opened_camel = premiere.app.openProject("C:/edits/other2.prproj", showLocateFileDialog=True)
+        self.assertEqual(opened_camel.path, "C:/edits/other2.prproj")
+        self.assertTrue(premiere_client.calls[-1]["args"][0]["showLocateFileDialog"])
         self.assertTrue(media_item.canProxy)
         self.assertFalse(media_item.isOffline)
         self.assertEqual(root.findItemsMatchingMediaPath("shot")[0].typename, "ClipProjectItem")
@@ -1371,6 +1507,41 @@ class FacadeTests(unittest.TestCase):
         footage_layer = created_comp.add_footage_layer(imported)
         created_layer.set_transform(position=[960, 540], opacity=100)
         created_layer.set_keyframes("scale", [{"time": 0, "value": [0, 0]}, {"time": 1, "value": [100, 100]}])
+        self.assertEqual(created_layer.get_keyframes("scale")[0]["outInterpolation"], "HOLD")
+        self.assertEqual(created_layer.getKeyframes("scale")[0]["inInterpolation"], "LINEAR")
+        self.assertEqual(ae_client.calls[-3]["method"], "setKeyframes")
+
+        class OldBridgeClient(CapturingClient):
+            ae_methods = ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": self.ae_methods}}}]
+
+        old_client = OldBridgeClient()
+        old_client.ae_methods = ["setKeyframes"]
+        old_layer = LayerProxy(AfterEffects(client=old_client), {"id": 11, "compId": 1})
+        old_layer.set_keyframes("opacity", [{"time": 0, "value": 0}, {"time": 1, "value": 100}])
+        self.assertEqual(old_client.calls[-1]["method"], "setKeyframes")
+        with self.assertRaises(CapabilityError):
+            old_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
+        old_client.ae_methods.append("getKeyframes")
+        with self.assertRaises(CapabilityError):
+            old_layer.set_keyframes("opacity", [{"time": 0, "outInterpolation": "HOLD"}])
+        self.assertEqual(len(old_client.calls), 1)
+        old_layer.set_keyframes("opacity", [{"time": 0, "value": 50, "index": 1, "inEase": None}])
+        self.assertEqual(old_client.calls[-1]["method"], "setKeyframes")
+        for field in ("interpolation", "in_interpolation", "out_interpolation", "in_ease", "out_ease"):
+            option = {"speed": 0, "influence": 60} if field.endswith("ease") else "HOLD"
+            with self.subTest(field=field), self.assertRaises(CapabilityError):
+                old_layer.set_keyframes("opacity", [{"time": 0, "value": 0}, {"time": 1, "value": 50, field: option}])
+        old_layer.set_keyframes("opacity", [{"time": 0, "value": 50, "index": 1}])
+        self.assertEqual(old_client.calls[-1]["method"], "setKeyframes")
+        self.assertEqual(len(old_client.calls), 3)
+        new_client = OldBridgeClient()
+        new_layer = LayerProxy(AfterEffects(client=new_client), {"id": 11, "compId": 1})
+        new_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
+        self.assertEqual(new_client.calls[-1]["method"], "setKeyframesWithOptions")
+        self.assertEqual(new_client.calls[-1]["args"][2]["keyframes"][0]["outInterpolation"], "HOLD")
         footage_layer.move_to_end()
         footage_layer.moveToBeginning()
         footage_layer.move_before(created_layer)
