@@ -75,7 +75,7 @@ function adobepyDispatch(payload) {
       var getKfArgs = request.args || [];
       return adobepyResult(request.id, adobepyAfterEffectsGetKeyframes(app.project, getKfArgs[0], getKfArgs[1], String(getKfArgs[2] || "")));
     }
-    if (request.namespace === "layer" && request.method === "setKeyframes") {
+    if (request.namespace === "layer" && (request.method === "setKeyframes" || request.method === "setKeyframesWithOptions")) {
       return adobepyResult(request.id, adobepyAfterEffectsSetKeyframes(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2] || {}));
     }
     if (request.namespace === "layer" && request.method === "moveToBeginning") {
@@ -438,10 +438,12 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
   var property = adobepyAfterEffectsTransformProperty(layer, String(options.property || ""));
   var keyframes = options.keyframes || [];
   var plans = [];
+  var firstValue = -1;
   var easeDims = adobepyAfterEffectsEaseDimension(property);
   var index;
   for (index = 0; index < keyframes.length; index += 1) {
     var entry = keyframes[index] || {};
+    if (firstValue < 0 && typeof entry.value !== "undefined") firstValue = index;
     var time = adobepyAfterEffectsFiniteNumber(entry.time, "keyframes[" + index + "].time");
     var sharedRaw = entry.interpolation;
     var inInterpRaw = adobepyAfterEffectsFirstDefined(entry, "inInterpolation", "in_interpolation");
@@ -477,12 +479,20 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
       outEase: outEase
     });
   }
-  // Validate every curve-only target before the first write so a missing key leaves the batch untouched.
+  // Value writes can retime roving keys before later values or the curve pass.
   for (index = 0; index < plans.length; index += 1) {
     var pending = plans[index];
     pending.wantsCurve = typeof pending.inInterp !== "undefined" || typeof pending.outInterp !== "undefined" ||
       typeof pending.inEase !== "undefined" || typeof pending.outEase !== "undefined";
-    if (!pending.wantsCurve || typeof pending.value !== "undefined") continue;
+    var hasValue = typeof pending.value !== "undefined";
+    var afterWrite = firstValue >= 0 && (pending.wantsCurve || (hasValue && index > firstValue));
+    if (afterWrite && property.isSpatial) {
+      var target = adobepyAfterEffectsFindKeyIndex(property, pending.time);
+      if (target && property.keyRoving(target)) {
+        throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+      }
+    }
+    if (!pending.wantsCurve || hasValue) continue;
     var found = adobepyAfterEffectsFindKeyIndex(property, pending.time) > 0;
     for (var other = 0; !found && other < plans.length; other += 1) {
       found = typeof plans[other].value !== "undefined" && Math.abs(plans[other].time - pending.time) <= 1e-4;

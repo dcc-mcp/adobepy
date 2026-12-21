@@ -878,6 +878,7 @@ class CapturingClient:
                 "createFootage",
                 "setTransform",
                 "setKeyframes",
+                "setKeyframesWithOptions",
                 "moveToBeginning",
                 "moveToEnd",
                 "moveBefore",
@@ -1511,7 +1512,7 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(ae_client.calls[-3]["method"], "setKeyframes")
 
         class OldBridgeClient(CapturingClient):
-            ae_methods = ["getKeyframes", "setKeyframes"]
+            ae_methods = ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]
 
             def capabilities(self):
                 return [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": self.ae_methods}}}]
@@ -1523,10 +1524,14 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(old_client.calls[-1]["method"], "setKeyframes")
         with self.assertRaises(CapabilityError):
             old_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
+        old_client.ae_methods.append("getKeyframes")
+        with self.assertRaises(CapabilityError):
+            old_layer.set_keyframes("opacity", [{"time": 0, "outInterpolation": "HOLD"}])
         self.assertEqual(len(old_client.calls), 1)
         new_client = OldBridgeClient()
         new_layer = LayerProxy(AfterEffects(client=new_client), {"id": 11, "compId": 1})
         new_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
+        self.assertEqual(new_client.calls[-1]["method"], "setKeyframesWithOptions")
         self.assertEqual(new_client.calls[-1]["args"][2]["keyframes"][0]["outInterpolation"], "HOLD")
         footage_layer.move_to_end()
         footage_layer.moveToBeginning()

@@ -1149,12 +1149,14 @@ class LayerProxy:
         *,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
+        method = "setKeyframes"
         if any(set(keyframe) - {"time", "value"} for keyframe in keyframes):
-            # Interpolation/ease fields ship with layer.getKeyframes; older bridges silently ignore them.
-            self._session.require_method("layer", "getKeyframes")
+            # An older dispatcher must reject the entire edit, even if the panel advertised curves.
+            method = "setKeyframesWithOptions"
+            self._session.require_method("layer", method)
         payload = self._session.invoke(
             "layer",
-            "setKeyframes",
+            method,
             self.comp_id,
             self._layer_key,
             {"property": property_name, "keyframes": keyframes},

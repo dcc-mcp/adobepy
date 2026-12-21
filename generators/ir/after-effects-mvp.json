@@ -48,6 +48,7 @@
         {"name": "setTransform", "returns": "Layer", "mutates": true},
         {"name": "getKeyframes", "returns": "list[dict[str, Any]]"},
         {"name": "setKeyframes", "returns": "Layer", "mutates": true},
+        {"name": "setKeyframesWithOptions", "returns": "Layer", "mutates": true},
         {"name": "moveToBeginning", "returns": "Layer", "mutates": true},
         {"name": "moveToEnd", "returns": "Layer", "mutates": true},
         {"name": "moveBefore", "returns": "Layer", "mutates": true},

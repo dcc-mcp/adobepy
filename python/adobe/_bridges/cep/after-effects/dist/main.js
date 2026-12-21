@@ -369,6 +369,7 @@
           "setTransform",
           "getKeyframes",
           "setKeyframes",
+          "setKeyframesWithOptions",
           "moveToBeginning",
           "moveToEnd",
           "moveBefore",

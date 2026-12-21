@@ -116,7 +116,13 @@ keys = title.get_keyframes("opacity")
 `interpolation` setting (`LINEAR`, `HOLD`, or `BEZIER`), which overrides that
 default. An untouched side keeps its interpolation. Pass one ease object for
 all components or an array with one object per component. Spatial position
-uses one ease entry.
+uses one ease entry. Setting ease manually can turn off temporal Auto Bezier.
+
+After Effects can retime roving spatial keys when values change. Write the
+values first, read the updated times with `get_keyframes`, then apply curves
+at those times. A batch targeting a roving key after a value write is
+rejected before editing. Curves require a bridge with `layer.setKeyframesWithOptions`;
+plain time/value writes still work with older bridges.
 
 Use `adobe.raw.RawSession("after-effects").eval_extendscript(...)` for APIs
 outside the typed composition, layer, transform, keyframe, and render-queue facade.

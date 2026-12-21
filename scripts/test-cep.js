@@ -432,6 +432,8 @@ function testExtendScriptDispatchers() {
       const list = (aeTransformKeyframes[name] ||= []);
       return {
         propertyValueType: valueType,
+        isSpatial: valueType.endsWith("_SPATIAL"),
+        keyRoving(index) { return !!list[index - 1].roving; },
         get numKeys() { return list.length; },
         setValue(value) {
           aeTransformValues[name] = value;
@@ -789,6 +791,24 @@ function testExtendScriptDispatchers() {
   assert.deepStrictEqual(posReadback[0].outEase, [{ speed: 0, influence: 40 }]);
   assert.deepStrictEqual(posReadback[1].inEase, [{ speed: 0, influence: 85 }]);
   assert.strictEqual(posReadback[1].outEase[0].influence, 33.333);
+  // Changing a spatial value can retime roving keys before the curve pass.
+  const position = aeTransformKeyframes["ADBE Position"];
+  const writePosition = (keyframes) => dispatch(ae, "ae_roving", "layer", "setKeyframesWithOptions",
+    [1, 11, { property: "position", keyframes }]);
+  assert.strictEqual(writePosition([{ time: 2, value: [500, 50, 0] }]).result.name, "Title");
+  position[1].roving = true;
+  const beforeRoving = JSON.stringify(position);
+  const endpoint = { time: 2, value: [900, 50, 0] };
+  const curve = { time: 1, outEase: { speed: 75, influence: 60 } };
+  for (const batch of [[endpoint, curve], [curve, endpoint], [{ ...curve, value: [220, 50, 0] }],
+    [endpoint, { ...curve, value: [100, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }]]) {
+    assert.match(writePosition(batch).error.message, /roving/i);
+    assert.strictEqual(JSON.stringify(position), beforeRoving);
+  }
+  assert.strictEqual(writePosition([curve]).result.name, "Title");
+  assert.strictEqual(position[1].outEase[0].speed, 75);
+  assert.strictEqual(writePosition([{ ...endpoint, inInterpolation: "BEZIER" }]).result.name, "Title");
+  assert.strictEqual(position[2].value[0], 900);
   // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
   assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
   assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);
