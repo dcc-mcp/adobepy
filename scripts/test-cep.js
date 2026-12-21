@@ -647,12 +647,12 @@ function testExtendScriptDispatchers() {
     },
     TextDocument: function TextDocument(text) {
       this.text = text;
-      this.applyFill = true;
-      this.applyStroke = true;
-      for (const [color, flag] of [["fillColor", "applyFill"], ["strokeColor", "applyStroke"]]) {
-        Object.defineProperty(this, color, {
-          get() { return this[`_${color}`]; },
-          set(value) { this[`_${color}`] = value; this[flag] = true; }
+      // Match After Effects 2025 ExtendScript: style writes fail on an unassociated TextDocument.
+      for (const key of ["font", "fontSize", "fillColor", "strokeColor", "applyFill", "applyStroke", "strokeWidth", "strokeOverFill", "tracking", "justification"]) {
+        Object.defineProperty(this, key, {
+          enumerable: true,
+          get() { return undefined; },
+          set() { throw new Error("After Effects error: Unable to set value as it is not associated with a layer."); }
         });
       }
     },
@@ -661,6 +661,7 @@ function testExtendScriptDispatchers() {
   const collidingLayers = [{ id: 10, index: 1 }, { id: 11, index: 2 }, { id: 2, index: 3 }];
   assert.strictEqual(ae.adobepyAfterEffectsFindLayer({ numLayers: 3, layer: (i) => collidingLayers[i - 1] }, 2), collidingLayers[2]);
   ae.adobepyAfterEffectsSetSourceText(aeTextLayer, { text: "Hello" });
+  assert.strictEqual(aeTextProperty.value, aeTextDocument, "text update must mutate the layer-associated TextDocument in place");
   for (const key of ["applyFill", "applyStroke", "strokeWidth", "strokeOverFill"]) {
     assert.strictEqual(aeTextProperty.value[key], aeTextDocument[key], `text update lost ${key}`);
   }
