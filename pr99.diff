@@ -1,0 +1,888 @@
+diff --git a/.github/actionlint.yaml b/.github/actionlint.yaml
+new file mode 100644
+index 0000000..7a0dcab
+--- /dev/null
++++ b/.github/actionlint.yaml
+@@ -0,0 +1,17 @@
++# actionlint configuration.
++#
++# `live-host-smoke.yml` runs on a self-hosted Windows runner that is registered
++# with the custom labels below so the job lands on a machine with the Adobe
++# apps installed. actionlint only knows GitHub's own labels, so without this
++# list it reports them as unknown runner labels.
++self-hosted-runner:
++  labels:
++    - self-hosted
++    - windows
++    - adobe
++    - photoshop
++
++# `release.yml` carries shellcheck findings at info level (SC2012, SC2086) that
++# predate this gate. actionlint's `ignore` config does not suppress shellcheck
++# output, so ci.yml passes the equivalent -ignore flags on the command line
++# instead. Fixing the findings in `release.yml` is the proper close-out.
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 2b869c7..4012dde 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -89,6 +89,23 @@ jobs:
+       - run: npm ci
+       - run: npm run security:check
+       - run: npm run lint
++      # The release gate only runs on `main`, so nothing else exercises it.
++      # These scenarios drive scripts/gate-release-pr.sh with a stub `gh` and
++      # assert on the verdicts and exit codes it emits.
++      - name: Release gate scenarios
++        run: bash scripts/test-gate-release-pr.sh
++      - name: Lint workflows
++        # `release.yml` carries pre-existing shellcheck findings at info level
++        # (SC2012, SC2086). They are not introduced here, and actionlint's
++        # `ignore` config does not suppress shellcheck output, so the codes are
++        # filtered on the command line. Fixing them in `release.yml` is the
++        # proper close-out.
++        run: |
++          set -euo pipefail
++          version=1.7.12
++          url="https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz"
++          curl -sSfL "$url" | tar -xz -C /usr/local/bin actionlint
++          actionlint -ignore SC2012 -ignore SC2086
+ 
+   package:
+     name: Windows package smoke
+diff --git a/.github/workflows/release-please.yml b/.github/workflows/release-please.yml
+index c44f401..10dfa9a 100644
+--- a/.github/workflows/release-please.yml
++++ b/.github/workflows/release-please.yml
+@@ -55,6 +55,9 @@ jobs:
+       release_created: ${{ steps.release.outputs.release_created }}
+       tag_name: ${{ steps.release.outputs.tag_name }}
+     steps:
++      # The gate below is a script in the repository, so this job needs the
++      # checkout it previously did not have.
++      - uses: actions/checkout@v4
+       - uses: googleapis/release-please-action@v4
+         id: release
+         with:
+@@ -99,204 +102,7 @@ jobs:
+           MERGE_TIMEOUT_SECONDS: "300"
+           MERGE_POLL_SECONDS: "15"
+         run: |
+-          set -euo pipefail
+-          prs=$(gh pr list --base main --limit 100 --state open --json number,headRefName,headRefOid \
+-            --jq '.[] | select(.headRefName | startswith("release-please--branches--main")) | "\(.number) \(.headRefName) \(.headRefOid)"')
+-          if [ -z "$prs" ]; then
+-            echo "No open release PR; nothing to fast-forward."
+-            exit 0
+-          fi
+-
+-          mapfile -t entries <<< "$prs"
+-          if [ "${#entries[@]}" -ne 1 ]; then
+-            echo "::warning title=Unexpected release PR count::Found ${#entries[@]} open release PRs; merging more than one would collide on PyPI."
+-          fi
+-
+-          request_ci() {
+-            echo "  requesting CI on $branch"
+-            if ! gh workflow run ci.yml --ref "$branch"; then
+-              echo "::error title=CI dispatch failed::Could not start ci.yml on $branch"
+-              fail=1
+-            fi
+-          }
+-
+-          fail=0
+-          merged=0
+-          for entry in "${entries[@]}"; do
+-            read -r number branch head_sha <<< "$entry"
+-            echo "Release PR #$number on $branch at $head_sha"
+-            landed=0
+-
+-            # Check runs are created one job at a time, so "nothing is pending"
+-            # is not the same as "every job has run": a pass that lands early
+-            # enough could see only a prefix of the CI matrix. The ci.yml run
+-            # for this exact head is authoritative for completion, because a
+-            # workflow run only reaches `success` once every one of its jobs
+-            # has finished successfully.
+-            #
+-            # Filtering on the head SHA is what makes that safe: release-please
+-            # reuses the same branch across release cycles, so an older run on
+-            # this branch would otherwise clear a head that was never verified.
+-            #
+-            # Only the newest run for that head is adjudicated. A head can
+-            # carry several runs — each pass that finds no verdict asks for a
+-            # new one, and GitHub keeps the superseded ones — and the check-run
+-            # side already collapses those with `filter=latest`. Counting every
+-            # run here would leave a cancelled or failed ancestor on the record
+-            # forever, so the verdict would keep re-requesting CI on a head
+-            # whose latest run already succeeded, and never merge it. `gh run
+-            # list` returns runs newest-first, so the first match is the newest.
+-            if ! ci_raw=$(gh run list --branch "$branch" --workflow ci.yml --limit 50 \
+-              --json headSha,status,conclusion \
+-              --jq '[.[] | select(.headSha == "'"$head_sha"'") | "\(.status)|\(.conclusion)"] | .[0] // empty'); then
+-              echo "::warning title=CI run query failed::Falling back to check runs for $head_sha"
+-              ci_raw=""
+-            fi
+-            ci_total=0; ci_running=0; ci_ok=0; ci_cancelled=0; ci_broken=0
+-            if [ -n "$ci_raw" ]; then
+-              ci_total=1
+-              ci_status="${ci_raw%%|*}"
+-              ci_conclusion="${ci_raw##*|}"
+-              if [ "$ci_status" != "completed" ]; then
+-                ci_running=1
+-              elif [ "$ci_conclusion" = "success" ]; then
+-                ci_ok=1
+-              elif [ "$ci_conclusion" = "cancelled" ]; then
+-                ci_cancelled=1
+-              else
+-                ci_broken=1
+-              fi
+-            fi
+-            echo "  ci.yml: $ci_ok succeeded, $ci_running running, $ci_cancelled cancelled, $ci_broken failed ($ci_total run(s) for $head_sha)"
+-
+-            check_url="repos/$GH_REPO/commits/$head_sha/check-runs?per_page=100&filter=latest"
+-            if ! raw=$(gh api --paginate "$check_url" --jq '.check_runs[] | "\(.status)|\(.conclusion)"'); then
+-              echo "::error title=Check query failed::Could not read check runs for $head_sha"
+-              fail=1
+-              continue
+-            fi
+-            total=0; pending=0; passed=0; cancelled=0; broken=0
+-            if [ -n "$raw" ]; then
+-              mapfile -t runs <<< "$raw"
+-              total=${#runs[@]}
+-              for run in "${runs[@]}"; do
+-                status="${run%%|*}"
+-                conclusion="${run##*|}"
+-                if [ "$status" != "completed" ]; then
+-                  pending=$((pending + 1))
+-                elif [ "$conclusion" = "success" ]; then
+-                  passed=$((passed + 1))
+-                elif [ "$conclusion" = "cancelled" ]; then
+-                  cancelled=$((cancelled + 1))
+-                elif [ "$conclusion" = "skipped" ] || [ "$conclusion" = "neutral" ]; then
+-                  :
+-                else
+-                  broken=$((broken + 1))
+-                fi
+-              done
+-            fi
+-            echo "  checks: $passed passed, $pending pending, $cancelled cancelled, $broken failed, $total total"
+-
+-            if [ "$ci_total" -eq 0 ] || [ "$total" -eq 0 ]; then
+-              echo "  no CI verdict for $head_sha yet"
+-              request_ci
+-            elif [ "$ci_running" -gt 0 ] || [ "$pending" -gt 0 ]; then
+-              echo "  CI still running on $head_sha; waiting for the next pass."
+-            elif [ "$broken" -gt 0 ] || [ "$ci_broken" -gt 0 ]; then
+-              echo "::error title=Release PR checks are not green::PR #$number at $head_sha reports $broken failing check(s) and $ci_broken failed ci.yml run(s); refusing to merge it."
+-              fail=1
+-            elif [ "$cancelled" -gt 0 ] || [ "$ci_cancelled" -gt 0 ] || [ "$passed" -eq 0 ]; then
+-              # A cancelled job carries no verdict. Counting it as a failure
+-              # would strand the release PR until the stall timer fires, so ask
+-              # for CI again rather than waiting for that.
+-              echo "  no verdict for $head_sha: $cancelled cancelled check(s), $ci_cancelled cancelled ci.yml run(s), $passed successful check(s)"
+-              request_ci
+-            else
+-              # Every verdict above was computed against $head_sha. `main`
+-              # declares no required status checks, so auto-merge would land
+-              # whatever the branch points at when it is armed — including a
+-              # commit release-please pushed after those queries ran, which
+-              # this pass never looked at. Two layers close that:
+-              #
+-              # 1. Re-read the head and leave the round to the next pass
+-              #    instead of merging an unverified commit; that pass re-runs
+-              #    the whole verdict against the new head. Deliberately no CI
+-              #    request here: the head that would need one is the new one,
+-              #    and the next pass discovers it.
+-              # 2. `--match-head-commit` on the merge below. The re-read is
+-              #    still check-then-act: the head can move between it and the
+-              #    merge call. Handing the SHA to the API makes GitHub enforce
+-              #    the match at merge time, so a late move fails the merge
+-              #    instead of landing an unverified commit.
+-              #
+-              #    That late move is a benign race, but it is *not* silent:
+-              #    `gh pr merge` rejects it, this step reports
+-              #    `::error title=Auto-merge request failed` and exits
+-              #    non-zero, so the pass runs red. It self-clears on the next
+-              #    pass, which re-adjudicates the new head. Read the red run
+-              #    as "someone pushed mid-pass", not as a defect in the gate.
+-              # Same degradation contract as every other `gh` call in this
+-              # step: a bare assignment under `set -euo pipefail` would abort
+-              # the whole gate on one transient API error, with no `::error`
+-              # annotation and no chance to fall through to the stall check.
+-              if ! current_sha=$(gh pr view "$number" --json headRefOid --jq .headRefOid); then
+-                echo "::error title=Head re-read failed::could not re-read headRefOid for PR #$number"
+-                fail=1; continue
+-              fi
+-              if [ "$current_sha" != "$head_sha" ]; then
+-                echo "  head moved under the verdict: judged $head_sha, now $current_sha; skipping this pass."
+-                continue
+-              fi
+-
+-              if [ "$(gh pr view "$number" --json autoMergeRequest --jq '.autoMergeRequest == null')" = "true" ]; then
+-                echo "  checks are green for $head_sha; enabling auto-merge"
+-                if ! gh pr merge --auto --squash --match-head-commit "$head_sha" "$number"; then
+-                  echo "::error title=Auto-merge request failed::Could not enable auto-merge for #$number at $head_sha"
+-                  fail=1
+-                  continue
+-                fi
+-              else
+-                echo "  auto-merge already enabled."
+-              fi
+-
+-              deadline=$(( $(date -u +%s) + MERGE_TIMEOUT_SECONDS ))
+-              while [ "$(date -u +%s)" -lt "$deadline" ] \
+-                && [ "$(gh pr view "$number" --json state --jq .state)" = "OPEN" ]; do
+-                sleep "$MERGE_POLL_SECONDS"
+-              done
+-
+-              if [ "$(gh pr view "$number" --json state --jq .state)" = "MERGED" ]; then
+-                echo "  release PR #$number merged"
+-                landed=1
+-                merged=$((merged + 1))
+-              else
+-                echo "::warning title=Release PR merge did not land::PR #$number is still open ${MERGE_TIMEOUT_SECONDS}s after auto-merge was armed; the next pass will retry."
+-              fi
+-            fi
+-
+-            if [ "$landed" -eq 0 ]; then
+-              created_at=$(gh pr view "$number" --json createdAt --jq .createdAt)
+-              age_hours=$(( ($(date -u +%s) - $(date -u -d "$created_at" +%s)) / 3600 ))
+-              if [ "$age_hours" -ge "$STALL_HOURS" ]; then
+-                echo "::error title=Release PR is stalled::PR #$number has been open ${age_hours}h; it should have merged once its checks were green."
+-                fail=1
+-              fi
+-            fi
+-          done
+-
+-          if [ "$merged" -eq 0 ]; then
+-            exit "$fail"
+-          fi
+-
+-          # The merge commit was pushed by GITHUB_TOKEN, which raises no `push`
+-          # event, so ask for the pass that cuts the tag and publishes it.
+-          echo "Release PR merged; re-dispatching this workflow to cut the release."
+-          if ! gh workflow run release-please.yml --ref main; then
+-            echo "::error title=Release dispatch failed::Could not start release-please.yml on main"
+-            fail=1
+-          fi
+-
+-          exit "$fail"
++          bash "$GITHUB_WORKSPACE/scripts/gate-release-pr.sh"
+ 
+   python-package:
+     name: Build Python package
+diff --git a/docs/release-gate.md b/docs/release-gate.md
+new file mode 100644
+index 0000000..1185b81
+--- /dev/null
++++ b/docs/release-gate.md
+@@ -0,0 +1,79 @@
++# Release gate
++
++`release-please.yml` opens a release PR, then a gate step decides whether to
++merge it and re-dispatches the workflow to cut the actual release. The gate
++lives in `scripts/gate-release-pr.sh` and is called by the workflow with the
++same environment the step used to declare inline, so the two are one unit:
++edit the script, not a copy inside the YAML.
++
++## Why it is a script
++
++The gate only runs on `main`, so pull-request CI never exercised it — a green
++PR said nothing about the logic that decides whether a release ships. As a
++script it can be driven by `scripts/test-gate-release-pr.sh`, which puts a stub
++`gh` on `PATH` and asserts on the verdicts and exit codes for each situation
++the gate has to adjudicate.
++
++## Running the scenarios
++
++```bash
++bash scripts/test-gate-release-pr.sh
++```
++
++No network and no repository are needed. The stub answers the `gh` subcommands
++the gate uses (`pr list`, `pr view`, `pr merge`, `run list`, `api`,
++`workflow run`) from JSON fixtures, and honours `--match-head-commit` the way
++the API does — refusing when the branch head no longer matches the SHA the
++caller verified.
++
++The suite covers the verdict matrix: newest run superseding an older one,
++cancelled and failed runs, a head that moves before the re-read and after it,
++a head with no run at all, a failure on a different head, an in-flight run,
++transient `gh` failures on each guarded call, and a release PR left open past
++the stall threshold.
++
++Deleting or weakening a guard in the gate script should fail a scenario. If a
++change to the gate survives a green run of this suite, the suite is missing
++that case.
++
++## How the gate decides
++
++A workflow run for the exact head SHA is authoritative for completion, because
++a run only reaches `success` once every one of its jobs has finished. Check runs
++alone are not enough — they are created one job at a time, so an early pass can
++see only a prefix of the matrix.
++
++Only the newest run for that head is adjudicated. Each pass that finds no
++verdict requests a new run and GitHub keeps the superseded ones, so counting
++every run would leave a cancelled or failed ancestor on the record forever and
++the gate would never merge.
++
++Before merging, the gate re-reads the head and hands the adjudicated SHA to
++`gh pr merge --match-head-commit`, so a late push fails the merge instead of
++landing a commit this pass never looked at. That late move is a benign race but
++it is not silent: the merge is refused, the step reports an error and the pass
++runs red. It self-clears on the next pass.
++
++## Guarded and unguarded calls
++
++Transient `gh` failures are handled at different levels, and the distinction is
++load-bearing:
++
++- **Guarded** calls wrap in `if ! ...; then` and report a `::error` annotation
++  with the standard GitHub Actions syntax, set `fail=1`, and continue to the
++  next PR. The head re-read and the check-runs query are guarded this way.
++- **Unguarded** calls are bare command substitutions, so a transient error
++  aborts the step under `set -euo pipefail` with no annotation, or — inside a
++  test — compares as empty and silently takes the false branch. `gh pr list`,
++  `gh pr view --json autoMergeRequest`, `gh pr view --json state` and
++  `gh pr view --json createdAt` are still unguarded.
++
++Scenario 15 in the test suite pins the unguarded `autoMergeRequest` behaviour so
++converting it later is a deliberate, visible change rather than an accident.
++
++## Stall timer
++
++A release PR still open after `STALL_HOURS` is reported as stalled, so a PR
++whose checks never went green surfaces instead of sitting silently. The check
++is skipped when a pass `continue`s before reaching it — merging or skipping
++this pass is normal, and neither should raise a stall.
+diff --git a/scripts/gate-release-pr.sh b/scripts/gate-release-pr.sh
+new file mode 100644
+index 0000000..8594e80
+--- /dev/null
++++ b/scripts/gate-release-pr.sh
+@@ -0,0 +1,219 @@
++#!/usr/bin/env bash
++# Gate the release PR on green checks, merge it, then re-dispatch this workflow
++# to cut the release.
++#
++# Extracted verbatim from the "Gate and merge the release PR" step of
++# .github/workflows/release-please.yml so the logic can be driven by a stub
++# `gh` in tests. The workflow calls this script with the same env it used to
++# inline: GH_TOKEN, GH_REPO, STALL_HOURS, MERGE_TIMEOUT_SECONDS,
++# MERGE_POLL_SECONDS. Behaviour is identical; keep the two in sync.
++#
++# Defaults below mirror the workflow `env:` block so the script stays runnable
++# on its own.
++# Guardrails run before the extracted block's own `set -euo pipefail`.
++: "${GH_REPO:?GH_REPO is required}"
++: "${STALL_HOURS:=6}"
++: "${MERGE_TIMEOUT_SECONDS:=300}"
++: "${MERGE_POLL_SECONDS:=15}"
++set -euo pipefail
++prs=$(gh pr list --base main --limit 100 --state open --json number,headRefName,headRefOid \
++  --jq '.[] | select(.headRefName | startswith("release-please--branches--main")) | "\(.number) \(.headRefName) \(.headRefOid)"')
++if [ -z "$prs" ]; then
++  echo "No open release PR; nothing to fast-forward."
++  exit 0
++fi
++
++mapfile -t entries <<< "$prs"
++if [ "${#entries[@]}" -ne 1 ]; then
++  echo "::warning title=Unexpected release PR count::Found ${#entries[@]} open release PRs; merging more than one would collide on PyPI."
++fi
++
++request_ci() {
++  echo "  requesting CI on $branch"
++  if ! gh workflow run ci.yml --ref "$branch"; then
++    echo "::error title=CI dispatch failed::Could not start ci.yml on $branch"
++    fail=1
++  fi
++}
++
++fail=0
++merged=0
++for entry in "${entries[@]}"; do
++  read -r number branch head_sha <<< "$entry"
++  echo "Release PR #$number on $branch at $head_sha"
++  landed=0
++
++  # Check runs are created one job at a time, so "nothing is pending"
++  # is not the same as "every job has run": a pass that lands early
++  # enough could see only a prefix of the CI matrix. The ci.yml run
++  # for this exact head is authoritative for completion, because a
++  # workflow run only reaches `success` once every one of its jobs
++  # has finished successfully.
++  #
++  # Filtering on the head SHA is what makes that safe: release-please
++  # reuses the same branch across release cycles, so an older run on
++  # this branch would otherwise clear a head that was never verified.
++  #
++  # Only the newest run for that head is adjudicated. A head can
++  # carry several runs — each pass that finds no verdict asks for a
++  # new one, and GitHub keeps the superseded ones — and the check-run
++  # side already collapses those with `filter=latest`. Counting every
++  # run here would leave a cancelled or failed ancestor on the record
++  # forever, so the verdict would keep re-requesting CI on a head
++  # whose latest run already succeeded, and never merge it. `gh run
++  # list` returns runs newest-first, so the first match is the newest.
++  if ! ci_raw=$(gh run list --branch "$branch" --workflow ci.yml --limit 50 \
++    --json headSha,status,conclusion \
++    --jq '[.[] | select(.headSha == "'"$head_sha"'") | "\(.status)|\(.conclusion)"] | .[0] // empty'); then
++    echo "::warning title=CI run query failed::Falling back to check runs for $head_sha"
++    ci_raw=""
++  fi
++  ci_total=0; ci_running=0; ci_ok=0; ci_cancelled=0; ci_broken=0
++  if [ -n "$ci_raw" ]; then
++    ci_total=1
++    ci_status="${ci_raw%%|*}"
++    ci_conclusion="${ci_raw##*|}"
++    if [ "$ci_status" != "completed" ]; then
++      ci_running=1
++    elif [ "$ci_conclusion" = "success" ]; then
++      ci_ok=1
++    elif [ "$ci_conclusion" = "cancelled" ]; then
++      ci_cancelled=1
++    else
++      ci_broken=1
++    fi
++  fi
++  echo "  ci.yml: $ci_ok succeeded, $ci_running running, $ci_cancelled cancelled, $ci_broken failed ($ci_total run(s) for $head_sha)"
++
++  check_url="repos/$GH_REPO/commits/$head_sha/check-runs?per_page=100&filter=latest"
++  if ! raw=$(gh api --paginate "$check_url" --jq '.check_runs[] | "\(.status)|\(.conclusion)"'); then
++    echo "::error title=Check query failed::Could not read check runs for $head_sha"
++    fail=1
++    continue
++  fi
++  total=0; pending=0; passed=0; cancelled=0; broken=0
++  if [ -n "$raw" ]; then
++    mapfile -t runs <<< "$raw"
++    total=${#runs[@]}
++    for run in "${runs[@]}"; do
++      status="${run%%|*}"
++      conclusion="${run##*|}"
++      if [ "$status" != "completed" ]; then
++        pending=$((pending + 1))
++      elif [ "$conclusion" = "success" ]; then
++        passed=$((passed + 1))
++      elif [ "$conclusion" = "cancelled" ]; then
++        cancelled=$((cancelled + 1))
++      elif [ "$conclusion" = "skipped" ] || [ "$conclusion" = "neutral" ]; then
++        :
++      else
++        broken=$((broken + 1))
++      fi
++    done
++  fi
++  echo "  checks: $passed passed, $pending pending, $cancelled cancelled, $broken failed, $total total"
++
++  if [ "$ci_total" -eq 0 ] || [ "$total" -eq 0 ]; then
++    echo "  no CI verdict for $head_sha yet"
++    request_ci
++  elif [ "$ci_running" -gt 0 ] || [ "$pending" -gt 0 ]; then
++    echo "  CI still running on $head_sha; waiting for the next pass."
++  elif [ "$broken" -gt 0 ] || [ "$ci_broken" -gt 0 ]; then
++    echo "::error title=Release PR checks are not green::PR #$number at $head_sha reports $broken failing check(s) and $ci_broken failed ci.yml run(s); refusing to merge it."
++    fail=1
++  elif [ "$cancelled" -gt 0 ] || [ "$ci_cancelled" -gt 0 ] || [ "$passed" -eq 0 ]; then
++    # A cancelled job carries no verdict. Counting it as a failure
++    # would strand the release PR until the stall timer fires, so ask
++    # for CI again rather than waiting for that.
++    echo "  no verdict for $head_sha: $cancelled cancelled check(s), $ci_cancelled cancelled ci.yml run(s), $passed successful check(s)"
++    request_ci
++  else
++    # Every verdict above was computed against $head_sha. `main`
++    # declares no required status checks, so auto-merge would land
++    # whatever the branch points at when it is armed — including a
++    # commit release-please pushed after those queries ran, which
++    # this pass never looked at. Two layers close that:
++    #
++    # 1. Re-read the head and leave the round to the next pass
++    #    instead of merging an unverified commit; that pass re-runs
++    #    the whole verdict against the new head. Deliberately no CI
++    #    request here: the head that would need one is the new one,
++    #    and the next pass discovers it.
++    # 2. `--match-head-commit` on the merge below. The re-read is
++    #    still check-then-act: the head can move between it and the
++    #    merge call. Handing the SHA to the API makes GitHub enforce
++    #    the match at merge time, so a late move fails the merge
++    #    instead of landing an unverified commit.
++    #
++    #    That late move is a benign race, but it is *not* silent:
++    #    `gh pr merge` rejects it, this step reports
++    #    `::error title=Auto-merge request failed` and exits
++    #    non-zero, so the pass runs red. It self-clears on the next
++    #    pass, which re-adjudicates the new head. Read the red run
++    #    as "someone pushed mid-pass", not as a defect in the gate.
++    # Same degradation contract as the other guarded `gh` calls in
++    # this step: a bare assignment under `set -euo pipefail` would
++    # abort the whole gate on one transient API error, with no
++    # `::error` annotation and no chance to fall through to the stall
++    # check. Not every call here is guarded -- the bare `gh pr list`,
++    # `--json autoMergeRequest`, `--json state` and `--json createdAt`
++    # reads still abort on a transient error, which is left as is
++    # until those are converted too.
++    if ! current_sha=$(gh pr view "$number" --json headRefOid --jq .headRefOid); then
++      echo "::error title=Head re-read failed::could not re-read headRefOid for PR #$number"
++      fail=1; continue
++    fi
++    if [ "$current_sha" != "$head_sha" ]; then
++      echo "  head moved under the verdict: judged $head_sha, now $current_sha; skipping this pass."
++      continue
++    fi
++
++    if [ "$(gh pr view "$number" --json autoMergeRequest --jq '.autoMergeRequest == null')" = "true" ]; then
++      echo "  checks are green for $head_sha; enabling auto-merge"
++      if ! gh pr merge --auto --squash --match-head-commit "$head_sha" "$number"; then
++        echo "::error title=Auto-merge request failed::Could not enable auto-merge for #$number at $head_sha"
++        fail=1
++        continue
++      fi
++    else
++      echo "  auto-merge already enabled."
++    fi
++
++    deadline=$(( $(date -u +%s) + MERGE_TIMEOUT_SECONDS ))
++    while [ "$(date -u +%s)" -lt "$deadline" ] \
++      && [ "$(gh pr view "$number" --json state --jq .state)" = "OPEN" ]; do
++      sleep "$MERGE_POLL_SECONDS"
++    done
++
++    if [ "$(gh pr view "$number" --json state --jq .state)" = "MERGED" ]; then
++      echo "  release PR #$number merged"
++      landed=1
++      merged=$((merged + 1))
++    else
++      echo "::warning title=Release PR merge did not land::PR #$number is still open ${MERGE_TIMEOUT_SECONDS}s after auto-merge was armed; the next pass will retry."
++    fi
++  fi
++
++  if [ "$landed" -eq 0 ]; then
++    created_at=$(gh pr view "$number" --json createdAt --jq .createdAt)
++    age_hours=$(( ($(date -u +%s) - $(date -u -d "$created_at" +%s)) / 3600 ))
++    if [ "$age_hours" -ge "$STALL_HOURS" ]; then
++      echo "::error title=Release PR is stalled::PR #$number has been open ${age_hours}h; it should have merged once its checks were green."
++      fail=1
++    fi
++  fi
++done
++
++if [ "$merged" -eq 0 ]; then
++  exit "$fail"
++fi
++
++# The merge commit was pushed by GITHUB_TOKEN, which raises no `push`
++# event, so ask for the pass that cuts the tag and publishes it.
++echo "Release PR merged; re-dispatching this workflow to cut the release."
++if ! gh workflow run release-please.yml --ref main; then
++  echo "::error title=Release dispatch failed::Could not start release-please.yml on main"
++  fail=1
++fi
++
++exit "$fail"
+diff --git a/scripts/test-gate-release-pr.sh b/scripts/test-gate-release-pr.sh
+new file mode 100644
+index 0000000..916a9dc
+--- /dev/null
++++ b/scripts/test-gate-release-pr.sh
+@@ -0,0 +1,301 @@
++#!/usr/bin/env bash
++# Scenario tests for scripts/gate-release-pr.sh.
++#
++# The gate is pure shell around a handful of `gh` calls, so the tests put a stub
++# `gh` on PATH and assert on the workflow commands and exit codes the gate emits
++# for each situation it has to adjudicate. No network, no real repository.
++#
++# Run directly:   bash scripts/test-gate-release-pr.sh
++# Every scenario is independent; the stub is rebuilt for each one.
++set -uo pipefail
++
++HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++GATE="$HERE/gate-release-pr.sh"
++STUB_ROOT="$HERE/.gate-stub"
++
++if [ ! -f "$GATE" ]; then
++  echo "missing gate script: $GATE" >&2
++  exit 1
++fi
++
++H1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
++H2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
++CREATED_AT=$(date -u -d "-1 hour" +%Y-%m-%dT%H:%M:%SZ)
++
++failures=0
++
++build_stub() {
++  local dir="$STUB_ROOT/bin"
++  rm -rf "$STUB_ROOT"; mkdir -p "$dir"
++
++  # Emulates the two gh/gojq expression shapes the gate uses against a JSON
++  # payload on stdin. Cross-checked against real gh output: a match prints
++  # "<status>|<conclusion>" lines, no match prints nothing and exits 0.
++  cat > "$dir/jqemu.py" <<'PYEOF'
++import sys, json, re
++expr = sys.argv[1]
++first_only = ".[0] // empty" in expr
++data = json.load(sys.stdin)
++items = data if isinstance(data, list) else data.get("check_runs", [])
++m = re.search(r'\.headSha\s*==\s*"([^"]+)"', expr)
++rows = []
++for it in items:
++    if m and it.get("headSha") != m.group(1):
++        continue
++    st, co = it.get("status"), it.get("conclusion")
++    rows.append("%s|%s" % (st if st is not None else "", co if co is not None else ""))
++if first_only:
++    rows = rows[:1]
++for r in rows:
++    print(r)
++PYEOF
++
++  cat > "$dir/gh" <<'EOS'
++#!/usr/bin/env bash
++echo "gh $*" >> "$GH_LOG"
++sub="$1"; shift
++case "$sub" in
++  pr)
++    op="$1"; shift
++    case "$op" in
++      list)
++        if [ "${FAIL_PR_LIST:-0}" = "1" ]; then
++          echo "gh: transient API error" >&2; exit 1
++        fi
++        printf '%s\n' "$PR_ENTRY" ;;
++      view)
++        shift   # the PR number
++        field=""
++        while [ $# -gt 0 ]; do
++          case "$1" in --json) field="$2"; shift 2;; --jq) shift 2;; *) shift;; esac
++        done
++        case "$field" in
++          headRefOid)
++            if [ "${FAIL_HEADREF:-0}" = "1" ]; then
++              echo "gh: transient API error" >&2; exit 1
++            fi
++            # MERGE_TIME_SHA models a head that moves immediately after the
++            # re-read: the first read still returns the old head (otherwise the
++            # gate would take the "head moved" branch and never reach the
++            # merge), and every later read reports the new one.
++            if [ -n "${MERGE_TIME_SHA:-}" ] && [ -f "$RERead_FLAG" ]; then
++              printf '%s\n' "$MERGE_TIME_SHA"
++            else
++              [ -n "${MERGE_TIME_SHA:-}" ] && : > "$RERead_FLAG"
++              printf '%s\n' "$CURRENT_SHA"
++            fi ;;
++          autoMergeRequest)
++            if [ "${FAIL_AUTOMERGE:-0}" = "1" ]; then
++              echo "gh: transient API error" >&2; exit 1
++            fi
++            printf '%s\n' "${AUTOMERGE_NULL:-true}" ;;
++          state)
++            if [ "${FAIL_STATE:-0}" = "1" ]; then
++              echo "gh: transient API error" >&2; exit 1
++            fi
++            if [ -f "$MERGED_FLAG" ]; then printf 'MERGED\n'; else printf 'OPEN\n'; fi ;;
++          createdAt)
++            printf '%s\n' "$CREATED_AT" ;;
++          *) echo "gh stub: unexpected --json $field" >&2; exit 2 ;;
++        esac ;;
++      merge)
++        # Honour --match-head-commit the way the API does: refuse when the
++        # branch head no longer matches the SHA the caller verified. The gate
++        # must hand the SHA it adjudicated ($head_sha), not the re-read one, so
++        # record what was passed and let the scenario assert on it.
++        want=""; has=0
++        while [ $# -gt 0 ]; do
++          if [ "$1" = "--match-head-commit" ]; then has=1; want="$2"; shift 2; else shift; fi
++        done
++        echo "MERGE_MATCH $want" >> "$GH_LOG"
++        effective="$CURRENT_SHA"
++        [ -n "${MERGE_TIME_SHA:-}" ] && effective="$MERGE_TIME_SHA"
++        if [ "$has" = "1" ] && [ "$want" != "$effective" ]; then
++          echo "gh: HEAD mismatch: expected $want but head is $effective" >&2
++          exit 1
++        fi
++        : > "$MERGED_FLAG" ;;
++      *) echo "gh stub: unexpected pr $op" >&2; exit 2 ;;
++    esac ;;
++  run)
++    shift   # "list"
++    jqexpr=""
++    while [ $# -gt 0 ]; do
++      if [ "$1" = "--jq" ]; then jqexpr="$2"; shift 2; else shift; fi
++    done
++    python3 "$STUB_DIR/jqemu.py" "$jqexpr" < "$RUNS_JSON" ;;
++  api)
++    if [ "${FAIL_CHECKS:-0}" = "1" ]; then
++      echo "gh: HTTP 403" >&2; exit 1
++    fi
++    jqexpr=""
++    while [ $# -gt 0 ]; do
++      if [ "$1" = "--jq" ]; then jqexpr="$2"; shift 2; else shift; fi
++    done
++    python3 "$STUB_DIR/jqemu.py" "$jqexpr" < "$CHECKS_JSON" ;;
++  workflow)
++    shift   # "run"
++    if [ "${FAIL_DISPATCH:-0}" = "1" ]; then
++      echo "gh: transient API error" >&2; exit 1
++    fi
++    echo "DISPATCH $1" >> "$GH_LOG" ;;
++  *) echo "gh stub: unexpected $sub" >&2; exit 2 ;;
++esac
++EOS
++  chmod +x "$dir/gh"
++}
++
++# run_case <name> <runs-json> <checks-json> <current-sha> <merge-time-sha> \
++#          <expect-rc> <expect-verdict>
++# verdict tokens: merged | ci_request | wait | skip | error | stalled
++run_case() {
++  local name="$1" runs="$2" checks="$3" current="$4" mtime="$5" exp_rc="$6" exp_verdict="$7"
++  local d; d=$(mktemp -d)
++  echo "$runs" > "$d/runs.json"
++  echo "$checks" > "$d/checks.json"
++
++  GH_LOG="$d/gh.log" MERGED_FLAG="$d/merged" RERead_FLAG="$d/reread" RUNS_JSON="$d/runs.json" \
++  CHECKS_JSON="$d/checks.json" GH_TOKEN=x GH_REPO=dcc-mcp/adobepy \
++  STALL_HOURS="${STALL_HOURS:-6}" MERGE_TIMEOUT_SECONDS=5 MERGE_POLL_SECONDS=0 \
++  PR_ENTRY="89 release-please--branches--main $H1" CURRENT_SHA="$current" \
++  CREATED_AT="$CREATED_AT" MERGE_TIME_SHA="$mtime" STUB_DIR="$STUB_ROOT/bin" \
++  PATH="$STUB_ROOT/bin:/usr/bin:/bin:$PATH" \
++  bash "$GATE" > "$d/out" 2>&1
++  local rc=$?
++  local out; out=$(cat "$d/out")
++
++  local verdict=""
++  [ -f "$d/merged" ] && verdict="${verdict}merged,"
++  grep -q "DISPATCH ci.yml" "$d/gh.log" 2>/dev/null && verdict="${verdict}ci_request,"
++  grep -q "DISPATCH release-please.yml" "$d/gh.log" 2>/dev/null && verdict="${verdict}redispatch,"
++  grep -q "CI still running" <<<"$out" && verdict="${verdict}wait,"
++  grep -q "skipping this pass" <<<"$out" && verdict="${verdict}skip,"
++  grep -q "::error" <<<"$out" && verdict="${verdict}error,"
++  grep -q "::warning" <<<"$out" && verdict="${verdict}warning,"
++  grep -q "Release PR is stalled" <<<"$out" && verdict="${verdict}stalled,"
++  verdict="${verdict%,}"
++
++  local ok=1
++  [ "$rc" = "$exp_rc" ] || ok=0
++  [ "$verdict" = "$exp_verdict" ] || ok=0
++
++  # The merge must be pinned to the head that was adjudicated ($EXP_MATCH), not
++  # to whatever the re-read returned. Catches a merge that silently follows the
++  # branch instead of the verified commit.
++  if [ -n "${EXP_MATCH:-}" ]; then
++    if grep -q "MERGE_MATCH" "$d/gh.log" 2>/dev/null; then
++      grep -q "MERGE_MATCH $EXP_MATCH" "$d/gh.log" 2>/dev/null || ok=0
++    else
++      ok=0
++    fi
++  fi
++
++  if [ "$ok" = "1" ]; then
++    printf 'PASS  %-42s rc=%s  [%s]\n' "$name" "$rc" "$verdict"
++  else
++    printf 'FAIL  %-42s rc=%s (want %s)  [%s] (want [%s])\n' \
++      "$name" "$rc" "$exp_rc" "$verdict" "$exp_verdict"
++    sed 's/^/        | /' "$d/out"
++    failures=$((failures + 1))
++  fi
++  rm -rf "$d"
++}
++
++build_stub
++
++GREEN='{"check_runs":[{"status":"completed","conclusion":"success"}]}'
++NONE='{"check_runs":[]}'
++OTHER_HEAD_RUN='[{"headSha":"'$H2'","status":"completed","conclusion":"success"}]'
++OKRUNS='[{"headSha":"'$H1'","status":"completed","conclusion":"success"}]'
++
++# 1. Newest run succeeded, an older cancelled run on the same head. The
++#    superseded run must not keep CI from being requested or the PR merged.
++run_case "1 newest success, older cancelled" \
++  '[{"headSha":"'$H1'","status":"completed","conclusion":"success"},{"headSha":"'$H1'","status":"completed","conclusion":"cancelled"}]' \
++  "$GREEN" "$H1" "" 0 "merged,redispatch"
++
++# 2. Newest run cancelled, older succeeded: no verdict, so ask for CI again.
++run_case "2 newest cancelled, older success" \
++  '[{"headSha":"'$H1'","status":"completed","conclusion":"cancelled"},{"headSha":"'$H1'","status":"completed","conclusion":"success"}]' \
++  "$GREEN" "$H1" "" 0 "ci_request"
++
++# 3. Newest run failed: refuse to merge and fail the run.
++run_case "3 newest failed" \
++  '[{"headSha":"'$H1'","status":"completed","conclusion":"failure"}]' \
++  "$GREEN" "$H1" "" 1 "error"
++
++# 4. Head moved between the verdict and the re-read: skip this pass, stay green.
++run_case "4 head moved before re-read" \
++  "$OKRUNS" "$GREEN" "$H2" "" 0 "skip"
++
++# 5. Head moved between the re-read and the merge. --match-head-commit turns
++#    that into a failed merge, which is reported as an error and self-clears on
++#    the next pass. EXP_MATCH pins the merge to the adjudicated head: passing
++#    the re-read SHA here would silently follow the branch instead.
++EXP_MATCH="$H1" run_case "5 head moved after re-read" \
++  "$OKRUNS" "$GREEN" "$H1" "$H2" 1 "error"
++
++# 6. Single successful run, head unchanged: the plain happy path.
++run_case "6 unchanged, single success" \
++  "$OKRUNS" "$GREEN" "$H1" "" 0 "merged,redispatch"
++
++# 7. No run for this head and no check runs: request CI.
++run_case "7 no run for head, no check runs" \
++  "$OTHER_HEAD_RUN" "$NONE" "$H1" "" 0 "ci_request"
++
++# 8. No run for this head but check runs are green: still no authoritative
++#    run-level verdict, so request CI.
++run_case "8 no run for head, checks green" \
++  "$OTHER_HEAD_RUN" "$GREEN" "$H1" "" 0 "ci_request"
++
++# 9. A failed run on a different head must not block this head.
++run_case "9 other-head failure, own head success" \
++  '[{"headSha":"'$H2'","status":"completed","conclusion":"failure"},{"headSha":"'$H1'","status":"completed","conclusion":"success"}]' \
++  "$GREEN" "$H1" "" 0 "merged,redispatch"
++
++# 10. Run still in progress: wait for the next pass.
++run_case "10 run in progress" \
++  '[{"headSha":"'$H1'","status":"in_progress","conclusion":null}]' \
++  "$GREEN" "$H1" "" 0 "wait"
++
++# 11. `gh pr view` transient failure on the head re-read. This is the case the
++#     gate was hardened for: fail closed with an annotated error, do not abort
++#     the step silently, do not merge.
++FAIL_HEADREF=1 run_case "11 head re-read transient failure" \
++  "$OKRUNS" "$GREEN" "$H1" "" 1 "error"
++
++# 12. Check-runs query refused: annotated error, no merge.
++FAIL_CHECKS=1 run_case "12 check-runs query refused" \
++  "$OKRUNS" "$GREEN" "$H1" "" 1 "error"
++
++# 13. CI dispatch refused while requesting a verdict: annotated error.
++FAIL_DISPATCH=1 run_case "13 ci dispatch refused" \
++  "$OTHER_HEAD_RUN" "$NONE" "$H1" "" 1 "error"
++
++# 14. Final re-dispatch refused after a successful merge: annotated, rc=1.
++FAIL_DISPATCH=1 run_case "14 release re-dispatch refused" \
++  "$OKRUNS" "$GREEN" "$H1" "" 1 "merged,error"
++
++# 15. Auto-merge query fails. This call is a bare command substitution rather
++#     than a guarded one, so a transient failure makes the comparison false and
++#     the gate takes the "already enabled" branch: no merge, and the pass only
++#     warns. That is the documented pre-existing gap, not the hardened path —
++#     scenario 11 covers the guarded form. See docs/release-gate.md.
++FAIL_AUTOMERGE=1 run_case "15 auto-merge query fails (unguarded)" \
++  "$OKRUNS" "$GREEN" "$H1" "" 0 "warning"
++
++# 16. A release PR open past the stall threshold is reported as stalled. This
++#     path must not `continue` before reaching the stall check, so it uses the
++#     "no verdict yet" branch rather than the head-moved one.
++STALL_HOURS=0 run_case "16 stalled release PR" \
++  '[{"headSha":"'$H1'","status":"completed","conclusion":"cancelled"}]' \
++  "$GREEN" "$H1" "" 1 "ci_request,error,stalled"
++
++rm -rf "$STUB_ROOT"
++
++echo
++if [ "$failures" -ne 0 ]; then
++  echo "$failures scenario(s) failed"
++  exit 1
++fi
++echo "all release gate scenarios passed"

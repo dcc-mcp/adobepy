@@ -1,0 +1,22 @@
+
+================================================================
+  Review context — https://github.com/dcc-mcp/adobepy/pull/99
+  head: ?  base: None  files: 0
+  CI[unknown]: total=0 success=0 failing=0 pending=0 required=None
+  评论: total=0 ai_reviewer=0 human=0 ci_bot=0 self_echo=0 container=0
+    unresolved: ai=0 human=0 | stale_vs_head=0
+    恒等式: 分类 OK (0=0) | 裁决 未校验（未传 --verdicts）
+  关联 issue: 0 条 | Monica refs: 无 | 同文件 open PR: 0
+  ⚠ 上下文缺口 9 项:
+    - PR 元数据不可读（[WinError 5] 拒绝访问。）
+    - 未取到 head SHA —— stale 判定不可用
+    - check-runs 读取失败（[WinError 5] 拒绝访问。）
+    - required checks 配置不可读（[WinError 5] 拒绝访问。）——本次按实际检查集合判定，required 标记为 null
+    - 未读到任何 check-run
+    - review threads 不可读（[WinError 5] 拒绝访问。）
+    - review threads 未取到（可能缺 gh 或权限）——unresolved blocking 判定降级
+    - issue comments 不可读（[WinError 5] 拒绝访问。）
+    - reviews 不可读（[WinError 5] 拒绝访问。）
+================================================================
+
+JSON 已保存: P:\monica\issues\i-01a0e7a5cf23\agents\a-32ae990e957f\workdir\pr99_ctx.json

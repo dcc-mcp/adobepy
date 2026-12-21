@@ -1,0 +1,27 @@
+removed lines (dedented): 198
+added script body from anchor: 201
+
+DIFFERENCES: 23 diff lines
+--- workflow (dedented)
++++ scripts/gate-release-pr.sh
+@@ -1,3 +1,2 @@
+-set -euo pipefail
+ prs=$(gh pr list --base main --limit 100 --state open --json number,headRefName,headRefOid \
+   --jq '.[] | select(.headRefName | startswith("release-please--branches--main")) | "\(.number) \(.headRefName) \(.headRefOid)"')
+@@ -135,8 +134,12 @@
+     #    pass, which re-adjudicates the new head. Read the red run
+     #    as "someone pushed mid-pass", not as a defect in the gate.
+-    # Same degradation contract as every other `gh` call in this
+-    # step: a bare assignment under `set -euo pipefail` would abort
+-    # the whole gate on one transient API error, with no `::error`
+-    # annotation and no chance to fall through to the stall check.
++    # Same degradation contract as the other guarded `gh` calls in
++    # this step: a bare assignment under `set -euo pipefail` would
++    # abort the whole gate on one transient API error, with no
++    # `::error` annotation and no chance to fall through to the stall
++    # check. Not every call here is guarded -- the bare `gh pr list`,
++    # `--json autoMergeRequest`, `--json state` and `--json createdAt`
++    # reads still abort on a transient error, which is left as is
++    # until those are converted too.
+     if ! current_sha=$(gh pr view "$number" --json headRefOid --jq .headRefOid); then
+       echo "::error title=Head re-read failed::could not re-read headRefOid for PR #$number"

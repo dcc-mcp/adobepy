@@ -1,0 +1,250 @@
+name: Release
+
+# Manual release tool. Automated releases are handled end to end by
+# release-please.yml (tag, release, PyPI upload, release assets).
+#
+# There is deliberately no `release: published` trigger. A GitHub Release
+# published from the UI can no longer publish to PyPI here, and keeping the
+# trigger would run four packaging jobs only to attach assets to a release
+# without publishing it. Publish with `workflow_dispatch` instead.
+#
+# macOS/Linux standalone assets are owned only by release-please.yml.
+# The Windows standalone job below remains available for manual rebuilds.
+on:
+  workflow_dispatch:
+    inputs:
+      publish_to_pypi:
+        description: "Publish the selected ref to PyPI. Leave false for a build-only dry run."
+        required: true
+        type: boolean
+        default: false
+      release_tag:
+        description: "Attach the built assets to this existing release tag. Leave empty for a build-only dry run that uploads nothing."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # Resolves the release the built assets are attached to, if any.
+  #
+  # A `release: published` event always has a tag. A manual dispatch attaches
+  # nothing unless `release_tag` is supplied, which keeps a plain dispatch a
+  # harmless build-only dry run. That opt-in is what makes it possible to
+  # rebuild and re-attach assets for a release whose original upload job failed,
+  # without deleting or re-creating the tag.
+  resolve-target:
+    name: Resolve release target
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+    steps:
+      - id: target
+        env:
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+          DISPATCH_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            tag="$RELEASE_EVENT_TAG"
+          else
+            tag="$DISPATCH_RELEASE_TAG"
+          fi
+          case "$tag" in
+            "" ) echo "No release tag; assets will be built but not attached." ;;
+            *[!A-Za-z0-9._-]* )
+              echo "::error::release tag must match [A-Za-z0-9._-]"; exit 1 ;;
+            * ) echo "Attaching assets to $tag" ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  python-package:
+    name: Build Python package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade build twine
+      # The wheel bundles the bridge templates from python/adobe/_bridges, so the
+      # npm bridge builds have to run before python -m build.
+      - run: npm ci
+      - name: Build and stage bridge templates
+        run: |
+          npm run uxp:build
+          npm run cep:build
+          python scripts/stage_wheel_bridges.py
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - run: python scripts/check_native_abi3_config.py
+      - run: python scripts/check_wheel_compat.py dist
+      - run: python scripts/check_wheel_bridges.py dist
+      - run: python scripts/smoke_wheel_install.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adobepy-python-dist
+          path: dist/*
+
+  pypi:
+    name: Publish Python package
+    runs-on: ubuntu-latest
+    needs: python-package
+    # Automated releases are published by release-please.yml, which already
+    # creates the tag right before this upload. Publishing here on a `release`
+    # event as well would try to upload the same version twice and fail.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_to_pypi == true
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: adobepy-python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+
+  windows-package:
+    needs:
+      - resolve-target
+    name: Build Windows package artifact
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: python -m pip install --upgrade "coverage[toml]" setuptools wheel
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-release.ps1
+      - name: Install smoke test
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter "adobepy-*-windows-x64.zip" | Select-Object -First 1
+          if (-not $zip) { throw "package zip was not created" }
+          ./scripts/smoke_install.ps1 -ZipPath $zip.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adobepy-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+      - name: Upload to GitHub Release
+        if: needs.resolve-target.outputs.tag != ''
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem "dist/*" -Include "*.zip","*.zip.sha256" | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw "No release assets found in dist/" }
+          gh release upload "$TAG" $assets --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-target.outputs.tag }}
+
+  windows-standalone-package:
+    needs:
+      - resolve-target
+    name: Build Windows standalone interpreter (PyOxidizer)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      # Each native command is its own step. On windows-latest the generated
+      # pwsh wrapper inspects $LASTEXITCODE only after the final command of a
+      # `run:` block, so an earlier failing command followed by a passing
+      # checker used to be reported as a green step. Separate steps make
+      # every exit decisive; ci.yml's Windows package job uses this layout.
+      - run: python -m pip install --upgrade build wheel
+        shell: pwsh
+      - run: npm ci
+        shell: pwsh
+      - run: npm run uxp:build
+        shell: pwsh
+      - run: npm run cep:build
+        shell: pwsh
+      - run: python scripts/stage_wheel_bridges.py
+        shell: pwsh
+      - run: python -m build --wheel --outdir dist
+        shell: pwsh
+      - run: python scripts/check_wheel_bridges.py dist
+        shell: pwsh
+      # PyOxidizer resolves the freshly built wheel in the same pwsh session,
+      # so keep this step together and check each native exit immediately.
+      - name: Build standalone interpreter with PyOxidizer
+        shell: pwsh
+        run: |
+          python -m pip install pyoxidizer
+          if ($LASTEXITCODE -ne 0) { throw "pyoxidizer installation failed ($LASTEXITCODE)" }
+          $wheel = (Get-ChildItem dist -Filter "adobepy-*.whl" | Select-Object -First 1).FullName
+          if (-not $wheel) { throw "adobepy wheel was not built" }
+          pyoxidizer build --release --path pyadobe --var ADOBEPY_WHEEL "$wheel"
+          if ($LASTEXITCODE -ne 0) { throw "pyoxidizer build failed ($LASTEXITCODE)" }
+      - name: Locate build output and package
+        shell: pwsh
+        run: |
+          $buildDir = Get-ChildItem build/*/release/install -Directory | Select-Object -First 1
+          if (-not $buildDir) { throw "PyOxidizer build output not found" }
+          echo "STANDALONE_BUILD_DIR=$($buildDir.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ASCII
+          $runtimeId = "windows-x64"
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $packageName = "adobepy-standalone-$version-$runtimeId"
+          $distDir = Join-Path (Resolve-Path ".") "dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Compress-Archive -Path "$($buildDir.FullName)/*" -DestinationPath (Join-Path $distDir "$packageName.zip") -Force
+          $hash = -join ((Get-FileHash (Join-Path $distDir "$packageName.zip") -Algorithm SHA256).Hash | ForEach-Object { $_.ToLower() })
+          "$hash  $packageName.zip" | Out-File -FilePath (Join-Path $distDir "$packageName.zip.sha256") -Encoding ASCII
+      - name: Smoke test standalone interpreter
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:STANDALONE_BUILD_DIR "adobepy-python"
+          & $exe -c "import sys; from adobe.photoshop import Photoshop; assert sys.version_info >= (3, 8); print('standalone smoke OK')"
+          if ($LASTEXITCODE -ne 0) { throw "standalone interpreter smoke failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adobepy-standalone-windows-x64
+          path: |
+            dist/adobepy-standalone-*.zip
+            dist/adobepy-standalone-*.zip.sha256
+      - name: Upload to GitHub Release
+        if: needs.resolve-target.outputs.tag != ''
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem "dist/*" -Include "adobepy-standalone-*.zip","adobepy-standalone-*.zip.sha256" | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw "No standalone release assets found in dist/" }
+          gh release upload "$TAG" $assets --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-target.outputs.tag }}
+
+  # macOS/Linux standalone assets have one publisher: release-please.yml.

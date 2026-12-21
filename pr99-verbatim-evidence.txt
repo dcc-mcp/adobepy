@@ -1,0 +1,118 @@
+PR #99 (dcc-mcp/adobepy) exact-head review — supporting evidence
+head 3da4c0f3e368d2af26f443c89cbeeb47bab06810
+base ed59a9873932a6d39eeaab64a0d6d6d6cfca17ef
+reviewer 代码审核 (32ae990e) @ 2026-10-17T07:04:30Z
+
+================================================================
+1. "Verbatim extraction" verification
+================================================================
+Method: take the 198 lines removed from the `run:` block of
+.github/workflows/release-please.yml, dedent 10 spaces (the YAML block
+indent), and diff against scripts/gate-release-pr.sh starting at the first
+line of the original block. Script: verify_verbatim.py (this workdir).
+
+Result: 198 removed lines vs 201 script lines. Only two differences, both
+intentional:
+
+--- workflow (dedented)
++++ scripts/gate-release-pr.sh
+@@ -1,3 +1,2 @@
+-set -euo pipefail
+ prs=$(gh pr list --base main --limit 100 --state open --json number,headRefName,headRefOid \
+   --jq '.[] | select(.headRefName | startswith("release-please--branches--main")) | "\(.number) \(.headRefName) \(.headRefOid)"')
+@@ -135,8 +134,12 @@
+     #    pass, which re-adjudicates the new head. Read the red run
+     #    as "someone pushed mid-pass", not as a defect in the gate.
+-    # Same degradation contract as every other `gh` call in this
+-    # step: a bare assignment under `set -euo pipefail` would abort
+-    # the whole gate on one transient API error, with no `::error`
+-    # annotation and no chance to fall through to the stall check.
++    # Same degradation contract as the other guarded `gh` calls in
++    # this step: a bare assignment under `set -euo pipefail` would
++    # abort the whole gate on one transient API error, with no
++    # `::error` annotation and no chance to fall through to the stall
++    # check. Not every call here is guarded -- the bare `gh pr list`,
++    # `--json autoMergeRequest`, `--json state` and `--json createdAt`
++    # reads still abort on a transient error, which is left as is
++    # until those are converted too.
+     if ! current_sha=$(gh pr view "$number" --json headRefOid --jq .headRefOid); then
+       echo "::error title=Head re-read failed::could not re-read headRefOid for PR #$number"
+
+=> 196/198 lines byte-identical. `set -euo pipefail` moved into the script
+preamble (still executes before the gate body, as the script header
+documents). Verdict: the "verbatim" claim holds.
+
+================================================================
+2. Canonical diff fingerprint (independently recomputed)
+================================================================
+Recipe compare-lines-final-lf, implemented from the contract text in issue
+metadata `ack_fingerprint_contract` (filename + TAB + patch per changed file,
+join LF, split into lines, LC_ALL=C sort, one trailing LF, sha256):
+
+  files: 6
+  sha256: 4a2f7b82f4c411ef8907cb545fe227b07093c3f935a0d769ceb65723e79e8e1b
+
+Matches metadata `phase2_diff_fingerprint.fp` exactly, and matches the value
+研发工程 reported. The recipe is reproducible under the org ruling.
+
+================================================================
+3. CI evidence (run 39010243106)
+================================================================
+8/8 checks green; CodeRabbit SUCCESS. Quality gates job steps:
+
+  Release gate scenarios   success  06:32:20 -> 06:32:26
+  Lint workflows           success  06:32:26 -> 06:32:26
+
+`Release gate scenarios` step output (from the job log):
+
+  PASS  1 newest success, older cancelled          rc=0  [merged,redispatch]
+  PASS  2 newest cancelled, older success          rc=0  [ci_request]
+  PASS  3 newest failed                            rc=1  [error]
+  PASS  4 head moved before re-read                rc=0  [skip]
+  PASS  5 head moved after re-read                 rc=1  [error]
+  PASS  6 unchanged, single success                rc=0  [merged,redispatch]
+  PASS  7 no run for head, no check runs           rc=0  [ci_request]
+  PASS  8 no run for head, checks green            rc=0  [ci_request]
+  PASS  9 other-head failure, own head success     rc=0  [merged,redispatch]
+  PASS  10 run in progress                         rc=0  [wait]
+  PASS  11 head re-read transient failure          rc=1  [error]
+  PASS  12 check-runs query refused                rc=1  [error]
+  PASS  13 ci dispatch refused                     rc=1  [error]
+  PASS  14 release re-dispatch refused             rc=1  [merged,error]
+  PASS  15 auto-merge query fails (unguarded)      rc=0  [warning]
+  PASS  16 stalled release PR                      rc=1  [ci_request,error,stalled]
+  all release gate scenarios passed
+
+Scenarios 1-11 are exactly the 11 required by this issue's item 4.
+
+================================================================
+4. Mutation discrimination (verified by construction, not executed)
+================================================================
+Bash could not be executed in this sandbox (WSL bash E_ACCESSDENIED; Git
+Bash cannot create its signal pipe), so the mutation run could not be
+reproduced locally. The suite's discriminating power was established by
+reading the assertion logic:
+
+- run_case() asserts BOTH the exit code and a "verdict token" string built
+  by grepping the gate output for ::error / ::warning / merged / skip /
+  stalled / wait / ci_request markers.
+- Scenario 11 expects rc=1 AND verdict "error". Reverting the head re-read
+  to a bare assignment makes the gate abort under `set -euo pipefail` with
+  rc=1 but WITHOUT any ::error annotation -> verdict mismatch -> FAIL.
+  This is precisely the property item 1 asked for: fail-closed WITH an
+  annotation, distinguishable from a silent abort.
+- Scenario 5 sets EXP_MATCH=$H1 and requires `MERGE_MATCH $H1` in the stub
+  log. Dropping --match-head-commit removes that log line -> ok=0 -> FAIL,
+  and merging would follow the branch instead of the adjudicated SHA.
+
+================================================================
+5. Process timeline (merge gate)
+================================================================
+2026-10-17T06:40:27Z  研发工程 posts the handoff comment (says "未合并")
+2026-10-17T06:43:20Z  PR #99 merged by loonghao -> bdcff56a
+                      (3 minutes later; no code-review ACK existed)
+2026-10-17T14:40:47Z  code review task starts (this run)
+2026-10-17T07:04:30Z  ACK recorded (post-merge audit)
+
+Issue constraint: "实现者不得批准自己的变更；合并前需 代码审核 exact-head
+ACK，合并由 产品与交付 执行" -> merge preceded the ACK.

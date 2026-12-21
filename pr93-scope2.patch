@@ -1,0 +1,1129 @@
+===== .github/workflows/ci.yml
+@@ -135,13 +135,22 @@ jobs:
+       - uses: dtolnay/rust-toolchain@stable
+       - run: npm ci
+       - run: python -m pip install --upgrade "coverage[toml]" setuptools wheel build twine
+-      - name: Check Python distribution
+-        run: |
+-          python -m build
+-          python -m twine check dist/*
+-          python scripts/check_native_abi3_config.py
+-          python scripts/check_wheel_compat.py dist
+-          python scripts/smoke_wheel_install.py dist
++      # The wheel ships the bridge templates from python/adobe/_bridges, which is
++      # generated from the npm build output. Building the bridges first is what
++      # makes `python -m adobe install-bridge` work from a wheel-only install.
++      # Each command is its own step. On windows-latest the default shell is
++      # pwsh, which only checks $LASTEXITCODE after the final command of a
++      # `run:` block; an earlier failing checker followed by a passing one used
++      # to be reported as a green step. Separate steps make every exit decisive.
++      - run: npm run uxp:build
++      - run: npm run cep:build
++      - run: python scripts/stage_wheel_bridges.py
++      - run: python -m build
++      - run: python -m twine check dist/*
++      - run: python scripts/check_native_abi3_config.py
++      - run: python scripts/check_wheel_compat.py dist
++      - run: python scripts/smoke_wheel_install.py dist
++      - run: python scripts/check_wheel_bridges.py dist
+       - name: Build package
+         shell: pwsh
+         run: ./scripts/package-release.ps1 -SkipTests
+===== .github/workflows/release-please.yml
+@@ -111,14 +111,29 @@ jobs:
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.12"
+       - run: python -m pip install --upgrade build twine
++      # The published wheel bundles the bridge templates from
++      # python/adobe/_bridges, so the npm bridge builds must run first.
++      - run: npm ci
++      - name: Build and stage bridge templates
++        run: |
++          npm run uxp:build
++          npm run cep:build
++          python scripts/stage_wheel_bridges.py
+       - run: python -m build
+       - run: python -m twine check dist/*
+       - run: python scripts/check_native_abi3_config.py
+       - run: python scripts/check_wheel_compat.py dist
++      - run: python scripts/check_wheel_bridges.py dist
+       - run: python scripts/smoke_wheel_install.py dist
+       - uses: actions/upload-artifact@v4
+         with:
+@@ -157,6 +172,8 @@ jobs:
+       contents: write
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
+       - uses: actions/setup-node@v4
+         with:
+           node-version: 22
+@@ -205,6 +222,12 @@ jobs:
+             artifact: adobepy-standalone-linux-x64
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.12"
+@@ -214,7 +237,12 @@ jobs:
+         run: |
+           set -euo pipefail
+           python3 -m pip install --upgrade build wheel
++          npm ci
++          npm run uxp:build
++          npm run cep:build
++          python3 scripts/stage_wheel_bridges.py
+           python3 -m build --wheel --outdir dist
++          python3 scripts/check_wheel_bridges.py dist
+       - name: Build standalone interpreter with PyOxidizer
+         shell: bash
+         run: |
+===== .github/workflows/release.yml
+@@ -64,14 +64,29 @@ jobs:
+     runs-on: ubuntu-latest
+     steps:
+       - uses: actions/checkout@v4
++        with:
++          persist-credentials: false
++      - uses: actions/setup-node@v4
++        with:
++          node-version: 22
++          cache: npm
+       - uses: actions/setup-python@v5
+         with:
+           python-version: "3.12"
+       - run: python -m pip install --upgrade build twine
++      # The wheel bundles the bridge templates from python/adobe/_bridges, so the
++      # npm bridge builds have to run before python -m build.
++      - run: npm ci
++      - name: Build and stage bridge templates
++        run: |
++          npm run uxp:build
++          npm run cep:build
++          python scripts/stage_wheel_bridges.py
+       - run: python -m build
+       - run: python -m twine check dist/*
+       - run: python scripts/check_native_abi3_config.py
+       - run: python scripts/check_wheel_compat.py dist
++      - run: python scripts/check_wheel_bridges.py dist
+       - run: python scripts/smoke_wheel_install.py dist
+       - uses: actions/upload-artifact@v4
+         with:
+@@ -107,6 +122,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@v4
+         with:
++          persist-credentials: false
+           ref: ${{ inputs.release_tag || github.ref }}
+       - uses: actions/setup-node@v4
+         with:
+@@ -154,6 +170,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@v4
+         with:
++          persist-credentials: false
+           ref: ${{ inputs.release_tag || github.ref }}
+       - uses: actions/setup-node@v4
+         with:
+@@ -163,18 +180,36 @@ jobs:
+         with:
+           python-version: "3.12"
+       - uses: dtolnay/rust-toolchain@stable
+-      - name: Build adobepy wheel
++      # Each native command is its own step. On windows-latest the generated
++      # pwsh wrapper inspects $LASTEXITCODE only after the final command of a
++      # `run:` block, so an earlier failing command followed by a passing
++      # checker used to be reported as a green step. Separate steps make
++      # every exit decisive; ci.yml's Windows package job uses this layout.
++      - run: python -m pip install --upgrade build wheel
+         shell: pwsh
+-        run: |
+-          python -m pip install --upgrade build wheel
+-          python -m build --wheel --outdir dist
++      - run: npm ci
++        shell: pwsh
++      - run: npm run uxp:build
++        shell: pwsh
++      - run: npm run cep:build
++        shell: pwsh
++      - run: python scripts/stage_wheel_bridges.py
++        shell: pwsh
++      - run: python -m build --wheel --outdir dist
++        shell: pwsh
++      - run: python scripts/check_wheel_bridges.py dist
++        shell: pwsh
++      # PyOxidizer resolves the freshly built wheel in the same pwsh session,
++      # so keep this step together and check each native exit immediately.
+       - name: Build standalone interpreter with PyOxidizer
+         shell: pwsh
+         run: |
+           python -m pip install pyoxidizer
++          if ($LASTEXITCODE -ne 0) { throw "pyoxidizer installation failed ($LASTEXITCODE)" }
+           $wheel = (Get-ChildItem dist -Filter "adobepy-*.whl" | Select-Object -First 1).FullName
+           if (-not $wheel) { throw "adobepy wheel was not built" }
+           pyoxidizer build --release --path pyadobe --var ADOBEPY_WHEEL "$wheel"
++          if ($LASTEXITCODE -ne 0) { throw "pyoxidizer build failed ($LASTEXITCODE)" }
+       - name: Locate build output and package
+         shell: pwsh
+         run: |
+===== package.json
+@@ -13,7 +13,7 @@
+     "uxp:build:indesign": "node scripts/build-uxp.js indesign",
+     "uxp:build:premiere": "node scripts/build-uxp.js premiere",
+     "uxpdt": "node scripts/uxpdt.js",
+-    "test:quick": "npm run version:check && npm run bridge:check && npm run protocol:check && npm run capabilities:check && npm run architecture:check && npm run facades:check && npm run stubs:check && npm run api:sources:validate && npm run api:coverage && npm run abi3:check && npm run ir:validate && npm run test:coverage && npm run test:rust",
++    "test:quick": "npm run version:check && npm run bridge:check && npm run uxp:build && npm run cep:build && npm run bridges:check && npm run bridges:stage && npm run protocol:check && npm run capabilities:check && npm run architecture:check && npm run facades:check && npm run stubs:check && npm run api:sources:validate && npm run api:coverage && npm run abi3:check && npm run ir:validate && npm run test:coverage && npm run test:rust",
+     "test:bridges": "npm run test:cep && npm run test:uxp-bridge && npm run test:uxpdt && node scripts/test-bridge-status.js",
+     "test:cep": "npm run cep:build && node scripts/test-cep.js",
+     "test:uxp-bridge": "npm run uxp:build && node scripts/test-uxp-bridge.js",
+@@ -44,7 +44,9 @@
+     "test:python": "python scripts/run_python_tests.py",
+     "test:coverage": "python -m coverage run scripts/run_python_tests.py && python -m coverage report --fail-under=90",
+     "test:rust": "cargo test --workspace",
+-    "test:all": "npm run bridge:check && npm run test:bridges && npm run test:photoshop-bootstrap-contract && npm run protocol:check && npm run capabilities:check && npm run architecture:check && npm run facades:check && npm run stubs:check && npm run api:sources:validate && npm run api:coverage && npm run abi3:check && npm run ir:validate && npm run test:coverage && npm run test:rust"
++    "test:all": "npm run bridge:check && npm run test:bridges && npm run bridges:check && npm run bridges:stage && npm run test:photoshop-bootstrap-contract && npm run protocol:check && npm run capabilities:check && npm run architecture:check && npm run facades:check && npm run stubs:check && npm run api:sources:validate && npm run api:coverage && npm run abi3:check && npm run ir:validate && npm run test:coverage && npm run test:rust",
++    "bridges:stage": "python scripts/stage_wheel_bridges.py",
++    "bridges:check": "python scripts/stage_wheel_bridges.py --check"
+   },
+   "devDependencies": {
+     "esbuild": "^0.28.2",
+===== pyproject.toml
+@@ -39,13 +39,17 @@ Documentation = "https://github.com/dcc-mcp/adobepy/tree/main/docs"
+ package-dir = {"" = "python"}
+ license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+ 
++# `_bridges` is generated by `scripts/stage_wheel_bridges.py`, not a Python
++# package. Excluding it from package discovery keeps setuptools from treating it
++# as an importable namespace while still letting package-data ship its files.
+ [tool.setuptools.packages.find]
+ where = ["python"]
+-exclude = ["tests", "tests.*"]
++exclude = ["tests", "tests.*", "_bridges", "_bridges.*"]
+ namespaces = false
+ 
+ [tool.setuptools.package-data]
+ "*" = ["py.typed", "*.pyi"]
++"adobe" = ["_bridges/**/*"]
+ 
+ [tool.coverage.run]
+ branch = true
+===== scripts/check_wheel_bridges.py
+@@ -0,0 +1,99 @@
++"""Assert that built wheels carry the bundled bridge templates.
++
++``python -m adobe install-bridge`` resolves ``adobe/_bridges`` first. If a wheel
++was built without staging that tree, a wheel-only install can only report that
++bridge templates are missing. This check fails the build in that case instead of
++shipping a wheel that cannot install a bridge.
++"""
++
++from __future__ import annotations
++
++import argparse
++import pathlib
++import sys
++import zipfile
++from typing import Iterable, List, Optional, Sequence
++
++BRIDGE_PREFIX = "adobe/_bridges/"
++
++# Mirrors the artifacts `python -m adobe install-bridge` requires per host.
++REQUIRED_BRIDGE_FILES = (
++    "adobe/_bridges/uxp/photoshop/manifest.json",
++    "adobe/_bridges/uxp/photoshop/index.html",
++    "adobe/_bridges/uxp/photoshop/dist/main.js",
++    "adobe/_bridges/uxp/indesign/manifest.json",
++    "adobe/_bridges/uxp/indesign/index.html",
++    "adobe/_bridges/uxp/indesign/dist/main.js",
++    "adobe/_bridges/uxp/premiere/manifest.json",
++    "adobe/_bridges/uxp/premiere/index.html",
++    "adobe/_bridges/uxp/premiere/dist/main.js",
++    # A CEP panel is only loadable with its CSXS manifest; the UXP hosts above
++    # declare themselves with manifest.json instead.
++    "adobe/_bridges/cep/after-effects/CSXS/manifest.xml",
++    "adobe/_bridges/cep/after-effects/index.html",
++    "adobe/_bridges/cep/after-effects/dist/main.js",
++    "adobe/_bridges/cep/after-effects/dist/dom.jsx",
++    "adobe/_bridges/cep/illustrator/CSXS/manifest.xml",
++    "adobe/_bridges/cep/illustrator/index.html",
++    "adobe/_bridges/cep/illustrator/dist/main.js",
++    "adobe/_bridges/cep/illustrator/dist/dom.jsx",
++)
++
++
++class WheelBridgeError(RuntimeError):
++    """Raised when a wheel does not carry the bundled bridge templates."""
++
++
++def assert_bundled_bridges(wheel: pathlib.Path) -> int:
++    """Ensure ``wheel`` carries the bridge tree. Returns the entry count."""
++
++    with zipfile.ZipFile(wheel) as archive:
++        names = set(archive.namelist())
++    missing = sorted(name for name in REQUIRED_BRIDGE_FILES if name not in names)
++    if missing:
++        raise WheelBridgeError(
++            f"{wheel.name!r} does not bundle bridge templates; missing {missing}. "
++            "Run `npm run uxp:build`, `npm run cep:build`, and "
++            "`python scripts/stage_wheel_bridges.py` before building the wheel."
++        )
++    return sum(1 for name in names if name.startswith(BRIDGE_PREFIX))
++
++
++def iter_wheels(paths: Sequence[pathlib.Path]) -> Iterable[pathlib.Path]:
++    for path in paths:
++        if path.is_dir():
++            yield from sorted(path.glob("*.whl"))
++        elif path.suffix == ".whl":
++            yield path
++
++
++def main(argv: Optional[Sequence[str]] = None) -> int:
++    parser = argparse.ArgumentParser(
++        description="Check that adobepy wheels bundle the built bridge templates."
++    )
++    parser.add_argument("paths", nargs="+", type=pathlib.Path, help="Wheel files or directories")
++    args = parser.parse_args(argv)
++
++    wheels = list(iter_wheels(args.paths))
++    if not wheels:
++        print("no wheels found", file=sys.stderr)
++        return 1
++
++    failures: List[str] = []
++    for wheel in wheels:
++        try:
++            count = assert_bundled_bridges(wheel)
++        except WheelBridgeError as exc:
++            failures.append(str(exc))
++            continue
++        print(f"bundled bridges: {wheel.name} ({count} entries)")
++
++    if failures:
++        for failure in failures:
++            print(failure, file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+===== scripts/live_photoshop_smoke.py
+@@ -1,6 +1,20 @@
+ """Optional live Photoshop smoke for self-hosted runners.
+ 
+ Normal CI skips this script unless ADOBEPY_LIVE_PHOTOSHOP=1 is set.
++
++The default import path is deliberately wheel-only: this script does not inject
++the source checkout into sys.path, so a run proves the *installed* wheel works.
++Pass --source-python only for source-tree development, and --require-wheel to
++assert that `adobe` resolved from this run's clean venv site-packages.
++
++Real-host mutation is fail-closed. A caller-supplied --isolated-document-id is
++not proof of isolation: the old code compared it with the active document and
++then called hide/show on app.active_layers[0] anyway, so any different (or
++forged) id could mutate a user's layer. --mutate now refuses unless an
++IsolatedDocument ownership receipt for a scratch document explicitly created
++and recorded by this run is supplied through run_isolated_mutation(). The
++public facade has no create/open document API, so a plain CLI --mutate run
++always refuses and never touches the active document or its layers.
+ """
+ 
+ from __future__ import annotations
+@@ -14,26 +28,89 @@
+ 
+ ROOT = pathlib.Path(__file__).resolve().parents[1]
+ PYTHON_ROOT = ROOT / "python"
+-if str(PYTHON_ROOT) not in sys.path:
+-    sys.path.insert(0, str(PYTHON_ROOT))
+-
+-from adobe.core import AdobePythonError  # noqa: E402
+-from adobe.photoshop import Photoshop  # noqa: E402
+ 
+ 
+ def env_or_none(name: str) -> str | None:
+     value = os.getenv(name)
+     return value or None
+ 
+ 
++def configure_import_path(*, source_python: bool) -> None:
++    """Only inject the source checkout when explicitly requested.
++
++    The previous version always inserted ROOT/python into sys.path, which meant
++    a "live" run could import an unbuilt source tree and could never prove that
++    the wheel-only install works.
++    """
++
++    if source_python:
++        path = str(PYTHON_ROOT)
++        if path not in sys.path:
++            sys.path.insert(0, path)
++
++
++def assert_wheel_only() -> pathlib.Path:
++    """Fail unless `adobe` came from this run's clean venv site-packages.
++
++    A wheel-only proof needs more than "not under this checkout": a second
++    source checkout, an editable install, or PYTHONPATH injection could all put
++    a source tree on sys.path. Require a real venv, this interpreter's own
++    purelib, no user site, and no source package directory anywhere on
++    sys.path.
++    """
++
++    import site
++    import sysconfig
++
++    try:
++        import adobe
++    except ImportError as exc:
++        raise SystemExit(
++            f"--require-wheel: adobe is not importable from an installed wheel: {exc}"
++        )
++    origin = pathlib.Path(adobe.__file__).resolve()
++    purelib = pathlib.Path(sysconfig.get_paths()["purelib"]).resolve()
++    problems = []
++    if sys.prefix == sys.base_prefix:
++        problems.append("the interpreter is not a virtual environment")
++    if purelib != origin.parent and purelib not in origin.parents:
++        problems.append(f"adobe is not in this venv's site-packages ({purelib})")
++    if origin == ROOT or ROOT in origin.parents:
++        problems.append("adobe resolved from the source checkout")
++    if os.environ.get("PYTHONPATH"):
++        problems.append("PYTHONPATH is set; re-run with it unset")
++    if getattr(site, "ENABLE_USER_SITE", False):
++        problems.append("user site-packages is enabled; re-run with -s")
++    for entry in sys.path:
++        if not entry:
++            continue
++        candidate = pathlib.Path(entry).resolve()
++        if candidate == purelib or purelib in candidate.parents:
++            continue
++        if (candidate / "adobe" / "__init__.py").is_file():
++            problems.append(f"a source checkout is on sys.path: {candidate}")
++    if problems:
++        raise SystemExit("--require-wheel: " + "; ".join(problems))
++    return origin
++
++
++def load_sdk():
++    """Import the SDK after the import path has been decided."""
++
++    from adobe.photoshop import Photoshop
++
++    return Photoshop
++
++
+ def run_phase(name: str, callback: Callable[[], Any]) -> Any:
+     try:
+         result = callback()
+-    except AdobePythonError as exc:
+-        print(f"phase={name} status=adobepy-error type={type(exc).__name__} code={exc.code} message={exc}")
+-        raise
+     except Exception as exc:
+-        print(f"phase={name} status=error type={type(exc).__name__} message={exc}")
++        code = getattr(exc, "code", None)
++        print(
++            f"phase={name} status=error type={type(exc).__name__} "
++            f"code={code} message={exc}"
++        )
+         raise
+     print(f"phase={name} status=ok")
+     return result
+@@ -46,49 +123,162 @@ def hide_show_descriptor(obj: str, layer_id: int | str | None) -> dict[str, Any]
+     return {"_obj": obj, "_target": target}
+ 
+ 
++class IsolatedDocument:
++    """Ownership receipt for a scratch document created for this smoke run.
++
++    A caller-supplied id is not proof of isolation. This receipt records the id
++    of a document explicitly created for the run together with the ids of the
++    layers resolved from *that* document; every mutation re-checks both.
++    """
++
++    def __init__(self, document: Any, nonce: str) -> None:
++        document_id = getattr(document, "id", None)
++        if document_id is None:
++            raise RuntimeError("isolated document has no id")
++        if not nonce:
++            raise RuntimeError("isolated document has no run nonce")
++        self.document_id = str(document_id)
++        self.nonce = nonce
++        self._document = document
++        layer_ids = [getattr(layer, "id", None) for layer in document.layers]
++        if any(layer_id is None for layer_id in layer_ids):
++            raise RuntimeError("isolated document has a layer without an id")
++        self._layer_ids = frozenset(str(layer_id) for layer_id in layer_ids)
++
++    def resolve_layers(self) -> list[Any]:
++        layers = list(self._document.layers)
++        for layer in layers:
++            self.assert_owns(layer)
++        return layers
++
++    def assert_owns(self, layer: Any) -> None:
++        layer_id = getattr(layer, "id", None)
++        if layer_id is None or str(layer_id) not in self._layer_ids:
++            raise RuntimeError("layer is not owned by this run's isolated document")
++
++
++def assert_active_document_matches(app: Any, owned: IsolatedDocument) -> None:
++    """Fail closed unless the owned scratch document is still the target.
++
++    The hide/show descriptors address a layer by id, which Photoshop resolves
++    in the context of the current document. Re-check before every call: if the
++    user switched documents, abort rather than risk mutating another document.
++    """
++
++    active_id = getattr(app.active_document, "id", None)
++    if active_id is None or str(active_id) != owned.document_id:
++        raise RuntimeError(
++            "active document is no longer this run's owned isolated document"
++        )
++
++
++def safe_visibility_cycle(app: Any, layer: Any, owned: IsolatedDocument) -> None:
++    """Hide then show a layer of an owned scratch document, restoring visibility.
++
++    The previous implementation hid the active layer and showed it again with
++    no snapshot and no `finally`. It also accepted any id that merely differed
++    from the active document id, so a forged id still mutated
++    app.active_layers[0]. Both the document and the layer are re-verified
++    before every call; ownership that cannot be proven is a hard failure.
++    """
++
++    original = getattr(layer, "visible", None)
++    if original is None:
++        raise RuntimeError(
++            "refusing to mutate a layer whose current visibility is unknown"
++        )
++    try:
++        with app.execute_as_modal(command_name="adobepy live smoke hide/show"):
++            for obj in ("hide", "show"):
++                assert_active_document_matches(app, owned)
++                owned.assert_owns(layer)
++                app.batch_play([hide_show_descriptor(obj, layer.id)], modal=True)
++    finally:
++        # A blind restore could hit the wrong document if the target changed.
++        # If it is no longer verifiable, fail closed instead of restoring.
++        assert_active_document_matches(app, owned)
++        owned.assert_owns(layer)
++        with app.execute_as_modal(command_name="adobepy live smoke restore visibility"):
++            app.batch_play(
++                [hide_show_descriptor("show" if original else "hide", layer.id)],
++                modal=True,
++            )
++
++
++def run_isolated_mutation(
++    app: Any, owned: IsolatedDocument, declared_id: str | None = None
++) -> None:
++    """Safe isolated entry point. Resolve layers only from the owned document.
++
++    `declared_id` is a guard, not proof: it must match the recorded receipt.
++    The active document and its layers are never used as a mutation source.
++    """
++
++    if declared_id is not None and str(declared_id) != owned.document_id:
++        raise RuntimeError("declared id does not match the owned isolated document")
++    assert_active_document_matches(app, owned)
++    layers = owned.resolve_layers()
++    if not layers:
++        raise RuntimeError("the owned isolated document has no layers")
++    safe_visibility_cycle(app, layers[0], owned)
++
++
+ def main(argv: list[str] | None = None) -> int:
+     parser = argparse.ArgumentParser(description="Run an optional live Photoshop adobepy smoke.")
+     parser.add_argument("--broker-url", default=env_or_none("ADOBEPY_BROKER_URL"), help="adobepy broker URL.")
+     parser.add_argument("--token", default=env_or_none("ADOBEPY_TOKEN"), help="Broker auth token. Defaults to ADOBEPY_TOKEN.")
+     parser.add_argument("--target", default=env_or_none("ADOBEPY_TARGET") or "default", help="Broker target id.")
+     parser.add_argument("--timeout", type=float, default=30.0, help="Broker request timeout in seconds.")
+-    parser.add_argument("--mutate", action="store_true", help="Temporarily hide/show the active layer through modal batchPlay.")
++    parser.add_argument("--source-python", action="store_true", help="Inject the source checkout into sys.path (development only).")
++    parser.add_argument("--require-wheel", action="store_true", help="Assert adobe came from this run's clean venv site-packages.")
++    parser.add_argument("--mutate", action="store_true", help="Request the visibility cycle; refuses unless an owned isolated document receipt is available.")
++    parser.add_argument("--isolated-document-id", default=env_or_none("ADOBEPY_LIVE_ISOLATED_DOCUMENT_ID"), help="Declared scratch document id. Not proof of ownership: used only as a guard.")
+     args = parser.parse_args(argv)
+ 
+     if os.getenv("ADOBEPY_LIVE_PHOTOSHOP") != "1":
+         print("skipped live Photoshop smoke: set ADOBEPY_LIVE_PHOTOSHOP=1 to enable")
+         return 0
+ 
++    configure_import_path(source_python=args.source_python)
++    if args.require_wheel:
++        print(f"wheel-origin={assert_wheel_only()}")
++    Photoshop = load_sdk()
++
+     mutate = args.mutate or os.getenv("ADOBEPY_LIVE_PHOTOSHOP_MUTATE") == "1"
+     app = Photoshop(broker_url=args.broker_url, token=args.token, target=args.target, timeout=args.timeout)
+ 
+     try:
+         capabilities = run_phase("capabilities", app.capabilities)
+         version = run_phase("version", lambda: app.version)
++        # Read-only reporting only: these objects are NEVER a mutation source.
++        # The mutation path needs an owned IsolatedDocument receipt (below).
+         document = run_phase("active-document", lambda: app.active_document)
+-        layers = run_phase("active-layers", lambda: list(app.active_layers))
+         print(
+             f"photoshop version={version!r} "
+             f"broker={getattr(app.client, 'broker_url', None)!r} "
+             f"target={getattr(app.client, 'target', 'default')!r} "
+             f"capability_sessions={len(capabilities or [])}"
+         )
+-        print(f"active_document={getattr(document, 'name', None)!r} active_layers={[layer.name for layer in layers]}")
++        print(f"active_document={getattr(document, 'name', None)!r}")
+ 
+         if mutate:
+-            if not layers:
+-                print("phase=modal-mutation status=skipped reason=no-active-layer")
+-            else:
+-                layer = layers[0]
+-
+-                def mutate_layer() -> None:
+-                    with app.execute_as_modal(command_name="adobepy live smoke hide/show"):
+-                        app.batch_play([hide_show_descriptor("hide", layer.id)], modal=True)
+-                        app.batch_play([hide_show_descriptor("show", layer.id)], modal=True)
+-
+-                run_phase("modal-mutation", mutate_layer)
+-        else:
+-            print("phase=modal-mutation status=skipped reason=pass --mutate or set ADOBEPY_LIVE_PHOTOSHOP_MUTATE=1")
++            # A caller-supplied id is not proof of isolation. The old code
++            # compared it with the active document and then called hide/show
++            # on app.active_layers[0] anyway, so any different or forged id
++            # could mutate a user's layer. The public facade has no
++            # create/open document API, so a plain CLI run cannot produce an
++            # owned IsolatedDocument receipt: fail closed, never mutate.
++            reason = (
++                "isolated-document-id-is-not-ownership-proof"
++                if args.isolated_document_id
++                else "isolated-document-ownership-unproven"
++            )
++            print(f"phase=modal-mutation status=refused reason={reason}")
++            return 2
++        print(
++            "phase=modal-mutation status=skipped "
++            "reason=requires an owned IsolatedDocument receipt"
++        )
+     except Exception:
+         return 2
+     return 0
+===== scripts/smoke_wheel_install.py
+@@ -3,13 +3,14 @@
+ from __future__ import annotations
+ 
+ import argparse
++import json
+ import os
+ import pathlib
+ import subprocess
+ import sys
+ import tempfile
+ import venv
+-from typing import Iterable, Sequence
++from typing import Iterable, Optional, Sequence
+ 
+ SMOKE_SOURCE = """
+ from adobe.photoshop import Photoshop
+@@ -53,8 +54,174 @@ def venv_python(venv_dir: pathlib.Path) -> pathlib.Path:
+     return venv_dir / "bin" / "python"
+ 
+ 
+-def run(command: Sequence[str], *, cwd: pathlib.Path) -> None:
+-    subprocess.run(command, cwd=str(cwd), check=True)
++def run(
++    command: Sequence[str], *, cwd: pathlib.Path, env: Optional[dict] = None
++) -> None:
++    subprocess.run(command, cwd=str(cwd), check=True, env=env)
++
++
++# The wheel-only path that used to fail outright: no release bundle, no
++# ADOBEPY_* overrides, and a cwd outside any source checkout.
++BRIDGE_SMOKE_SOURCE = """
++import json
++import pathlib
++import subprocess
++import sys
++
++destination = pathlib.Path(sys.argv[1])
++result = subprocess.run(
++    [
++        sys.executable,
++        "-m",
++        "adobe",
++        "install-bridge",
++        "photoshop",
++        "--dest",
++        str(destination),
++        "--token",
++        "smoke-token",
++        "--json",
++    ],
++    capture_output=True,
++    text=True,
++)
++if result.returncode != 0:
++    raise SystemExit(
++        "install-bridge failed with exit code "
++        f"{result.returncode}\\nstdout: {result.stdout}\\nstderr: {result.stderr}"
++    )
++payload = json.loads(result.stdout)
++assert payload["success"] is True, payload
++for artifact in (
++    "manifest.json",
++    "index.html",
++    "adobepy.config.js",
++    "src/main.ts",
++    "dist/main.js",
++):
++    if not (destination / artifact).is_file():
++        raise SystemExit(f"staged bridge is missing {artifact}")
++print("adobepy wheel bridge install smoke passed")
++"""
++
++
++def bridge_smoke_environment() -> dict:
++    """Strip every ADOBEPY_* override so only bundled assets can resolve."""
++
++    return {key: value for key, value in os.environ.items() if not key.startswith("ADOBEPY_")}
++
++
++# Doctor checks that describe the wheel itself; these must pass in a clean,
++# wheel-only virtual environment.
++WHEEL_REQUIRED_CHECKS = ("sdk", "python_runtime", "bridge_templates")
++# Runtime integration checks are not part of the wheel: it ships neither the
++# broker executable nor a running broker, so a wheel-only install reports these
++# as failed diagnostics. They are validated explicitly below and are never
++# silently ignored (any *other* failing check still fails the smoke).
++RUNTIME_OPTIONAL_CHECKS = ("broker_executable", "broker_port")
++
++
++def _parse_doctor_report(doctor: subprocess.CompletedProcess) -> dict:
++    """Parse ``doctor --json`` output regardless of its exit status.
++
++    A wheel-only install is *expected* to exit non-zero because the runtime
++    integration checks fail. We must still inspect the JSON report to tell that
++    expected condition apart from a genuine wheel defect, so the report shape
++    and every check are validated instead of trusting the return code.
++    """
++
++    try:
++        payload = json.loads(doctor.stdout)
++    except (json.JSONDecodeError, TypeError) as error:
++        raise SystemExit(
++            "`adobe doctor --json` did not produce a parseable JSON report: "
++            f"{error}; exit={doctor.returncode}; "
++            f"stdout={(doctor.stdout or '').strip()!r}; "
++            f"stderr={(doctor.stderr or '').strip()!r}"
++        )
++    if not isinstance(payload, list) or not all(
++        isinstance(check, dict) and "name" in check and "ok" in check
++        for check in payload
++    ):
++        raise SystemExit(
++            "`adobe doctor --json` returned an unexpected report shape; "
++            f"got {type(payload).__name__}"
++        )
++    return {check["name"]: check for check in payload}
++
++
++def smoke_bridge_install(python: pathlib.Path, cwd: pathlib.Path) -> None:
++    destination = cwd / "staged-bridge"
++    run(
++        [
++            str(python),
++            "-c",
++            BRIDGE_SMOKE_SOURCE,
++            str(destination),
++        ],
++        cwd=cwd,
++        env=bridge_smoke_environment(),
++    )
++    doctor = subprocess.run(
++        [str(python), "-m", "adobe", "doctor", "--json"],
++        cwd=str(cwd),
++        capture_output=True,
++        text=True,
++        env=bridge_smoke_environment(),
++    )
++    # `doctor` returns 0 only when every check passes and 1 when a check
++    # fails. A wheel-only install lands on 1 by design; anything else means the
++    # command crashed rather than produced a usable report.
++    if doctor.returncode not in (0, 1):
++        raise SystemExit(
++            f"`adobe doctor --json` exited {doctor.returncode}, expected 0 or 1"
++        )
++    checks = _parse_doctor_report(doctor)
++
++    # The wheel's own contract must be fully healthy.
++    for name in WHEEL_REQUIRED_CHECKS:
++        check = checks.get(name)
++        if check is None:
++            raise SystemExit(
++                f"`adobe doctor --json` is missing required check {name!r}"
++            )
++        if not check["ok"]:
++            raise SystemExit(
++                f"wheel-only install failed required doctor check {name!r}: "
++                f"{check.get('detail')}"
++            )
++
++    # Templates must resolve from the wheel's bundled tree, never a source
++    # checkout that happens to be on sys.path.
++    detail = str(checks["bridge_templates"].get("detail", ""))
++    if "_bridges" not in detail:
++        raise SystemExit(
++            "doctor resolved bridge templates from somewhere other than adobe/_bridges: "
++            + detail
++        )
++
++    # Expected absent-runtime diagnostics must at least be reported. Their `ok`
++    # may be True if the runner happens to have a broker installed; we never
++    # require (or fake) one, and we never start the user's broker.
++    for name in RUNTIME_OPTIONAL_CHECKS:
++        if name not in checks:
++            raise SystemExit(
++                f"`adobe doctor --json` is missing expected runtime check {name!r}"
++            )
++
++    # Do not green the smoke by ignoring errors: any failing check outside the
++    # explicit allow-list is a real regression and must fail this step.
++    allowed = set(WHEEL_REQUIRED_CHECKS) | set(RUNTIME_OPTIONAL_CHECKS)
++    unexpected = sorted(
++        name
++        for name, check in checks.items()
++        if not check["ok"] and name not in allowed
++    )
++    if unexpected:
++        raise SystemExit(
++            "wheel-only install reported unexpected failing doctor checks: "
++            + ", ".join(unexpected)
++        )
+ 
+ 
+ def smoke_wheel(wheel: pathlib.Path) -> None:
+@@ -67,9 +234,10 @@ def smoke_wheel(wheel: pathlib.Path) -> None:
+             [str(python), "-m", "pip", "install", "--no-deps", str(wheel)], cwd=tmp_path
+         )
+         run([str(python), "-c", SMOKE_SOURCE], cwd=tmp_path)
++        smoke_bridge_install(python, tmp_path)
+ 
+ 
+-def main(argv: Sequence[str] | None = None) -> int:
++def main(argv: Optional[Sequence[str]] = None) -> int:
+     parser = argparse.ArgumentParser(
+         description="Smoke-test built adobepy wheels in a temporary venv"
+     )
+===== scripts/stage_wheel_bridges.py
+@@ -0,0 +1,294 @@
++"""Copy built bridge templates into the wheel package data tree.
++
++``python -m adobe install-bridge`` resolves ``adobe/_bridges`` first (see
++``python/adobe/cli.py``), but nothing in the repository produced that directory
++until now, so a wheel-only install always failed to find bridge templates. This
++script copies the bridge trees built by ``npm run uxp:build`` and
++``npm run cep:build`` into ``python/adobe/_bridges`` so they are packaged as
++package data.
++
++Run it after the bridge builds and before building the wheel; the CI packaging
++jobs do exactly that. The target directory is generated, so it is cleaned on
++every run rather than left to accumulate stale hosts.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import pathlib
++import shutil
++import sys
++from typing import List, Optional, Sequence
++
++REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
++BRIDGE_ROOT = REPO_ROOT / "bridges"
++PACKAGE_ROOT = REPO_ROOT / "python" / "adobe"
++STAGE_ROOT = PACKAGE_ROOT / "_bridges"
++
++KINDS = ("uxp", "cep")
++
++# Each host template must carry at least these build outputs, or the staged copy
++# would install a bridge that the host cannot load.
++REQUIRED_ARTIFACTS = {
++    "uxp": ("dist/main.js", "index.html", "manifest.json"),
++    "cep": ("dist/main.js", "dist/dom.jsx", "index.html"),
++}
++
++
++class BridgeStagingError(RuntimeError):
++    """Raised when a bridge template cannot be staged into the wheel tree."""
++
++
++def discover_hosts(bridge_root: pathlib.Path, kind: str) -> List[str]:
++    kind_root = bridge_root / kind
++    if not kind_root.is_dir():
++        return []
++    return sorted(
++        entry.name
++        for entry in kind_root.iterdir()
++        if entry.is_dir() and entry.name != "core"
++    )
++
++
++def _copy_tree(source: pathlib.Path, dest: pathlib.Path) -> None:
++    dest.mkdir(parents=True, exist_ok=True)
++    for entry in sorted(source.iterdir()):
++        target = dest / entry.name
++        if entry.is_dir() and not entry.is_symlink():
++            _copy_tree(entry, target)
++        elif entry.is_file():
++            shutil.copy2(entry, target)
++
++
++def stage_kind(bridge_root: pathlib.Path, stage_root: pathlib.Path, kind: str) -> List[str]:
++    """Stage every host of ``kind`` and return the staged host names."""
++
++    hosts = discover_hosts(bridge_root, kind)
++    missing: List[str] = []
++    for host in hosts:
++        source = bridge_root / kind / host
++        for artifact in REQUIRED_ARTIFACTS[kind]:
++            if not (source / artifact).is_file():
++                missing.append(f"{kind}/{host}/{artifact}")
++    if missing:
++        raise BridgeStagingError(
++            "bridge build outputs are missing; run `npm ci` and `npm run "
++            f"{kind}:build` before staging: {', '.join(missing)}"
++        )
++    for host in hosts:
++        source = bridge_root / kind / host
++        target = stage_root / kind / host
++        if target.exists():
++            shutil.rmtree(target)
++        _copy_tree(source, target)
++    return hosts
++
++
++def stage_bridges(
++    bridge_root: pathlib.Path = BRIDGE_ROOT,
++    stage_root: pathlib.Path = STAGE_ROOT,
++) -> List[str]:
++    """Copy every built bridge template into ``stage_root``.
++
++    Returns the staged relative paths, for example ``uxp/photoshop``.
++    """
++
++    if not bridge_root.is_dir():
++        raise BridgeStagingError(f"bridge source tree is missing: {bridge_root}")
++    if stage_root.exists():
++        shutil.rmtree(stage_root)
++    stage_root.mkdir(parents=True)
++
++    staged: List[str] = []
++    for kind in KINDS:
++        for host in stage_kind(bridge_root, stage_root, kind):
++            staged.append(f"{kind}/{host}")
++    if not staged:
++        raise BridgeStagingError(f"no bridge templates were found under {bridge_root}")
++    return staged
++
++
++def _canonical_bytes(data: bytes) -> bytes:
++    """Normalize physical CRLF line endings only, never string contents.
++
++    Git checks out tracked text files with CRLF on Windows (core.autocrlf),
++    while esbuild emits LF. Physical line endings carry no meaning for
++    JS/JSON/HTML/XML assets, so compare a canonical form. An escaped carriage
++    return inside a JS string literal is NOT a line ending: a blanket escaped
++    replacement would silently accept a semantic change from a two-character
++    separator to a one-character separator. Those differences must stay
++    visible, so they are deliberately left untouched here.
++    """
++
++    return data.replace(bytes([13, 10]), bytes([10]))
++
++
++def _canonical_sourcemap(data: bytes) -> object:
++    """Parse a sourcemap and canonicalize only embedded source line endings.
++
++    A sourcemap embeds the original source text in ``sourcesContent`` as JSON
++    strings. A source file checked out with CRLF encodes those physical line
++    breaks differently from an LF checkout. Decode the JSON and normalize the
++    physical line breaks in the decoded string values only. An escaped
++    carriage return in a JS string literal is four ordinary characters after
++    decoding, so it is unchanged and semantic drift stays visible.
++    """
++
++    payload = json.loads(_canonical_bytes(data).decode("utf-8"))
++    if isinstance(payload, dict) and isinstance(payload.get("sourcesContent"), list):
++        payload["sourcesContent"] = [
++            item.replace("\r\n", "\n").replace("\r", "\n")
++            if isinstance(item, str)
++            else item
++            for item in payload["sourcesContent"]
++        ]
++    return payload
++
++
++def _assets_match(relative: str, source_bytes: bytes, staged_bytes: bytes) -> bool:
++    """Compare generated assets without masking semantic content differences."""
++
++    if not relative.endswith(".map"):
++        return _canonical_bytes(source_bytes) == _canonical_bytes(staged_bytes)
++    try:
++        return _canonical_sourcemap(source_bytes) == _canonical_sourcemap(staged_bytes)
++    except (ValueError, UnicodeDecodeError):
++        # A malformed sourcemap is drift in itself; never accept it as equal.
++        return False
++
++
++def assert_staged_matches_source(
++    bridge_root: pathlib.Path = BRIDGE_ROOT,
++    stage_root: pathlib.Path = STAGE_ROOT,
++) -> List[str]:
++    """Verify the staged tree matches the built source.
++
++    The staged files are tracked in git, so a clean checkout can build a wheel
++    without running the npm bridge builds. That convenience becomes a hazard if
++    the committed copy silently drifts from `bridges/`: the wheel would ship
++    stale templates and nothing would notice. Compare contents (canonicalized
++    for physical line endings only), not just presence, so semantic drift
++    still fails loudly.
++    """
++
++    compared: List[str] = []
++    for kind in KINDS:
++        # A retired host disappears from `bridges/` entirely, so the per-file
++        # comparison below never visits its staged copy. Compare the complete
++        # host inventory first; otherwise a whole stale host can survive
++        # `--check` unnoticed.
++        source_hosts = discover_hosts(bridge_root, kind)
++        staged_kind_root = stage_root / kind
++        staged_hosts = (
++            {entry.name for entry in staged_kind_root.iterdir() if entry.is_dir()}
++            if staged_kind_root.is_dir()
++            else set()
++        )
++        retired = sorted(staged_hosts - set(source_hosts))
++        if retired:
++            raise BridgeStagingError(
++                "staged bridge tree contains hosts the source no longer builds: "
++                + ", ".join(f"{kind}/{host}" for host in retired)
++                + "; run `python scripts/stage_wheel_bridges.py`"
++            )
++        for host in source_hosts:
++            source_host = bridge_root / kind / host
++            staged_host = stage_root / kind / host
++            source_files = sorted(
++                path.relative_to(source_host).as_posix()
++                for path in source_host.rglob("*")
++                if path.is_file()
++            )
++            for relative in source_files:
++                staged_file = staged_host / relative
++                if not staged_file.is_file():
++                    raise BridgeStagingError(
++                        f"staged bridge tree is missing {kind}/{host}/{relative}; "
++                        "run `python scripts/stage_wheel_bridges.py`"
++                    )
++                source_bytes = (source_host / relative).read_bytes()
++                staged_bytes = staged_file.read_bytes()
++                if not _assets_match(relative, source_bytes, staged_bytes):
++                    raise BridgeStagingError(
++                        f"staged bridge file is stale: {kind}/{host}/{relative} differs "
++                        "from the built source; run `python scripts/stage_wheel_bridges.py` "
++                        "and commit the refreshed tree"
++                    )
++                compared.append(f"{kind}/{host}/{relative}")
++            # Files staged for a host that no longer exists upstream are drift too.
++            if staged_host.is_dir():
++                stray = sorted(
++                    path.relative_to(staged_host).as_posix()
++                    for path in staged_host.rglob("*")
++                    if path.is_file()
++                )
++                for relative in stray:
++                    if relative not in source_files:
++                        raise BridgeStagingError(
++                            f"staged bridge tree has a file the source no longer builds: "
++                            f"{kind}/{host}/{relative}; run "
++                            "`python scripts/stage_wheel_bridges.py`"
++                        )
++    if not compared:
++        raise BridgeStagingError(f"no bridge templates were found under {bridge_root}")
++    return compared
++
++
++def main(argv: Optional[Sequence[str]] = None) -> int:
++    parser = argparse.ArgumentParser(
++        description="Stage built bridge templates into the wheel package data tree."
++    )
++    parser.add_argument(
++        "--bridge-root",
++        type=pathlib.Path,
++        default=BRIDGE_ROOT,
++        help=f"bridge source tree (default: {BRIDGE_ROOT})",
++    )
++    parser.add_argument(
++        "--stage-root",
++        type=pathlib.Path,
++        default=STAGE_ROOT,
++        help=f"wheel package data tree (default: {STAGE_ROOT})",
++    )
++    parser.add_argument(
++        "--check",
++        action="store_true",
++        help="verify the staged tree without rebuilding it",
++    )
++    args = parser.parse_args(argv)
++
++    try:
++        if args.check:
++            if not args.stage_root.is_dir():
++                raise BridgeStagingError(
++                    f"staged bridge tree is missing: {args.stage_root}"
++                )
++            assert_staged_matches_source(args.bridge_root, args.stage_root)
++            staged: List[str] = []
++            for kind in KINDS:
++                for host in discover_hosts(args.bridge_root, kind):
++                    for artifact in REQUIRED_ARTIFACTS[kind]:
++                        path = args.stage_root / kind / host / artifact
++                        if not path.is_file():
++                            raise BridgeStagingError(
++                                f"staged bridge artifact is missing: {path}"
++                            )
++                    staged.append(f"{kind}/{host}")
++            if not staged:
++                raise BridgeStagingError(
++                    f"no bridge templates were found under {args.bridge_root}"
++                )
++        else:
++            staged = stage_bridges(args.bridge_root, args.stage_root)
++    except BridgeStagingError as error:
++        print(str(error), file=sys.stderr)
++        return 1
++
++    for item in staged:
++        print(f"staged bridge: {item}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

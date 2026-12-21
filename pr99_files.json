@@ -1,0 +1,6 @@
+{"additions":17,"deletions":0,"filename":".github/actionlint.yaml","status":"added"}
+{"additions":17,"deletions":0,"filename":".github/workflows/ci.yml","status":"modified"}
+{"additions":4,"deletions":198,"filename":".github/workflows/release-please.yml","status":"modified"}
+{"additions":79,"deletions":0,"filename":"docs/release-gate.md","status":"added"}
+{"additions":219,"deletions":0,"filename":"scripts/gate-release-pr.sh","status":"added"}
+{"additions":301,"deletions":0,"filename":"scripts/test-gate-release-pr.sh","status":"added"}

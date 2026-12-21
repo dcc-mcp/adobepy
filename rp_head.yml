@@ -1,0 +1,361 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+  # Backstop only. A release is tagged once its release PR is merged, and
+  # GitHub throttles this far below the declared cadence (six runs landed
+  # across 2026-09-27 instead of 48), so the merge step below re-dispatches
+  # this workflow instead of waiting on the cron.
+  schedule:
+    - cron: "*/30 * * * *"
+  # Manual escape hatch. Normal releases never need it.
+  workflow_dispatch:
+
+# Least privilege: only the release-please job writes. Every other job inherits
+# read-only and declares what it needs on the job itself.
+permissions:
+  contents: read
+
+# Serialize runs so a scheduled run and a push run never race to tag the same
+# release.
+concurrency:
+  group: release-please-main
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      # Needed to read the release PR's check runs before merging it. GitHub
+      # scopes the installation token to exactly the permissions listed here
+      # and zeroes everything else, so the gate declares the scope it uses
+      # rather than relying on a default.
+      #
+      # It is not currently load-bearing on this repository: it is public, so
+      # the check-runs call also succeeds on a token without this scope
+      # (measured in probe A of run 36394388128,
+      # https://github.com/dcc-mcp/adobepy/actions/runs/36394388128). It is
+      # kept because it becomes required the moment the repository turns
+      # private or GitHub tightens the default, and a missing scope then
+      # fails as "no verdict" rather than as an error.
+      checks: read
+      # Needed to start the CI workflow on the release PR branch.
+      actions: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: .github/release-please-config.json
+          manifest-file: .github/release-please-manifest.json
+
+      # Merging the release PR only advances the manifest. The tag, the GitHub
+      # Release and the PyPI upload are cut by a *later* run of this job. The
+      # merge is performed with GITHUB_TOKEN, and a push made with GITHUB_TOKEN
+      # does not raise a `push` event, so the merge commit never starts this
+      # workflow on its own. This step re-dispatches it once the merge lands,
+      # which is what actually finishes the release.
+      #
+      # The merge is also gated on green checks. `main` declares no required
+      # status checks, so arming auto-merge the moment the release PR is opened
+      # let PR #87 merge seven seconds after it was created and killed both CI
+      # runs that had just started for it. This step supplies the gate that
+      # branch protection does not provide here.
+      #
+      # Every step below is idempotent. CI is only requested when the head of
+      # the release PR carries no verdict — no workflow run, no check runs, or
+      # only cancelled ones — so a release PR whose CI is merely in flight does
+      # not re-run the full matrix on every pass.
+      #
+      # The re-dispatch is loop-free: it only fires in the run that performed
+      # the merge, and the follow-up run finds no open release PR and exits.
+      #
+      # Failures must fail the run. Silently downgrading them to a log line
+      # would turn "someone clicks merge" into "someone watches for a stall",
+      # which is the manual step this workflow exists to remove.
+      - name: Gate and merge the release PR, then finish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          # A release PR that is still open after this many hours is stuck:
+          # its checks never went green or auto-merge never landed it.
+          STALL_HOURS: "6"
+          # Auto-merge armed here has no required checks to wait for, so it
+          # lands in seconds. Bound the wait anyway, so a slow merge cannot
+          # hold this job past the next scheduled pass.
+          MERGE_TIMEOUT_SECONDS: "300"
+          MERGE_POLL_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          prs=$(gh pr list --base main --limit 100 --state open --json number,headRefName,headRefOid \
+            --jq '.[] | select(.headRefName | startswith("release-please--branches--main")) | "\(.number) \(.headRefName) \(.headRefOid)"')
+          if [ -z "$prs" ]; then
+            echo "No open release PR; nothing to fast-forward."
+            exit 0
+          fi
+
+          mapfile -t entries <<< "$prs"
+          if [ "${#entries[@]}" -ne 1 ]; then
+            echo "::warning title=Unexpected release PR count::Found ${#entries[@]} open release PRs; merging more than one would collide on PyPI."
+          fi
+
+          request_ci() {
+            echo "  requesting CI on $branch"
+            if ! gh workflow run ci.yml --ref "$branch"; then
+              echo "::error title=CI dispatch failed::Could not start ci.yml on $branch"
+              fail=1
+            fi
+          }
+
+          fail=0
+          merged=0
+          for entry in "${entries[@]}"; do
+            read -r number branch head_sha <<< "$entry"
+            echo "Release PR #$number on $branch at $head_sha"
+            landed=0
+
+            # Check runs are created one job at a time, so "nothing is pending"
+            # is not the same as "every job has run": a pass that lands early
+            # enough could see only a prefix of the CI matrix. The ci.yml run
+            # for this exact head is authoritative for completion, because a
+            # workflow run only reaches `success` once every one of its jobs
+            # has finished successfully.
+            #
+            # Filtering on the head SHA is what makes that safe: release-please
+            # reuses the same branch across release cycles, so an older run on
+            # this branch would otherwise clear a head that was never verified.
+            #
+            # Only the newest run for that head is adjudicated. A head can
+            # carry several runs — each pass that finds no verdict asks for a
+            # new one, and GitHub keeps the superseded ones — and the check-run
+            # side already collapses those with `filter=latest`. Counting every
+            # run here would leave a cancelled or failed ancestor on the record
+            # forever, so the verdict would keep re-requesting CI on a head
+            # whose latest run already succeeded, and never merge it. `gh run
+            # list` returns runs newest-first, so the first match is the newest.
+            if ! ci_raw=$(gh run list --branch "$branch" --workflow ci.yml --limit 50 \
+              --json headSha,status,conclusion \
+              --jq '[.[] | select(.headSha == "'"$head_sha"'") | "\(.status)|\(.conclusion)"] | .[0] // empty'); then
+              echo "::warning title=CI run query failed::Falling back to check runs for $head_sha"
+              ci_raw=""
+            fi
+            ci_total=0; ci_running=0; ci_ok=0; ci_cancelled=0; ci_broken=0
+            if [ -n "$ci_raw" ]; then
+              ci_total=1
+              ci_status="${ci_raw%%|*}"
+              ci_conclusion="${ci_raw##*|}"
+              if [ "$ci_status" != "completed" ]; then
+                ci_running=1
+              elif [ "$ci_conclusion" = "success" ]; then
+                ci_ok=1
+              elif [ "$ci_conclusion" = "cancelled" ]; then
+                ci_cancelled=1
+              else
+                ci_broken=1
+              fi
+            fi
+            echo "  ci.yml: $ci_ok succeeded, $ci_running running, $ci_cancelled cancelled, $ci_broken failed ($ci_total run(s) for $head_sha)"
+
+            check_url="repos/$GH_REPO/commits/$head_sha/check-runs?per_page=100&filter=latest"
+            if ! raw=$(gh api --paginate "$check_url" --jq '.check_runs[] | "\(.status)|\(.conclusion)"'); then
+              echo "::error title=Check query failed::Could not read check runs for $head_sha"
+              fail=1
+              continue
+            fi
+            total=0; pending=0; passed=0; cancelled=0; broken=0
+            if [ -n "$raw" ]; then
+              mapfile -t runs <<< "$raw"
+              total=${#runs[@]}
+              for run in "${runs[@]}"; do
+                status="${run%%|*}"
+                conclusion="${run##*|}"
+                if [ "$status" != "completed" ]; then
+                  pending=$((pending + 1))
+                elif [ "$conclusion" = "success" ]; then
+                  passed=$((passed + 1))
+                elif [ "$conclusion" = "cancelled" ]; then
+                  cancelled=$((cancelled + 1))
+                elif [ "$conclusion" = "skipped" ] || [ "$conclusion" = "neutral" ]; then
+                  :
+                else
+                  broken=$((broken + 1))
+                fi
+              done
+            fi
+            echo "  checks: $passed passed, $pending pending, $cancelled cancelled, $broken failed, $total total"
+
+            if [ "$ci_total" -eq 0 ] || [ "$total" -eq 0 ]; then
+              echo "  no CI verdict for $head_sha yet"
+              request_ci
+            elif [ "$ci_running" -gt 0 ] || [ "$pending" -gt 0 ]; then
+              echo "  CI still running on $head_sha; waiting for the next pass."
+            elif [ "$broken" -gt 0 ] || [ "$ci_broken" -gt 0 ]; then
+              echo "::error title=Release PR checks are not green::PR #$number at $head_sha reports $broken failing check(s) and $ci_broken failed ci.yml run(s); refusing to merge it."
+              fail=1
+            elif [ "$cancelled" -gt 0 ] || [ "$ci_cancelled" -gt 0 ] || [ "$passed" -eq 0 ]; then
+              # A cancelled job carries no verdict. Counting it as a failure
+              # would strand the release PR until the stall timer fires, so ask
+              # for CI again rather than waiting for that.
+              echo "  no verdict for $head_sha: $cancelled cancelled check(s), $ci_cancelled cancelled ci.yml run(s), $passed successful check(s)"
+              request_ci
+            else
+              # Every verdict above was computed against $head_sha. `main`
+              # declares no required status checks, so auto-merge would land
+              # whatever the branch points at when it is armed — including a
+              # commit release-please pushed after those queries ran, which
+              # this pass never looked at. Two layers close that:
+              #
+              # 1. Re-read the head and leave the round to the next pass
+              #    instead of merging an unverified commit; that pass re-runs
+              #    the whole verdict against the new head. Deliberately no CI
+              #    request here: the head that would need one is the new one,
+              #    and the next pass discovers it.
+              # 2. `--match-head-commit` on the merge below. The re-read is
+              #    still check-then-act: the head can move between it and the
+              #    merge call. Handing the SHA to the API makes GitHub enforce
+              #    the match at merge time, so a late move fails the merge
+              #    instead of landing an unverified commit.
+              current_sha=$(gh pr view "$number" --json headRefOid --jq .headRefOid)
+              if [ "$current_sha" != "$head_sha" ]; then
+                echo "  head moved under the verdict: judged $head_sha, now $current_sha; skipping this pass."
+                continue
+              fi
+
+              if [ "$(gh pr view "$number" --json autoMergeRequest --jq '.autoMergeRequest == null')" = "true" ]; then
+                echo "  checks are green for $head_sha; enabling auto-merge"
+                if ! gh pr merge --auto --squash --match-head-commit "$head_sha" "$number"; then
+                  echo "::error title=Auto-merge request failed::Could not enable auto-merge for #$number at $head_sha"
+                  fail=1
+                  continue
+                fi
+              else
+                echo "  auto-merge already enabled."
+              fi
+
+              deadline=$(( $(date -u +%s) + MERGE_TIMEOUT_SECONDS ))
+              while [ "$(date -u +%s)" -lt "$deadline" ] \
+                && [ "$(gh pr view "$number" --json state --jq .state)" = "OPEN" ]; do
+                sleep "$MERGE_POLL_SECONDS"
+              done
+
+              if [ "$(gh pr view "$number" --json state --jq .state)" = "MERGED" ]; then
+                echo "  release PR #$number merged"
+                landed=1
+                merged=$((merged + 1))
+              else
+                echo "::warning title=Release PR merge did not land::PR #$number is still open ${MERGE_TIMEOUT_SECONDS}s after auto-merge was armed; the next pass will retry."
+              fi
+            fi
+
+            if [ "$landed" -eq 0 ]; then
+              created_at=$(gh pr view "$number" --json createdAt --jq .createdAt)
+              age_hours=$(( ($(date -u +%s) - $(date -u -d "$created_at" +%s)) / 3600 ))
+              if [ "$age_hours" -ge "$STALL_HOURS" ]; then
+                echo "::error title=Release PR is stalled::PR #$number has been open ${age_hours}h; it should have merged once its checks were green."
+                fail=1
+              fi
+            fi
+          done
+
+          if [ "$merged" -eq 0 ]; then
+            exit "$fail"
+          fi
+
+          # The merge commit was pushed by GITHUB_TOKEN, which raises no `push`
+          # event, so ask for the pass that cuts the tag and publishes it.
+          echo "Release PR merged; re-dispatching this workflow to cut the release."
+          if ! gh workflow run release-please.yml --ref main; then
+            echo "::error title=Release dispatch failed::Could not start release-please.yml on main"
+            fail=1
+          fi
+
+          exit "$fail"
+
+  python-package:
+    name: Build Python package
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - run: python scripts/check_native_abi3_config.py
+      - run: python scripts/check_wheel_compat.py dist
+      - run: python scripts/smoke_wheel_install.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adobepy-python-dist
+          path: dist/*
+
+  pypi:
+    name: Publish to PyPI
+    needs:
+      - release-please
+      - python-package
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    # Publishing stays fully automated only while this environment has no
+    # required reviewers and no wait timer. Adding either one re-introduces a
+    # manual approval step before every PyPI upload.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/adobepy/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: adobepy-python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+
+  windows-package:
+    name: Build Windows package and upload to release
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: python -m pip install --upgrade "coverage[toml]" setuptools wheel
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adobepy-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+      - name: Upload to GitHub Release
+        shell: pwsh
+        run: |
+          $assets = @(Get-ChildItem "dist/*" -Include "*.zip","*.zip.sha256" | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw "No release assets found in dist/" }
+          $tag = "${{ needs.release-please.outputs.tag_name }}"
+          gh release upload $tag $assets --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

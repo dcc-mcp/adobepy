@@ -1,0 +1,63 @@
+{
+  "platform": "github",
+  "pr_url": "https://github.com/dcc-mcp/adobepy/pull/99",
+  "number": 99,
+  "repo": "dcc-mcp/adobepy",
+  "meta": {},
+  "changed_files": [],
+  "changed_file_count": 0,
+  "ci": {
+    "checks": [],
+    "required_contexts": [],
+    "summary": {
+      "total": 0,
+      "required_total": null,
+      "success": 0,
+      "failing": 0,
+      "pending": 0
+    },
+    "verdict": "unknown",
+    "failure_logs": []
+  },
+  "comments": {
+    "items": [],
+    "counts": {
+      "total": 0,
+      "ai_reviewer": 0,
+      "ci_bot": 0,
+      "human": 0,
+      "self_echo": 0,
+      "container": 0,
+      "unresolved_ai_reviewer": 0,
+      "unresolved_human": 0,
+      "stale_vs_head": 0
+    },
+    "review_rounds": [],
+    "identity": {
+      "classification_ok": true,
+      "classification": {
+        "left": 0,
+        "right": 0
+      },
+      "verdict_ok": null,
+      "verdict": null
+    }
+  },
+  "linked": {
+    "keyword_refs": [],
+    "monica_refs": [],
+    "linked_issues": [],
+    "related_open_prs": []
+  },
+  "gaps": [
+    "PR 元数据不可读（[WinError 5] 拒绝访问。）",
+    "未取到 head SHA —— stale 判定不可用",
+    "check-runs 读取失败（[WinError 5] 拒绝访问。）",
+    "required checks 配置不可读（[WinError 5] 拒绝访问。）——本次按实际检查集合判定，required 标记为 null",
+    "未读到任何 check-run",
+    "review threads 不可读（[WinError 5] 拒绝访问。）",
+    "review threads 未取到（可能缺 gh 或权限）——unresolved blocking 判定降级",
+    "issue comments 不可读（[WinError 5] 拒绝访问。）",
+    "reviews 不可读（[WinError 5] 拒绝访问。）"
+  ]
+}

@@ -1,0 +1,852 @@
+Quality gates	Set up job	﻿2026-10-17T06:31:48.2923223Z Current runner version: '2.337.0'
+Quality gates	Set up job	2026-10-17T06:31:48.2946550Z ##[group]Runner Image Provisioner
+Quality gates	Set up job	2026-10-17T06:31:48.2947250Z Hosted Compute Agent
+Quality gates	Set up job	2026-10-17T06:31:48.2947797Z Version: 20261012.601
+Quality gates	Set up job	2026-10-17T06:31:48.2948356Z Commit: f3dc54e1fb89da6852db922499a0233137369e1d
+Quality gates	Set up job	2026-10-17T06:31:48.2949184Z Build Date: 2026-10-12T17:48:21Z
+Quality gates	Set up job	2026-10-17T06:31:48.2949738Z Worker ID: {74f7639e-4912-410a-a6dc-9c3d310a4348}
+Quality gates	Set up job	2026-10-17T06:31:48.2950343Z Region: eastus
+Quality gates	Set up job	2026-10-17T06:31:48.2950805Z Cloud: Azure
+Quality gates	Set up job	2026-10-17T06:31:48.2951280Z ##[endgroup]
+Quality gates	Set up job	2026-10-17T06:31:48.2952403Z ##[group]Operating System
+Quality gates	Set up job	2026-10-17T06:31:48.2952919Z Ubuntu
+Quality gates	Set up job	2026-10-17T06:31:48.2953403Z 24.04.5
+Quality gates	Set up job	2026-10-17T06:31:48.2953846Z LTS
+Quality gates	Set up job	2026-10-17T06:31:48.2954304Z ##[endgroup]
+Quality gates	Set up job	2026-10-17T06:31:48.2954832Z ##[group]Runner Image
+Quality gates	Set up job	2026-10-17T06:31:48.2955332Z Image: ubuntu-24.04
+Quality gates	Set up job	2026-10-17T06:31:48.2955827Z Version: 20261012.334.1
+Quality gates	Set up job	2026-10-17T06:31:48.2956715Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261012.334/images/ubuntu/Ubuntu2404-Readme.md
+Quality gates	Set up job	2026-10-17T06:31:48.2958213Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261012.334
+Quality gates	Set up job	2026-10-17T06:31:48.2959100Z ##[endgroup]
+Quality gates	Set up job	2026-10-17T06:31:48.2960048Z ##[group]GITHUB_TOKEN Permissions
+Quality gates	Set up job	2026-10-17T06:31:48.2961623Z Contents: read
+Quality gates	Set up job	2026-10-17T06:31:48.2962194Z Metadata: read
+Quality gates	Set up job	2026-10-17T06:31:48.2962665Z ##[endgroup]
+Quality gates	Set up job	2026-10-17T06:31:48.2964755Z Secret source: Actions
+Quality gates	Set up job	2026-10-17T06:31:48.2965660Z Cache mode: write
+Quality gates	Set up job	2026-10-17T06:31:48.2966341Z Prepare workflow directory
+Quality gates	Set up job	2026-10-17T06:31:48.3953417Z Prepare all required actions
+Quality gates	Set up job	2026-10-17T06:31:48.3992743Z Getting action download info
+Quality gates	Set up job	2026-10-17T06:31:48.5389295Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Quality gates	Set up job	2026-10-17T06:31:48.6511531Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+Quality gates	Set up job	2026-10-17T06:31:48.7546310Z Download action repository 'actions/setup-python@v5' (SHA:a26af69be951a213d495a4c3e4e4022e16d87065)
+Quality gates	Set up job	2026-10-17T06:31:48.8743005Z Download action repository 'dtolnay/rust-toolchain@stable' (SHA:b725eda525362e7cf34af9a7243cac1e3f01a7ec)
+Quality gates	Set up job	2026-10-17T06:31:49.2907328Z Complete job name: Quality gates
+Quality gates	Run actions/checkout@v4	﻿2026-10-17T06:31:49.5832013Z ##[group]Run actions/checkout@v4
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5832676Z with:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5833028Z   repository: dcc-mcp/adobepy
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5836370Z   token: ***
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5836707Z   ssh-strict: true
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5837054Z   ssh-user: git
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5837403Z   persist-credentials: true
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5837778Z   clean: true
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5838126Z   sparse-checkout-cone-mode: true
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5838586Z   fetch-depth: 1
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5838922Z   fetch-tags: false
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5839392Z   show-progress: true
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5839741Z   lfs: false
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5840066Z   submodules: false
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5840414Z   set-safe-directory: true
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5840799Z   allow-unsafe-pr-checkout: false
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.5841372Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6663928Z Syncing repository: dcc-mcp/adobepy
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6665461Z ##[group]Getting Git version info
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6666017Z Working directory is '/home/runner/work/adobepy/adobepy'
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6666945Z [command]/usr/bin/git version
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6718794Z git version 2.55.0
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6735688Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6754624Z Temporarily overriding HOME='/home/runner/work/_temp/74a4f114-1e33-497a-8d38-ea852fcb812f' before making global git config changes
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6756553Z Adding repository directory to the temporary git global config as a safe directory
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6759604Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/adobepy/adobepy
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6805230Z Deleting the contents of '/home/runner/work/adobepy/adobepy'
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6811945Z ##[group]Initializing the repository
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6813432Z [command]/usr/bin/git init /home/runner/work/adobepy/adobepy
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6910507Z hint: Using 'master' as the name for the initial branch. This default branch name
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6911874Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6913052Z hint: to use in all of your new repositories, which will suppress this warning,
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6913969Z hint: call:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6914830Z hint:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6915452Z hint: 	git config --global init.defaultBranch <name>
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6916221Z hint:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6916968Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6918131Z hint: 'development'. The just-created branch can be renamed via this command:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6919197Z hint:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6919704Z hint: 	git branch -m <name>
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6920288Z hint:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6921066Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6922351Z Initialized empty Git repository in /home/runner/work/adobepy/adobepy/.git/
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6924456Z [command]/usr/bin/git remote add origin https://github.com/dcc-mcp/adobepy
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6968654Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6969909Z ##[group]Disabling automatic garbage collection
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.6971878Z [command]/usr/bin/git config --local gc.auto 0
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7001828Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7002688Z ##[group]Setting up auth
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7007370Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7037428Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7369921Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7414066Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7612626Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7644231Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7841171Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7877254Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7878233Z ##[group]Fetching the repository
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:49.7885396Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +ac03a80f7939c6f22b549b158d7990032891f436:refs/remotes/pull/99/merge
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1802219Z From https://github.com/dcc-mcp/adobepy
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1803882Z  * [new ref]         ac03a80f7939c6f22b549b158d7990032891f436 -> pull/99/merge
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1807169Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1808196Z ##[group]Determining the checkout info
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1809598Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1811151Z [command]/usr/bin/git sparse-checkout disable
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1857997Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1921724Z ##[group]Checking out the ref
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.1923902Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/99/merge
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2084824Z Note: switching to 'refs/remotes/pull/99/merge'.
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2085644Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2086142Z You are in 'detached HEAD' state. You can look around, make experimental
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2087495Z changes and commit them, and you can discard any commits you make in this
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2088818Z state without impacting any branches by switching back to a branch.
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2089777Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2090328Z If you want to create a new branch to retain commits you create, you may
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2091808Z do so (now or later) by using -c with the switch command. Example:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2092621Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2093034Z   git switch -c <new-branch-name>
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2093646Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2093985Z Or undo this operation with:
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2094503Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2094823Z   git switch -
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2095278Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2095962Z Turn off this advice by setting config variable advice.detachedHead to false
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2097144Z 
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2098250Z HEAD is now at ac03a80 Merge 3da4c0f3e368d2af26f443c89cbeeb47bab06810 into 022b437882797faad80d9b54b7396997c5724666
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2102236Z ##[endgroup]
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2133744Z [command]/usr/bin/git log -1 --format=%H
+Quality gates	Run actions/checkout@v4	2026-10-17T06:31:50.2157479Z ac03a80f7939c6f22b549b158d7990032891f436
+Quality gates	Run actions/setup-node@v4	﻿2026-10-17T06:31:50.4224181Z ##[group]Run actions/setup-node@v4
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4225108Z with:
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4225748Z   node-version: 22
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4226443Z   cache: npm
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4227077Z   always-auth: false
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4227794Z   check-latest: false
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4235816Z   token: ***
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.4236495Z ##[endgroup]
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.5410083Z (node:2147) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.5412523Z (Use `node --trace-deprecation ...` to show where the warning was created)
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.5414895Z Found in cache @ /opt/hostedtoolcache/node/22.23.3/x64
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.5416389Z ##[group]Environment details
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.8948719Z node: v22.23.3
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.8949341Z npm: 10.9.9
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.8949600Z yarn: 1.22.22
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.8950513Z ##[endgroup]
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:50.8964257Z [command]/opt/hostedtoolcache/node/22.23.3/x64/bin/npm config get cache
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.0520013Z /home/runner/.npm
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.1192992Z Cache hit for: node-cache-Linux-x64-npm-910900be6b10e5a689ca4ceea2a4486aaa23cf25bc66c6643f6ab51b09f615b1
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.1281108Z (node:2147) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.2620495Z Received 9193792 of 9193792 (100.0%), 85.1 MBs/sec
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.2621437Z Cache Size: ~9 MB (9193792 B)
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.2643614Z [command]/usr/bin/tar -xf /home/runner/work/_temp/585c84e9-226d-423b-bde7-2ba052deef99/cache.tzst -P -C /home/runner/work/adobepy/adobepy --use-compress-program unzstd
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.2824541Z Cache restored successfully
+Quality gates	Run actions/setup-node@v4	2026-10-17T06:31:51.2832135Z Cache restored from key: node-cache-Linux-x64-npm-910900be6b10e5a689ca4ceea2a4486aaa23cf25bc66c6643f6ab51b09f615b1
+Quality gates	Run actions/setup-python@v5	﻿2026-10-17T06:31:51.5741724Z ##[group]Run actions/setup-python@v5
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5742141Z with:
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5742482Z   python-version: 3.12
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5742814Z   check-latest: false
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5745367Z   token: ***
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5745694Z   update-environment: true
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5746050Z   allow-prereleases: false
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5746395Z   freethreaded: false
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.5746722Z ##[endgroup]
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.6816586Z ##[group]Installed versions
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.7612814Z (node:2194) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.7613788Z (Use `node --trace-deprecation ...` to show where the warning was created)
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.7619829Z Successfully set up CPython (3.12.15)
+Quality gates	Run actions/setup-python@v5	2026-10-17T06:31:51.7620394Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	﻿2026-10-17T06:31:51.9219536Z ##[group]Run dtolnay/rust-toolchain@stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9219854Z with:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9220073Z   components: clippy, rustfmt
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9220302Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9220482Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9220717Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9221304Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9221677Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9222000Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9222317Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9222626Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9222928Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9618163Z ##[start-action display=Parse toolchain version;id=__dtolnay_rust-toolchain.parse]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9998498Z ##[group]Run if [[ -z $toolchain ]]; then
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9999071Z [36;1mif [[ -z $toolchain ]]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:51.9999626Z [36;1m  # GitHub does not enforce `required: true` inputs itself. https://github.com/actions/runner/issues/1070[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0000123Z [36;1m  echo "'toolchain' is a required input" >&2[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0000386Z [36;1m  exit 1[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0000700Z [36;1melif [[ $toolchain =~ ^stable' '[0-9]+' '(year|month|week|day)s?' 'ago$ ]]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0001068Z [36;1m  if [[ Linux == macOS ]]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0001523Z [36;1m    echo "toolchain=1.$((($(date -v-$(sed 's/stable \([0-9]*\) \(.\).*/\1\2/' <<< $toolchain) +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0001944Z [36;1m  else[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0002305Z [36;1m    echo "toolchain=1.$((($(date --date "${toolchain#stable }" +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0002687Z [36;1m  fi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0002953Z [36;1melif [[ $toolchain =~ ^stable' 'minus' '[0-9]+' 'releases?$ ]]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0003397Z [36;1m  echo "toolchain=1.$((($(date +%s)/60/60/24-16569)/7/6-${toolchain//[^0-9]/}))" >> $GITHUB_OUTPUT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0003796Z [36;1melif [[ $toolchain =~ ^1\.[0-9]+$ ]]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0004235Z [36;1m  echo "toolchain=1.$((i=${toolchain#1.}, c=($(date +%s)/60/60/24-16569)/7/6, i+9*i*(10*i<=c)+90*i*(100*i<=c)))" >> $GITHUB_OUTPUT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0004645Z [36;1melse[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0004837Z [36;1m  delimiter=EOF[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0005109Z [36;1m  while [[ $toolchain == *$delimiter* ]]; do delimiter+=_; done[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0005543Z [36;1m  printf 'toolchain<<%s\n%s\n%s\n' "$delimiter" "$toolchain" "$delimiter" >> $GITHUB_OUTPUT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0005906Z [36;1mfi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0476905Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0477288Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0477533Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0477942Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0478295Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0478609Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0478926Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0479393Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0479664Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0479853Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0615146Z ##[end-action id=__dtolnay_rust-toolchain.parse;outcome=success;conclusion=success;duration_ms=99]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.0969414Z ##[start-action display=Set $CARGO_HOME;id=__dtolnay_rust-toolchain.__run]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1303520Z ##[group]Run echo CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1304003Z [36;1mecho CARGO_HOME=${CARGO_HOME:-"$HOME/.cargo"} >> $GITHUB_ENV[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1364709Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1365242Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1365480Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1365859Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1366211Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1366651Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1366958Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1367269Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1367529Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1460054Z ##[end-action id=__dtolnay_rust-toolchain.__run;outcome=success;conclusion=success;duration_ms=48]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.1802274Z ##[start-action display=Install rustup if needed;id=__dtolnay_rust-toolchain.__run_2]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2140279Z ##[group]Run if ! command -v rustup &>/dev/null; then
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2140661Z [36;1mif ! command -v rustup &>/dev/null; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2141300Z [36;1m  curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- --default-toolchain none -y[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2141910Z [36;1m  echo "$CARGO_HOME/bin" >> $GITHUB_PATH[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2142169Z [36;1mfi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2203276Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2203571Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2203803Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2204146Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2204498Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2204801Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2205107Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2205415Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2205708Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2205918Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2294233Z ##[end-action id=__dtolnay_rust-toolchain.__run_2;outcome=success;conclusion=success;duration_ms=49]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2623508Z ##[start-action display=Install rustup if needed on windows;id=__dtolnay_rust-toolchain.__run_3]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.2783140Z ##[end-action id=__dtolnay_rust-toolchain.__run_3;outcome=skipped;conclusion=skipped;duration_ms=0]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3134969Z ##[start-action display=rustup toolchain install stable;id=__dtolnay_rust-toolchain.__run_4]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3458667Z ##[group]Run set -f  # split targets and components on commas and whitespace, without glob expansion
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3459435Z [36;1mset -f  # split targets and components on commas and whitespace, without glob expansion[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3459807Z [36;1mflags=()[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3460069Z [36;1mfor t in ${targets//,/ }; do flags+=(--target "$t"); done[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3460454Z [36;1mfor c in ${components//,/ }; do flags+=(--component "$c"); done[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3460868Z [36;1mif [[ $toolchain == nightly && -n $components ]]; then flags+=(--allow-downgrade); fi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3461206Z [36;1mlog=$(mktemp)[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3461417Z [36;1mtrap 'rm -f "$log"' EXIT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3461659Z [36;1mfor attempt in 1 2 3 4 5; do[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3462128Z [36;1m  if rustup toolchain install "$toolchain" "${flags[@]}" --profile minimal --no-self-update --force-non-host 2>&1 | tee "$log"; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3462565Z [36;1m    break[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3462747Z [36;1m  else[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3462922Z [36;1m    status=$?[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3463112Z [36;1m  fi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3463358Z [36;1m  if [[ $attempt == 5 ]] || ! grep -Fq 'checksum failed for ' "$log" \[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3463797Z [36;1m      || ! grep -Fq 'this is likely due to an ongoing update of the official release server' "$log"; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3464383Z [36;1m    exit "$status"[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3464592Z [36;1m  fi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3464880Z [36;1m  echo "Retrying rustup toolchain install in 30 seconds (retry $attempt of 4)" >&2[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3465213Z [36;1m  sleep 30[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3465518Z [36;1mdone[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3527051Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3527350Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3527574Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3527926Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3528269Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3528575Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3528883Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3529307Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3529601Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3529808Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3529985Z   targets: 
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3530165Z   components: clippy, rustfmt
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3530374Z   RUSTUP_PERMIT_COPY_RENAME: 1
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.3530570Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.6042648Z info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7122664Z info: latest update on 2026-10-15 for version 1.99.1 (58cf8f9c3 2026-10-13)
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7345533Z info: removing previous version of component rustfmt
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7362706Z info: removing previous version of component clippy
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7786905Z info: removing previous version of component cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7832374Z info: removing previous version of component rust-std
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7892354Z info: removing previous version of component rustc
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:31:52.7936210Z info: downloading 5 components
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2235851Z 
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2298510Z   stable-x86_64-unknown-linux-gnu updated - rustc 1.99.1 (58cf8f9c3 2026-10-13) (from rustc 1.99.0 (b940084d7 2026-09-28))
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2299173Z 
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2382399Z ##[end-action id=__dtolnay_rust-toolchain.__run_4;outcome=success;conclusion=success;duration_ms=7924]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2496228Z ##[start-action display=rustup default stable;id=__dtolnay_rust-toolchain.__run_5]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2571974Z ##[group]Run rustup default "$toolchain" --force-non-host
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2572353Z [36;1mrustup default "$toolchain" --force-non-host[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2632108Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2632411Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2632656Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2633007Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2633350Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2633654Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2633981Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2634283Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2634560Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2634770Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2634952Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.2756484Z info: using existing install for stable-x86_64-unknown-linux-gnu
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3078454Z info: default toolchain set to stable-x86_64-unknown-linux-gnu
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3078905Z 
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3137512Z   stable-x86_64-unknown-linux-gnu unchanged - rustc 1.99.1 (58cf8f9c3 2026-10-13)
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3138011Z 
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3153885Z ##[end-action id=__dtolnay_rust-toolchain.__run_5;outcome=success;conclusion=success;duration_ms=65]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3251866Z ##[start-action display=Create cachekey;id=__dtolnay_rust-toolchain.rustc-version]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3325956Z ##[group]Run DATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3326839Z [36;1mDATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3327384Z [36;1mHASH=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-hash: //p')[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3327918Z [36;1mecho "cachekey=$(echo $DATE$HASH | head -c12)" >> $GITHUB_OUTPUT[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3387434Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3387730Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3387960Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3388315Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3388652Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3389064Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3389507Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3389822Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3390097Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3390307Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3390487Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3711058Z ##[end-action id=__dtolnay_rust-toolchain.rustc-version;outcome=success;conclusion=success;duration_ms=45]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3799636Z ##[start-action display=Disable incremental compilation;id=__dtolnay_rust-toolchain.__run_6]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3875573Z ##[group]Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3875928Z [36;1mif [ -z "${CARGO_INCREMENTAL+set}" ]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3876216Z [36;1m  echo CARGO_INCREMENTAL=0 >> $GITHUB_ENV[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3876460Z [36;1mfi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3937277Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3937574Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3937799Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3938198Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3938537Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3938880Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3939290Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3939596Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3939871Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.3940084Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4030083Z ##[end-action id=__dtolnay_rust-toolchain.__run_6;outcome=success;conclusion=success;duration_ms=22]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4096000Z ##[start-action display=Enable colors in Cargo output;id=__dtolnay_rust-toolchain.__run_7]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4173121Z ##[group]Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4173479Z [36;1mif [ -z "${CARGO_TERM_COLOR+set}" ]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4174050Z [36;1m  echo CARGO_TERM_COLOR=always >> $GITHUB_ENV[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4174440Z [36;1mfi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4242172Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4242513Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4242749Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4243125Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4243475Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4243773Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4244076Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4244399Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4244680Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4244884Z   CARGO_INCREMENTAL: 0
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4245066Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4337769Z ##[end-action id=__dtolnay_rust-toolchain.__run_7;outcome=success;conclusion=success;duration_ms=24]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4399830Z ##[start-action display=Enable Cargo sparse registry;id=__dtolnay_rust-toolchain.__run_8]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4514883Z ##[group]Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4515346Z [36;1m# implemented in 1.66, stabilized in 1.68, made default in 1.70[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4516069Z [36;1mif [ -z "${CARGO_REGISTRIES_CRATES_IO_PROTOCOL+set}" -o -f "/home/runner/work/_temp"/.implicit_cargo_registries_crates_io_protocol ]; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4516643Z [36;1m  if rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.6[89]\.'; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4517115Z [36;1m    touch "/home/runner/work/_temp"/.implicit_cargo_registries_crates_io_protocol || true[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4517558Z [36;1m    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse >> $GITHUB_ENV[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4517966Z [36;1m  elif rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.6[67]\.'; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4518434Z [36;1m    touch "/home/runner/work/_temp"/.implicit_cargo_registries_crates_io_protocol || true[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4518829Z [36;1m    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git >> $GITHUB_ENV[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4519314Z [36;1m  fi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4519481Z [36;1mfi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4581244Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4581626Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4581861Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4582211Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4582556Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4582853Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4583160Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4583458Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4583740Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4583953Z   CARGO_INCREMENTAL: 0
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4584140Z   CARGO_TERM_COLOR: always
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4584327Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4584502Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4874041Z ##[end-action id=__dtolnay_rust-toolchain.__run_8;outcome=success;conclusion=success;duration_ms=47]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.4934953Z ##[start-action display=Work around spurious network errors in curl 8.0;id=__dtolnay_rust-toolchain.__run_9]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5039970Z ##[group]Run # https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5040590Z [36;1m# https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5041078Z [36;1mif rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.7[01]\.'; then[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5041451Z [36;1m  echo CARGO_HTTP_MULTIPLEXING=false >> $GITHUB_ENV[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5041719Z [36;1mfi[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5102563Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5102846Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5103061Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5103420Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5103771Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5104066Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5104385Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5104688Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5104965Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5105173Z   CARGO_INCREMENTAL: 0
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5105350Z   CARGO_TERM_COLOR: always
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5105541Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5105711Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5287477Z ##[end-action id=__dtolnay_rust-toolchain.__run_9;outcome=success;conclusion=success;duration_ms=35]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5352917Z ##[start-action display=rustc +stable --version --verbose;id=__dtolnay_rust-toolchain.__run_10]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5474890Z ##[group]Run rustc +"$toolchain" --version --verbose
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5475387Z [36;1mrustc +"$toolchain" --version --verbose[0m
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5561807Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5562279Z env:
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5562623Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5563215Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5563774Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5564272Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5564791Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5565293Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5565760Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5566089Z   CARGO_INCREMENTAL: 0
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5566393Z   CARGO_TERM_COLOR: always
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5566702Z   toolchain: stable
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5566973Z ##[endgroup]
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5743292Z rustc 1.99.1 (58cf8f9c3 2026-10-13)
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5744249Z binary: rustc
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5745198Z commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5745954Z commit-date: 2026-10-13
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5746381Z host: x86_64-unknown-linux-gnu
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5746775Z release: 1.99.1
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5747097Z LLVM version: 23.1.1
+Quality gates	Run dtolnay/rust-toolchain@stable	2026-10-17T06:32:00.5760160Z ##[end-action id=__dtolnay_rust-toolchain.__run_10;outcome=success;conclusion=success;duration_ms=40]
+Quality gates	Run npm ci	﻿2026-10-17T06:32:00.6019675Z ##[group]Run npm ci
+Quality gates	Run npm ci	2026-10-17T06:32:00.6019950Z [36;1mnpm ci[0m
+Quality gates	Run npm ci	2026-10-17T06:32:00.6079682Z shell: /usr/bin/bash -e {0}
+Quality gates	Run npm ci	2026-10-17T06:32:00.6079933Z env:
+Quality gates	Run npm ci	2026-10-17T06:32:00.6080171Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm ci	2026-10-17T06:32:00.6080559Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run npm ci	2026-10-17T06:32:00.6080921Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm ci	2026-10-17T06:32:00.6081239Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm ci	2026-10-17T06:32:00.6081559Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm ci	2026-10-17T06:32:00.6081864Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run npm ci	2026-10-17T06:32:00.6082135Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run npm ci	2026-10-17T06:32:00.6082350Z   CARGO_INCREMENTAL: 0
+Quality gates	Run npm ci	2026-10-17T06:32:00.6082539Z   CARGO_TERM_COLOR: always
+Quality gates	Run npm ci	2026-10-17T06:32:00.6082725Z ##[endgroup]
+Quality gates	Run npm ci	2026-10-17T06:32:03.6376510Z 
+Quality gates	Run npm ci	2026-10-17T06:32:03.6377403Z added 4 packages, and audited 5 packages in 3s
+Quality gates	Run npm ci	2026-10-17T06:32:03.6383319Z 
+Quality gates	Run npm ci	2026-10-17T06:32:03.6383932Z found 0 vulnerabilities
+Quality gates	Run npm run security:check	﻿2026-10-17T06:32:03.6904182Z ##[group]Run npm run security:check
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6904512Z [36;1mnpm run security:check[0m
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6959925Z shell: /usr/bin/bash -e {0}
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6960157Z env:
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6960398Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6960761Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6961128Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6961433Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6961744Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6962047Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6962320Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6962533Z   CARGO_INCREMENTAL: 0
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6962730Z   CARGO_TERM_COLOR: always
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.6962923Z ##[endgroup]
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.7847261Z 
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.7847752Z > adobepy@0.11.1 security:check
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.7848304Z > npm audit --audit-level=moderate
+Quality gates	Run npm run security:check	2026-10-17T06:32:03.7848573Z 
+Quality gates	Run npm run security:check	2026-10-17T06:32:04.1087054Z found 0 vulnerabilities
+Quality gates	Run npm run lint	﻿2026-10-17T06:32:04.1372092Z ##[group]Run npm run lint
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1372353Z [36;1mnpm run lint[0m
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1427197Z shell: /usr/bin/bash -e {0}
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1427422Z env:
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1427663Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1428186Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1428532Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1428834Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1429372Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1429694Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1429966Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1430178Z   CARGO_INCREMENTAL: 0
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1430373Z   CARGO_TERM_COLOR: always
+Quality gates	Run npm run lint	2026-10-17T06:32:04.1430564Z ##[endgroup]
+Quality gates	Run npm run lint	2026-10-17T06:32:04.2235241Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.2235848Z > adobepy@0.11.1 lint
+Quality gates	Run npm run lint	2026-10-17T06:32:04.2236371Z > npm run lint:python && npm run lint:typescript && npm run lint:rust
+Quality gates	Run npm run lint	2026-10-17T06:32:04.2236632Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.3023944Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.3024344Z > adobepy@0.11.1 lint:python
+Quality gates	Run npm run lint	2026-10-17T06:32:04.3025243Z > python -m compileall -q python generators scripts && npm run protocol:check && npm run architecture:check && npm run facades:check && npm run stubs:check && npm run api:sources:validate && npm run abi3:check
+Quality gates	Run npm run lint	2026-10-17T06:32:04.3025811Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7488764Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7489665Z > adobepy@0.11.1 protocol:check
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7490317Z > python scripts/check_protocol_contract.py
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7490629Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7888280Z protocol contract ok: rust protocol constants, fields, and bridge envelopes
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7889174Z protocol contract ok: bridges/uxp/core/src/protocol.ts
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7889746Z protocol contract ok: bridges/cep/core/src/protocol.ts
+Quality gates	Run npm run lint	2026-10-17T06:32:04.7890264Z protocol contract ok: python error class mapping
+Quality gates	Run npm run lint	2026-10-17T06:32:04.8710019Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:04.8710612Z > adobepy@0.11.1 architecture:check
+Quality gates	Run npm run lint	2026-10-17T06:32:04.8710971Z > python scripts/check_architecture.py
+Quality gates	Run npm run lint	2026-10-17T06:32:04.8711143Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1694069Z architecture ok: after-effects: facade package after_effects
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1702678Z architecture ok: illustrator: facade package illustrator
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1703370Z architecture ok: indesign: facade package indesign
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1703953Z architecture ok: photoshop: facade package photoshop
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1704528Z architecture ok: premiere: facade package premiere
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1705103Z architecture ok: adobe.core: no host-specific imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1705675Z architecture ok: adobe.raw: no host-specific imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1706254Z architecture ok: adobe.dcc_mcp: no host-specific imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1706927Z architecture ok: adobe.after_effects: no sibling facade imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1707581Z architecture ok: adobe.illustrator: no sibling facade imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1708237Z architecture ok: adobe.indesign: no sibling facade imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1708821Z architecture ok: adobe.photoshop: no sibling facade imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1709509Z architecture ok: adobe.premiere: no sibling facade imports
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1710202Z architecture ok: facade aliases: every camelCase member has a snake_case sibling
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1710991Z architecture ok: after-effects: 52 runtime invoke pairs declared in IR
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1711759Z architecture ok: illustrator: 44 runtime invoke pairs declared in IR
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1712494Z architecture ok: indesign: 30 runtime invoke pairs declared in IR
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1713196Z architecture ok: photoshop: 57 runtime invoke pairs declared in IR
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1713901Z architecture ok: premiere: 28 runtime invoke pairs declared in IR
+Quality gates	Run npm run lint	2026-10-17T06:32:05.1714616Z architecture ok: bridge core boundaries: 8 TypeScript files checked
+Quality gates	Run npm run lint	2026-10-17T06:32:05.2539430Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.2540397Z > adobepy@0.11.1 facades:check
+Quality gates	Run npm run lint	2026-10-17T06:32:05.2540795Z > python scripts/check_generated_facade_contracts.py
+Quality gates	Run npm run lint	2026-10-17T06:32:05.2541003Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.4438136Z facade contract ok: after-effects: generated facade contract matches IR and runtime (14 classes, 323 public members)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.4439779Z facade contract ok: illustrator: generated facade contract matches IR and runtime (15 classes, 402 public members)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.4440526Z facade contract ok: indesign: generated facade contract matches IR and runtime (14 classes, 202 public members)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.4441218Z facade contract ok: photoshop: generated facade contract matches IR and runtime (15 classes, 182 public members)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.4441932Z facade contract ok: premiere: generated facade contract matches IR and runtime (12 classes, 164 public members)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.5295645Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.5296169Z > adobepy@0.11.1 stubs:check
+Quality gates	Run npm run lint	2026-10-17T06:32:05.5296533Z > python scripts/check_generated_stubs.py
+Quality gates	Run npm run lint	2026-10-17T06:32:05.5296752Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.6537222Z stubs ok: after-effects: generated stub matches IR and runtime facade
+Quality gates	Run npm run lint	2026-10-17T06:32:05.6537818Z stubs ok: illustrator: generated stub matches IR and runtime facade
+Quality gates	Run npm run lint	2026-10-17T06:32:05.6538297Z stubs ok: indesign: generated stub matches IR and runtime facade
+Quality gates	Run npm run lint	2026-10-17T06:32:05.6538720Z stubs ok: photoshop: generated stub matches IR and runtime facade
+Quality gates	Run npm run lint	2026-10-17T06:32:05.6539315Z stubs ok: premiere: generated stub matches IR and runtime facade
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7384352Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7384890Z > adobepy@0.11.1 api:sources:validate
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7385255Z > python scripts/validate_api_sources.py
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7385430Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7733179Z valid api source: photoshop: uxp via photoshop (8 mvp, 0 planned)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7733732Z valid api source: indesign: uxp via indesign (5 mvp, 0 planned)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7734192Z valid api source: premiere: uxp via premierepro (5 mvp, 0 planned)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7734648Z valid api source: after-effects: cep via extendscript (5 mvp, 0 planned)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.7735148Z valid api source: illustrator: cep via extendscript (5 mvp, 0 planned)
+Quality gates	Run npm run lint	2026-10-17T06:32:05.8577475Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.8578151Z > adobepy@0.11.1 abi3:check
+Quality gates	Run npm run lint	2026-10-17T06:32:05.8578562Z > python scripts/check_native_abi3_config.py
+Quality gates	Run npm run lint	2026-10-17T06:32:05.8578743Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:05.9846311Z native abi3 contract ok: pure wheel now, future pyo3 extensions must use abi3-py38
+Quality gates	Run npm run lint	2026-10-17T06:32:06.0733105Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:06.0733611Z > adobepy@0.11.1 lint:typescript
+Quality gates	Run npm run lint	2026-10-17T06:32:06.0733937Z > npm run bridge:check
+Quality gates	Run npm run lint	2026-10-17T06:32:06.0734067Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:06.1494810Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:06.1495348Z > adobepy@0.11.1 bridge:check
+Quality gates	Run npm run lint	2026-10-17T06:32:06.1495845Z > tsc -p bridges/uxp/tsconfig.json && tsc -p bridges/cep/tsconfig.json
+Quality gates	Run npm run lint	2026-10-17T06:32:06.1496106Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:07.5825375Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:07.5825921Z > adobepy@0.11.1 lint:rust
+Quality gates	Run npm run lint	2026-10-17T06:32:07.5826415Z > cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings
+Quality gates	Run npm run lint	2026-10-17T06:32:07.5826719Z 
+Quality gates	Run npm run lint	2026-10-17T06:32:07.8066552Z [1m[92m    Updating[0m crates.io index
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0070221Z [1m[92m Downloading[0m crates ...
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0434510Z [1m[92m  Downloaded[0m anstyle-query v1.1.5
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0462533Z [1m[92m  Downloaded[0m clap_lex v1.1.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0469624Z [1m[92m  Downloaded[0m generic-array v0.14.7
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0481012Z [1m[92m  Downloaded[0m anstyle v1.0.14
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0495201Z [1m[92m  Downloaded[0m anstyle-parse v1.0.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0510811Z [1m[92m  Downloaded[0m futures-macro v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0520323Z [1m[92m  Downloaded[0m futures-task v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0531735Z [1m[92m  Downloaded[0m utf8parse v0.2.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0541608Z [1m[92m  Downloaded[0m errno v0.3.14
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0554012Z [1m[92m  Downloaded[0m unicode-ident v1.0.24
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0576321Z [1m[92m  Downloaded[0m anstream v1.0.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0594673Z [1m[92m  Downloaded[0m data-encoding v2.11.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0602715Z [1m[92m  Downloaded[0m lock_api v0.4.14
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0612861Z [1m[92m  Downloaded[0m matchit v0.8.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0630590Z [1m[92m  Downloaded[0m futures-channel v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0645473Z [1m[92m  Downloaded[0m uuid v1.23.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0670444Z [1m[92m  Downloaded[0m version_check v0.9.5
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0680724Z [1m[92m  Downloaded[0m aho-corasick v1.1.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0723314Z [1m[92m  Downloaded[0m clap v4.6.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0803002Z [1m[92m  Downloaded[0m clap_builder v4.6.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0861610Z [1m[92m  Downloaded[0m digest v0.10.7
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0880352Z [1m[92m  Downloaded[0m futures-sink v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.0887813Z [1m[92m  Downloaded[0m futures-util v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1011930Z [1m[92m  Downloaded[0m zmij v1.0.21
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1025829Z [1m[92m  Downloaded[0m futures-core v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1036292Z [1m[92m  Downloaded[0m serde_derive v1.0.228
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1060974Z [1m[92m  Downloaded[0m sharded-slab v0.1.7
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1087615Z [1m[92m  Downloaded[0m zerocopy v0.8.48
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1269986Z [1m[92m  Downloaded[0m socket2 v0.6.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1284350Z [1m[92m  Downloaded[0m tokio-macros v2.7.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1292781Z [1m[92m  Downloaded[0m clap_derive v4.6.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1310342Z [1m[92m  Downloaded[0m proc-macro2 v1.0.106
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1334034Z [1m[92m  Downloaded[0m base64 v0.22.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1364809Z [1m[92m  Downloaded[0m hyper-util v0.1.20
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1415268Z [1m[92m  Downloaded[0m mio v1.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1464967Z [1m[92m  Downloaded[0m sync_wrapper v1.0.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1471470Z [1m[92m  Downloaded[0m thiserror v2.0.18
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1526276Z [1m[92m  Downloaded[0m axum-core v0.5.6
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1544279Z [1m[92m  Downloaded[0m serde_path_to_error v0.1.20
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1556908Z [1m[92m  Downloaded[0m tower-service v0.3.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1563162Z [1m[92m  Downloaded[0m sha1 v0.10.6
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1576450Z [1m[92m  Downloaded[0m sha2 v0.10.9
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1597005Z [1m[92m  Downloaded[0m signal-hook-registry v1.4.8
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1606356Z [1m[92m  Downloaded[0m thiserror-impl v2.0.18
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1617945Z [1m[92m  Downloaded[0m tokio-tungstenite v0.29.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1634311Z [1m[92m  Downloaded[0m tracing-core v0.1.36
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1656334Z [1m[92m  Downloaded[0m crypto-common v0.1.7
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1663847Z [1m[92m  Downloaded[0m cpufeatures v0.2.17
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1674614Z [1m[92m  Downloaded[0m serde v1.0.228
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1702704Z [1m[92m  Downloaded[0m percent-encoding v2.3.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1709243Z [1m[92m  Downloaded[0m slab v0.4.12
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1719512Z [1m[92m  Downloaded[0m typenum v1.20.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1756258Z [1m[92m  Downloaded[0m form_urlencoded v1.2.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1762901Z [1m[92m  Downloaded[0m lazy_static v1.5.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1777081Z [1m[92m  Downloaded[0m strsim v0.11.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1787563Z [1m[92m  Downloaded[0m serde_json v1.0.149
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1847501Z [1m[92m  Downloaded[0m cfg-if v1.0.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1858162Z [1m[92m  Downloaded[0m anyhow v1.0.102
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1891032Z [1m[92m  Downloaded[0m log v0.4.29
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1910918Z [1m[92m  Downloaded[0m quote v1.0.45
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1932857Z [1m[92m  Downloaded[0m thread_local v1.1.9
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1945176Z [1m[92m  Downloaded[0m rand v0.9.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1976354Z [1m[92m  Downloaded[0m block-buffer v0.10.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.1984957Z [1m[92m  Downloaded[0m hyper v1.9.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2039601Z [1m[92m  Downloaded[0m matchers v0.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2048489Z [1m[92m  Downloaded[0m ppv-lite86 v0.2.21
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2059359Z [1m[92m  Downloaded[0m tower-layer v0.3.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2067171Z [1m[92m  Downloaded[0m heck v0.5.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2077602Z [1m[92m  Downloaded[0m ryu v1.0.23
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2103912Z [1m[92m  Downloaded[0m itoa v1.0.18
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2115930Z [1m[92m  Downloaded[0m is_terminal_polyfill v1.70.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2123637Z [1m[92m  Downloaded[0m mime v0.3.17
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2134502Z [1m[92m  Downloaded[0m nu-ansi-term v0.50.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2153750Z [1m[92m  Downloaded[0m once_cell v1.21.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2174368Z [1m[92m  Downloaded[0m serde_urlencoded v0.7.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2188054Z [1m[92m  Downloaded[0m colorchoice v1.0.5
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2196081Z [1m[92m  Downloaded[0m atomic-waker v1.1.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2206156Z [1m[92m  Downloaded[0m http-body-util v0.1.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2220463Z [1m[92m  Downloaded[0m rand_core v0.9.5
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2231438Z [1m[92m  Downloaded[0m http-body v1.0.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2239546Z [1m[92m  Downloaded[0m scopeguard v1.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2249266Z [1m[92m  Downloaded[0m httpdate v1.0.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2258888Z [1m[92m  Downloaded[0m pin-project-lite v0.2.17
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2308194Z [1m[92m  Downloaded[0m rand_chacha v0.9.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2317790Z [1m[92m  Downloaded[0m smallvec v1.15.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2335151Z [1m[92m  Downloaded[0m tracing-log v0.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2346283Z [1m[92m  Downloaded[0m tracing-attributes v0.1.31
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2367835Z [1m[92m  Downloaded[0m httparse v1.10.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2388544Z [1m[92m  Downloaded[0m parking_lot_core v0.9.12
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2405887Z [1m[92m  Downloaded[0m getrandom v0.3.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2434771Z [1m[92m  Downloaded[0m parking_lot v0.12.5
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2455202Z [1m[92m  Downloaded[0m serde_core v1.0.228
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2477386Z [1m[92m  Downloaded[0m getrandom v0.4.2
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2508931Z [1m[92m  Downloaded[0m tower v0.5.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2593214Z [1m[92m  Downloaded[0m tungstenite v0.29.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2621850Z [1m[92m  Downloaded[0m bytes v1.11.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2656460Z [1m[92m  Downloaded[0m memchr v2.8.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2700743Z [1m[92m  Downloaded[0m syn v2.0.117
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2787779Z [1m[92m  Downloaded[0m http v1.4.0
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2816641Z [1m[92m  Downloaded[0m axum v0.8.9
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2884475Z [1m[92m  Downloaded[0m tracing-subscriber v0.3.23
+Quality gates	Run npm run lint	2026-10-17T06:32:08.2952967Z [1m[92m  Downloaded[0m regex-syntax v0.8.10
+Quality gates	Run npm run lint	2026-10-17T06:32:08.3009720Z [1m[92m  Downloaded[0m tracing v0.1.44
+Quality gates	Run npm run lint	2026-10-17T06:32:08.3141449Z [1m[92m  Downloaded[0m regex-automata v0.4.14
+Quality gates	Run npm run lint	2026-10-17T06:32:08.3258018Z [1m[92m  Downloaded[0m tokio v1.52.3
+Quality gates	Run npm run lint	2026-10-17T06:32:08.3629223Z [1m[92m  Downloaded[0m libc v0.2.186
+Quality gates	Run npm run lint	2026-10-17T06:32:08.4406551Z [1m[92m   Compiling[0m proc-macro2 v1.0.106
+Quality gates	Run npm run lint	2026-10-17T06:32:08.4407025Z [1m[92m   Compiling[0m unicode-ident v1.0.24
+Quality gates	Run npm run lint	2026-10-17T06:32:08.4425314Z [1m[92m   Compiling[0m quote v1.0.45
+Quality gates	Run npm run lint	2026-10-17T06:32:08.4459693Z [1m[92m   Compiling[0m libc v0.2.186
+Quality gates	Run npm run lint	2026-10-17T06:32:08.4845212Z [1m[92m    Checking[0m cfg-if v1.0.4
+Quality gates	Run npm run lint	2026-10-17T06:32:08.5019798Z [1m[92m    Checking[0m itoa v1.0.18
+Quality gates	Run npm run lint	2026-10-17T06:32:08.5739500Z [1m[92m    Checking[0m pin-project-lite v0.2.17
+Quality gates	Run npm run lint	2026-10-17T06:32:08.5891338Z [1m[92m   Compiling[0m version_check v0.9.5
+Quality gates	Run npm run lint	2026-10-17T06:32:08.6051322Z [1m[92m    Checking[0m bytes v1.11.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.7500598Z [1m[92m   Compiling[0m generic-array v0.14.7
+Quality gates	Run npm run lint	2026-10-17T06:32:08.8390447Z [1m[92m    Checking[0m futures-core v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:08.8780389Z [1m[92m    Checking[0m smallvec v1.15.1
+Quality gates	Run npm run lint	2026-10-17T06:32:08.9679167Z [1m[92m   Compiling[0m parking_lot_core v0.9.12
+Quality gates	Run npm run lint	2026-10-17T06:32:09.0620471Z [1m[92m   Compiling[0m syn v2.0.117
+Quality gates	Run npm run lint	2026-10-17T06:32:09.0685089Z [1m[92m   Compiling[0m serde_core v1.0.228
+Quality gates	Run npm run lint	2026-10-17T06:32:09.0774451Z [1m[92m    Checking[0m typenum v1.20.0
+Quality gates	Run npm run lint	2026-10-17T06:32:09.2330487Z [1m[92m    Checking[0m http v1.4.0
+Quality gates	Run npm run lint	2026-10-17T06:32:09.2670648Z [1m[92m   Compiling[0m zerocopy v0.8.48
+Quality gates	Run npm run lint	2026-10-17T06:32:09.4455586Z [1m[92m    Checking[0m log v0.4.29
+Quality gates	Run npm run lint	2026-10-17T06:32:09.5260490Z [1m[92m    Checking[0m scopeguard v1.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:09.5533631Z [1m[92m   Compiling[0m getrandom v0.3.4
+Quality gates	Run npm run lint	2026-10-17T06:32:09.6713876Z [1m[92m    Checking[0m lock_api v0.4.14
+Quality gates	Run npm run lint	2026-10-17T06:32:09.7845911Z [1m[92m    Checking[0m errno v0.3.14
+Quality gates	Run npm run lint	2026-10-17T06:32:09.8220638Z [1m[92m   Compiling[0m httparse v1.10.1
+Quality gates	Run npm run lint	2026-10-17T06:32:09.9640856Z [1m[92m   Compiling[0m thiserror v2.0.18
+Quality gates	Run npm run lint	2026-10-17T06:32:10.0270782Z [1m[92m    Checking[0m once_cell v1.21.4
+Quality gates	Run npm run lint	2026-10-17T06:32:10.1101020Z [1m[92m    Checking[0m tracing-core v0.1.36
+Quality gates	Run npm run lint	2026-10-17T06:32:10.1460610Z [1m[92m    Checking[0m block-buffer v0.10.4
+Quality gates	Run npm run lint	2026-10-17T06:32:10.1970639Z [1m[92m    Checking[0m crypto-common v0.1.7
+Quality gates	Run npm run lint	2026-10-17T06:32:10.2530827Z [1m[92m    Checking[0m signal-hook-registry v1.4.8
+Quality gates	Run npm run lint	2026-10-17T06:32:10.3190456Z [1m[92m    Checking[0m parking_lot v0.12.5
+Quality gates	Run npm run lint	2026-10-17T06:32:10.4880363Z [1m[92m    Checking[0m socket2 v0.6.3
+Quality gates	Run npm run lint	2026-10-17T06:32:10.6636383Z [1m[92m    Checking[0m mio v1.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:10.8600669Z [1m[92m   Compiling[0m zmij v1.0.21
+Quality gates	Run npm run lint	2026-10-17T06:32:10.9680474Z [1m[92m   Compiling[0m serde v1.0.228
+Quality gates	Run npm run lint	2026-10-17T06:32:11.1241035Z [1m[92m    Checking[0m rand_core v0.9.5
+Quality gates	Run npm run lint	2026-10-17T06:32:11.2390292Z [1m[92m    Checking[0m digest v0.10.7
+Quality gates	Run npm run lint	2026-10-17T06:32:11.3277395Z [1m[92m    Checking[0m http-body v1.0.1
+Quality gates	Run npm run lint	2026-10-17T06:32:11.3340556Z [1m[92m    Checking[0m cpufeatures v0.2.17
+Quality gates	Run npm run lint	2026-10-17T06:32:11.3485978Z [1m[92m   Compiling[0m serde_json v1.0.149
+Quality gates	Run npm run lint	2026-10-17T06:32:11.4360668Z [1m[92m    Checking[0m slab v0.4.12
+Quality gates	Run npm run lint	2026-10-17T06:32:11.5035177Z [1m[92m    Checking[0m futures-sink v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:11.5177862Z [1m[92m    Checking[0m tower-service v0.3.3
+Quality gates	Run npm run lint	2026-10-17T06:32:11.5294907Z [1m[92m    Checking[0m futures-task v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:11.5446291Z [1m[92m    Checking[0m memchr v2.8.0
+Quality gates	Run npm run lint	2026-10-17T06:32:11.5932093Z [1m[92m    Checking[0m sha1 v0.10.6
+Quality gates	Run npm run lint	2026-10-17T06:32:11.6634823Z [1m[92m    Checking[0m futures-channel v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:11.7537151Z [1m[92m   Compiling[0m getrandom v0.4.2
+Quality gates	Run npm run lint	2026-10-17T06:32:11.8540681Z [1m[92m    Checking[0m percent-encoding v2.3.2
+Quality gates	Run npm run lint	2026-10-17T06:32:11.9010669Z [1m[92m    Checking[0m atomic-waker v1.1.2
+Quality gates	Run npm run lint	2026-10-17T06:32:11.9290725Z [1m[92m    Checking[0m httpdate v1.0.3
+Quality gates	Run npm run lint	2026-10-17T06:32:11.9850966Z [1m[92m    Checking[0m data-encoding v2.11.0
+Quality gates	Run npm run lint	2026-10-17T06:32:12.1470412Z [1m[92m    Checking[0m tower-layer v0.3.3
+Quality gates	Run npm run lint	2026-10-17T06:32:12.2170442Z [1m[92m    Checking[0m sync_wrapper v1.0.2
+Quality gates	Run npm run lint	2026-10-17T06:32:12.2440399Z [1m[92m    Checking[0m form_urlencoded v1.2.2
+Quality gates	Run npm run lint	2026-10-17T06:32:12.2960469Z [1m[92m    Checking[0m http-body-util v0.1.3
+Quality gates	Run npm run lint	2026-10-17T06:32:12.4000917Z [1m[92m    Checking[0m ryu v1.0.23
+Quality gates	Run npm run lint	2026-10-17T06:32:12.4100133Z [1m[92m    Checking[0m mime v0.3.17
+Quality gates	Run npm run lint	2026-10-17T06:32:12.4503570Z [1m[92m   Compiling[0m anyhow v1.0.102
+Quality gates	Run npm run lint	2026-10-17T06:32:12.5598401Z [1m[92m    Checking[0m serde_path_to_error v0.1.20
+Quality gates	Run npm run lint	2026-10-17T06:32:12.5915935Z [1m[92m   Compiling[0m thiserror-impl v2.0.18
+Quality gates	Run npm run lint	2026-10-17T06:32:12.6221506Z [1m[92m   Compiling[0m tokio-macros v2.7.0
+Quality gates	Run npm run lint	2026-10-17T06:32:12.7470705Z [1m[92m   Compiling[0m tracing-attributes v0.1.31
+Quality gates	Run npm run lint	2026-10-17T06:32:12.9885338Z [1m[92m    Checking[0m tokio v1.52.3
+Quality gates	Run npm run lint	2026-10-17T06:32:13.0918159Z [1m[92m    Checking[0m ppv-lite86 v0.2.21
+Quality gates	Run npm run lint	2026-10-17T06:32:13.3011129Z [1m[92m   Compiling[0m serde_derive v1.0.228
+Quality gates	Run npm run lint	2026-10-17T06:32:13.4850404Z [1m[92m    Checking[0m rand_chacha v0.9.0
+Quality gates	Run npm run lint	2026-10-17T06:32:13.5920594Z [1m[92m    Checking[0m tracing v0.1.44
+Quality gates	Run npm run lint	2026-10-17T06:32:13.6011346Z [1m[92m   Compiling[0m futures-macro v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:13.6980517Z [1m[92m    Checking[0m rand v0.9.4
+Quality gates	Run npm run lint	2026-10-17T06:32:14.0120568Z [1m[92m    Checking[0m tungstenite v0.29.0
+Quality gates	Run npm run lint	2026-10-17T06:32:14.0570842Z [1m[92m    Checking[0m futures-util v0.3.32
+Quality gates	Run npm run lint	2026-10-17T06:32:14.3051029Z [1m[92m    Checking[0m axum-core v0.5.6
+Quality gates	Run npm run lint	2026-10-17T06:32:15.2180575Z [1m[92m    Checking[0m matchit v0.8.4
+Quality gates	Run npm run lint	2026-10-17T06:32:15.3260639Z [1m[92m    Checking[0m base64 v0.22.1
+Quality gates	Run npm run lint	2026-10-17T06:32:15.5250453Z [1m[92m    Checking[0m uuid v1.23.1
+Quality gates	Run npm run lint	2026-10-17T06:32:15.5630539Z [1m[92m    Checking[0m sha2 v0.10.9
+Quality gates	Run npm run lint	2026-10-17T06:32:15.6613838Z [1m[92m    Checking[0m utf8parse v0.2.2
+Quality gates	Run npm run lint	2026-10-17T06:32:15.6910860Z [1m[92m    Checking[0m anstyle-parse v1.0.0
+Quality gates	Run npm run lint	2026-10-17T06:32:15.7251166Z [1m[92m    Checking[0m hyper v1.9.0
+Quality gates	Run npm run lint	2026-10-17T06:32:15.7294197Z [1m[92m    Checking[0m tower v0.5.3
+Quality gates	Run npm run lint	2026-10-17T06:32:15.7467095Z [1m[92m    Checking[0m tokio-tungstenite v0.29.0
+Quality gates	Run npm run lint	2026-10-17T06:32:15.8730701Z [1m[92m    Checking[0m anstyle v1.0.14
+Quality gates	Run npm run lint	2026-10-17T06:32:15.9190614Z [1m[92m    Checking[0m serde_urlencoded v0.7.1
+Quality gates	Run npm run lint	2026-10-17T06:32:15.9551390Z [1m[92m    Checking[0m adobepy-protocol v0.1.0 (/home/runner/work/adobepy/adobepy/crates/adobepy-protocol)
+Quality gates	Run npm run lint	2026-10-17T06:32:15.9606808Z [1m[92m    Checking[0m regex-syntax v0.8.10
+Quality gates	Run npm run lint	2026-10-17T06:32:16.0260872Z [1m[92m    Checking[0m is_terminal_polyfill v1.70.2
+Quality gates	Run npm run lint	2026-10-17T06:32:16.0500803Z [1m[92m    Checking[0m colorchoice v1.0.5
+Quality gates	Run npm run lint	2026-10-17T06:32:16.0740417Z [1m[92m    Checking[0m anstyle-query v1.1.5
+Quality gates	Run npm run lint	2026-10-17T06:32:16.1010389Z [1m[92m    Checking[0m anstream v1.0.0
+Quality gates	Run npm run lint	2026-10-17T06:32:16.1453331Z [1m[92m    Checking[0m hyper-util v0.1.20
+Quality gates	Run npm run lint	2026-10-17T06:32:16.2021021Z [1m[92m    Checking[0m strsim v0.11.1
+Quality gates	Run npm run lint	2026-10-17T06:32:16.2700440Z [1m[92m    Checking[0m clap_lex v1.1.0
+Quality gates	Run npm run lint	2026-10-17T06:32:16.2970757Z [1m[92m    Checking[0m axum v0.8.9
+Quality gates	Run npm run lint	2026-10-17T06:32:16.3230874Z [1m[92m    Checking[0m lazy_static v1.5.0
+Quality gates	Run npm run lint	2026-10-17T06:32:16.3541276Z [1m[92m   Compiling[0m heck v0.5.0
+Quality gates	Run npm run lint	2026-10-17T06:32:16.4570511Z [1m[92m   Compiling[0m clap_derive v4.6.1
+Quality gates	Run npm run lint	2026-10-17T06:32:16.5670614Z [1m[92m    Checking[0m regex-automata v0.4.14
+Quality gates	Run npm run lint	2026-10-17T06:32:16.7842598Z [1m[92m    Checking[0m sharded-slab v0.1.7
+Quality gates	Run npm run lint	2026-10-17T06:32:17.1070827Z [1m[92m    Checking[0m clap_builder v4.6.0
+Quality gates	Run npm run lint	2026-10-17T06:32:17.6530738Z [1m[92m    Checking[0m matchers v0.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:17.6980498Z [1m[92m    Checking[0m tracing-log v0.2.0
+Quality gates	Run npm run lint	2026-10-17T06:32:17.7330577Z [1m[92m    Checking[0m thread_local v1.1.9
+Quality gates	Run npm run lint	2026-10-17T06:32:17.7600543Z [1m[92m    Checking[0m nu-ansi-term v0.50.3
+Quality gates	Run npm run lint	2026-10-17T06:32:17.8751039Z [1m[92m    Checking[0m tracing-subscriber v0.3.23
+Quality gates	Run npm run lint	2026-10-17T06:32:18.1720506Z [1m[92m    Checking[0m clap v4.6.1
+Quality gates	Run npm run lint	2026-10-17T06:32:18.6446180Z [1m[92m    Checking[0m adobepy-broker v0.1.0 (/home/runner/work/adobepy/adobepy/crates/adobepy-broker)
+Quality gates	Run npm run lint	2026-10-17T06:32:19.5534660Z [1m[92m    Checking[0m adobepy-cli v0.1.0 (/home/runner/work/adobepy/adobepy/crates/adobepy-cli)
+Quality gates	Run npm run lint	2026-10-17T06:32:20.2576694Z [1m[92m    Finished[0m `dev` profile [unoptimized + debuginfo] target(s) in 12.47s
+Quality gates	Release gate scenarios	﻿2026-10-17T06:32:20.3289645Z ##[group]Run bash scripts/test-gate-release-pr.sh
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3289999Z [36;1mbash scripts/test-gate-release-pr.sh[0m
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3344641Z shell: /usr/bin/bash -e {0}
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3344862Z env:
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3345093Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3345447Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3345816Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3346126Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3346430Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3346731Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3347010Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3347219Z   CARGO_INCREMENTAL: 0
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3347403Z   CARGO_TERM_COLOR: always
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.3347590Z ##[endgroup]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.4212074Z PASS  1 newest success, older cancelled          rc=0  [merged,redispatch]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.4828684Z PASS  2 newest cancelled, older success          rc=0  [ci_request]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.5433024Z PASS  3 newest failed                            rc=1  [error]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.6022163Z PASS  4 head moved before re-read                rc=0  [skip]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.6686394Z PASS  5 head moved after re-read                 rc=1  [error]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.7411376Z PASS  6 unchanged, single success                rc=0  [merged,redispatch]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.8041099Z PASS  7 no run for head, no check runs           rc=0  [ci_request]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.8679605Z PASS  8 no run for head, checks green            rc=0  [ci_request]
+Quality gates	Release gate scenarios	2026-10-17T06:32:20.9401710Z PASS  9 other-head failure, own head success     rc=0  [merged,redispatch]
+Quality gates	Release gate scenarios	2026-10-17T06:32:21.0007287Z PASS  10 run in progress                         rc=0  [wait]
+Quality gates	Release gate scenarios	2026-10-17T06:32:21.0690724Z PASS  11 head re-read transient failure          rc=1  [error]
+Quality gates	Release gate scenarios	2026-10-17T06:32:21.1079792Z PASS  12 check-runs query refused                rc=1  [error]
+Quality gates	Release gate scenarios	2026-10-17T06:32:21.1719479Z PASS  13 ci dispatch refused                     rc=1  [error]
+Quality gates	Release gate scenarios	2026-10-17T06:32:21.2434462Z PASS  14 release re-dispatch refused             rc=1  [merged,error]
+Quality gates	Release gate scenarios	2026-10-17T06:32:26.0190098Z PASS  15 auto-merge query fails (unguarded)      rc=0  [warning]
+Quality gates	Release gate scenarios	2026-10-17T06:32:26.0843404Z PASS  16 stalled release PR                      rc=1  [ci_request,error,stalled]
+Quality gates	Release gate scenarios	2026-10-17T06:32:26.0862643Z 
+Quality gates	Release gate scenarios	2026-10-17T06:32:26.0863031Z all release gate scenarios passed
+Quality gates	Lint workflows	﻿2026-10-17T06:32:26.1045031Z ##[group]Run set -euo pipefail
+Quality gates	Lint workflows	2026-10-17T06:32:26.1045319Z [36;1mset -euo pipefail[0m
+Quality gates	Lint workflows	2026-10-17T06:32:26.1045525Z [36;1mversion=1.7.12[0m
+Quality gates	Lint workflows	2026-10-17T06:32:26.1045957Z [36;1murl="https://github.com/rhysd/actionlint/releases/download/v${version}/actionlint_${version}_linux_amd64.tar.gz"[0m
+Quality gates	Lint workflows	2026-10-17T06:32:26.1046465Z [36;1mcurl -sSfL "$url" | tar -xz -C /usr/local/bin actionlint[0m
+Quality gates	Lint workflows	2026-10-17T06:32:26.1046790Z [36;1mactionlint -ignore SC2012 -ignore SC2086[0m
+Quality gates	Lint workflows	2026-10-17T06:32:26.1101710Z shell: /usr/bin/bash -e {0}
+Quality gates	Lint workflows	2026-10-17T06:32:26.1101940Z env:
+Quality gates	Lint workflows	2026-10-17T06:32:26.1102182Z   pythonLocation: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Lint workflows	2026-10-17T06:32:26.1102554Z   PKG_CONFIG_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib/pkgconfig
+Quality gates	Lint workflows	2026-10-17T06:32:26.1102914Z   Python_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Lint workflows	2026-10-17T06:32:26.1103248Z   Python2_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Lint workflows	2026-10-17T06:32:26.1103550Z   Python3_ROOT_DIR: /opt/hostedtoolcache/Python/3.12.15/x64
+Quality gates	Lint workflows	2026-10-17T06:32:26.1103893Z   LD_LIBRARY_PATH: /opt/hostedtoolcache/Python/3.12.15/x64/lib
+Quality gates	Lint workflows	2026-10-17T06:32:26.1104170Z   CARGO_HOME: /home/runner/.cargo
+Quality gates	Lint workflows	2026-10-17T06:32:26.1104381Z   CARGO_INCREMENTAL: 0
+Quality gates	Lint workflows	2026-10-17T06:32:26.1104575Z   CARGO_TERM_COLOR: always
+Quality gates	Lint workflows	2026-10-17T06:32:26.1104768Z ##[endgroup]
+Quality gates	Post Run actions/setup-python@v5	﻿2026-10-17T06:32:26.5172808Z Post job cleanup.
+Quality gates	Post Run actions/setup-python@v5	2026-10-17T06:32:26.6157808Z (node:7260) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+Quality gates	Post Run actions/setup-python@v5	2026-10-17T06:32:26.6158523Z (Use `node --trace-deprecation ...` to show where the warning was created)
+Quality gates	Post Run actions/setup-node@v4	﻿2026-10-17T06:32:26.6784768Z Post job cleanup.
+Quality gates	Post Run actions/setup-node@v4	2026-10-17T06:32:26.7796170Z (node:7268) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+Quality gates	Post Run actions/setup-node@v4	2026-10-17T06:32:26.7796958Z (Use `node --trace-deprecation ...` to show where the warning was created)
+Quality gates	Post Run actions/setup-node@v4	2026-10-17T06:32:26.7798829Z Cache hit occurred on the primary key node-cache-Linux-x64-npm-910900be6b10e5a689ca4ceea2a4486aaa23cf25bc66c6643f6ab51b09f615b1, not saving cache.
+Quality gates	Post Run actions/checkout@v4	﻿2026-10-17T06:32:26.8658680Z Post job cleanup.
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9316641Z [command]/usr/bin/git version
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9353846Z git version 2.55.0
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9387425Z Temporarily overriding HOME='/home/runner/work/_temp/b44e0600-ee5a-44c7-a14d-2c3b23af540c' before making global git config changes
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9388329Z Adding repository directory to the temporary git global config as a safe directory
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9392455Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/adobepy/adobepy
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9425683Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9455103Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9666624Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9691681Z http.https://github.com/.extraheader
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9701743Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9733263Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:26.9970226Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Quality gates	Post Run actions/checkout@v4	2026-10-17T06:32:27.0009556Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Quality gates	Complete job	﻿2026-10-17T06:32:27.0372555Z Cleaning up orphan processes
+Quality gates	Complete job	2026-10-17T06:32:27.0611023Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4, actions/setup-python@v5. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

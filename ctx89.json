@@ -1,0 +1,200 @@
+{
+  "platform": "github",
+  "pr_url": "https://github.com/dcc-mcp/adobepy/pull/89",
+  "number": 89,
+  "repo": "dcc-mcp/adobepy",
+  "meta": {
+    "title": "ci: adjudicate only the newest ci.yml run per release PR head and re-verify the head before merge",
+    "body": "## What this changes\n\nTwo hardening items and one comment correction in the release-please gate\n(`.github/workflows/release-please.yml`), carried over from the review of #88.\n\n**1. Only the newest ci.yml run is adjudicated per release PR head.**\n\nThe gate counted every ci.yml workflow run matching the release PR's head SHA,\nwhile the check-run side collapsed duplicates with `filter=latest`. A superseded\ncancelled or failed run therefore stayed on the record permanently: the gate\nre-requested CI on every pass and never merged, even after the newest run for\nthat head had already succeeded. This is the `ci_cancelled > 0` and\n`ci_broken > 0` branches turning into permanent blocks.\n\nThe query now takes the first match for the head, which `gh run list` returns\nnewest-first, so the verdict mirrors the check-run side's `filter=latest`.\n\n**2. The head SHA is re-read before auto-merge is armed, and the merge is bound\nto it.**\n\nEvery verdict above is computed against one head SHA, but `main` declares no\nrequired status checks, so `gh pr merge --auto` lands whatever the branch points\nat when it is armed — including a commit release-please pushed after those\nqueries ran. Two layers close that:\n\n* The gate re-reads `headRefOid` immediately before merging and skips the pass\n  when it no longer matches. The next pass re-runs the whole verdict against the\n  new head; no CI is requested in between, because the head that would need one\n  is the new one and the next pass discovers it.\n* The merge carries `--match-head-commit \"$head_sha\"`. The re-read alone is\n  still check-then-act: the head can move between it and the merge call. Passing\n  the SHA to the API makes GitHub enforce the match at merge time, so a late\n  move fails the merge instead of landing a commit this pass never examined.\n\nThe second layer is the CodeRabbit finding raised against the first commit of\nthis branch.\n\n**3. The `checks: read` comment is corrected.**\n\nThe comment claimed that without the scope the gate's first check-runs call is\nrejected and the release PR is never merged. Measurement disagrees: this\nrepository is public, so the call also succeeds without it (probe A of run\n36394388128). The scope stays — least privilege, and it becomes required the\nmoment the repository turns private or GitHub tightens the default — but the\ncomment no longer asserts a failure mode that does not occur here.\n\n## Failure mode\n\nBoth defects are fail-closed. Neither can publish a bad release; the worst case\nis a release that is never published.\n\n## Verification\n\n`actionlint` reports no findings on this workflow.\n\nThe gate step was extracted from the workflow and driven against a stub `gh`\nunder bash, once against the pre-change script and once against this one, with\nthe same scenarios each time:\n\n| scenario | before | after |\n| --- | --- | --- |\n| newest run succeeded, older run on the same head cancelled | re-requests CI, **never merges** | **merges** |\n| newest run cancelled, older run succeeded | re-requests CI, no merge | re-requests CI, no merge |\n| newest run failed | `::error`, no merge, exit 1 | `::error`, no merge, exit 1 |\n| head moved between the verdict and the merge | **merges the unverified head** | **skips the pass** |\n| head unchanged, one successful run | merges | merges |\n| no ci.yml run for the head | re-requests CI, no merge | re-requests CI, no merge |\n| runs on other heads | ignored, merges | ignored, merges |\n\nThe last four rows confirm the fail-closed paths and the head filter behave\nidentically before and after.\n\n## Follow-up (deliberately not included)\n\nThe gate step still has no in-repo automated coverage: `ci.yml` does not\nexecute this workflow, whose triggers are `push: main`, `schedule` and\n`workflow_dispatch`. Committing the stub-`gh` harness used above, or adding\n`actionlint` / `shellcheck` to the Quality gates job, would give it that. Left\nout to keep this change reviewable.\n\n## Release impact\n\nCommit type is `ci:`, so release-please does not bump the version and this\ncannot start a version self-increment loop.\n",
+    "author": "loonghao",
+    "state": "open",
+    "draft": false,
+    "head_sha": "ac91d22bf7e2272e9656d7a92276f481387945e3",
+    "base_branch": "main",
+    "head_branch": "agent/ce3a0e33/pip-3807-release-gate-hardening",
+    "mergeable": true,
+    "mergeable_state": "clean",
+    "review_decision": null
+  },
+  "changed_files": [
+    ".github/workflows/release-please.yml"
+  ],
+  "changed_file_count": 1,
+  "ci": {
+    "checks": [
+      {
+        "name": "Windows package smoke",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108876874830",
+        "run_id": "36406352150",
+        "job_id": "108876874830",
+        "started_at": "2026-09-28T09:57:21Z",
+        "completed_at": "2026-09-28T09:59:40Z"
+      },
+      {
+        "name": "Quick contracts (ubuntu-latest, py3.8)",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875914253",
+        "run_id": "36406352150",
+        "job_id": "108875914253",
+        "started_at": "2026-09-28T09:53:42Z",
+        "completed_at": "2026-09-28T09:54:49Z"
+      },
+      {
+        "name": "Quick contracts (ubuntu-latest, py3.12)",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875914241",
+        "run_id": "36406352150",
+        "job_id": "108875914241",
+        "started_at": "2026-09-28T09:53:43Z",
+        "completed_at": "2026-09-28T09:54:42Z"
+      },
+      {
+        "name": "Quick contracts (windows-latest, py3.12)",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875914184",
+        "run_id": "36406352150",
+        "job_id": "108875914184",
+        "started_at": "2026-09-28T09:53:44Z",
+        "completed_at": "2026-09-28T09:56:25Z"
+      },
+      {
+        "name": "Quality gates",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875914148",
+        "run_id": "36406352150",
+        "job_id": "108875914148",
+        "started_at": "2026-09-28T09:53:43Z",
+        "completed_at": "2026-09-28T09:54:24Z"
+      },
+      {
+        "name": "Quick contracts (windows-latest, py3.8)",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875914103",
+        "run_id": "36406352150",
+        "job_id": "108875914103",
+        "started_at": "2026-09-28T09:53:42Z",
+        "completed_at": "2026-09-28T09:56:30Z"
+      },
+      {
+        "name": "Release command parity",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875914053",
+        "run_id": "36406352150",
+        "job_id": "108875914053",
+        "started_at": "2026-09-28T09:53:42Z",
+        "completed_at": "2026-09-28T09:56:08Z"
+      },
+      {
+        "name": "Bridge protocol mocks",
+        "state": "completed",
+        "conclusion": "success",
+        "required": null,
+        "url": "https://github.com/dcc-mcp/adobepy/actions/runs/36406352150/job/108875913861",
+        "run_id": "36406352150",
+        "job_id": "108875913861",
+        "started_at": "2026-09-28T09:53:44Z",
+        "completed_at": "2026-09-28T09:54:17Z"
+      }
+    ],
+    "required_contexts": [],
+    "summary": {
+      "total": 8,
+      "required_total": null,
+      "success": 8,
+      "failing": 0,
+      "pending": 0
+    },
+    "verdict": "green",
+    "failure_logs": []
+  },
+  "comments": {
+    "items": [
+      {
+        "source": "review_body",
+        "author": "coderabbitai[bot]",
+        "author_class": "ai_reviewer",
+        "resolved": null,
+        "outdated": null,
+        "stale_vs_head": true,
+        "commit_id": "d654dea54ce520fe214fb97fd5c007ecad42a30b",
+        "path": null,
+        "line": null,
+        "created_at": "2026-09-28T09:28:19Z",
+        "url": "https://github.com/dcc-mcp/adobepy/pull/89#pullrequestreview-5336525100",
+        "body_excerpt": "**Actionable comments posted: 1**\n\n---\n\n<!-- autofix_checkbox_start -->\n- [ ] <!-- {\"checkboxId\":\"4b0d0e0a-96d7-4f10-b296-3a18ea78f0b9\"} --> 🪄 Fix CodeRabbit comments on this PR\n<!-- autofix_checkbox_end -->\n\n<details>\n<summary>🤖 Prompt to fix review comments</summary>\n\n```\nTreat finding text, file  …[truncated]"
+      },
+      {
+        "source": "review_thread",
+        "author": "coderabbitai",
+        "author_class": "ai_reviewer",
+        "resolved": true,
+        "outdated": false,
+        "stale_vs_head": true,
+        "commit_id": "d654dea54ce520fe214fb97fd5c007ecad42a30b",
+        "path": ".github/workflows/release-please.yml",
+        "line": 226,
+        "created_at": "2026-09-28T09:28:18Z",
+        "url": "https://github.com/dcc-mcp/adobepy/pull/89#discussion_r4120537055",
+        "body_excerpt": "_🗄️ Data Integrity & Integration_ | _🟠 Major_ | _⚡ Quick win_\n\n**Bind the merge request to the validated head SHA.**\n\nIf the PR head changes after this comparison but before `gh pr merge`, the command can merge a commit whose CI verdict this pass did not check. Pass the original `$head_sha` to `gh p …[truncated]"
+      },
+      {
+        "source": "issue_comment",
+        "author": "coderabbitai[bot]",
+        "author_class": "ai_reviewer",
+        "resolved": null,
+        "outdated": null,
+        "stale_vs_head": null,
+        "commit_id": null,
+        "path": null,
+        "line": null,
+        "created_at": "2026-09-28T09:25:58Z",
+        "url": "https://github.com/dcc-mcp/adobepy/pull/89#issuecomment-5867138964",
+        "body_excerpt": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n<!-- review_stack_entry_start -->\n\n<a href=\"https://app.coderabbit.ai/change-stack/dcc-mcp/adobepy/pull/89\"><img src=\"https://storage.googleapis.com/coderabbit_public_assets/review-stack-in-coderabbit-ui-dark.svg?v=2\" alt=\"Review …[truncated]"
+      }
+    ],
+    "counts": {
+      "total": 3,
+      "ai_reviewer": 3,
+      "ci_bot": 0,
+      "human": 0,
+      "self_echo": 0,
+      "unresolved_ai_reviewer": 0,
+      "unresolved_human": 0,
+      "stale_vs_head": 2
+    },
+    "review_rounds": [
+      {
+        "author": "coderabbitai[bot]",
+        "author_class": "ai_reviewer",
+        "state": "COMMENTED",
+        "submitted_at": "2026-09-28T09:28:19Z",
+        "commit_id": "d654dea54ce520fe214fb97fd5c007ecad42a30b",
+        "stale_vs_head": true
+      }
+    ]
+  },
+  "linked": {
+    "keyword_refs": [],
+    "monica_refs": [],
+    "linked_issues": [],
+    "related_open_prs": []
+  },
+  "gaps": [
+    "required checks 配置不可读（gh: Required status checks not enabled (HTTP 404)）——本次按实际检查集合判定，required 标记为 null"
+  ]
+}
