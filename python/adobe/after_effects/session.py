@@ -1149,20 +1149,29 @@ class LayerProxy:
         *,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
-        method = "setKeyframes"
-        # The legacy dispatcher always writes a value. Match CEP's camelCase-first lookup.
+        # Only curve fields require the extended dispatcher method. Ignore
+        # compatibility metadata such as ``index`` for value-only writes.
+        curve_fields = (
+            "interpolation",
+            "inInterpolation",
+            "in_interpolation",
+            "outInterpolation",
+            "out_interpolation",
+            "inEase",
+            "in_ease",
+            "outEase",
+            "out_ease",
+        )
         if any(
-            "value" not in key
-            or key.get("interpolation") is not None
-            or key.get("inInterpolation", key.get("in_interpolation")) is not None
-            or key.get("outInterpolation", key.get("out_interpolation")) is not None
-            or key.get("inEase", key.get("in_ease")) is not None
-            or key.get("outEase", key.get("out_ease")) is not None
+            key.get(field) is not None
             for key in keyframes
+            for field in curve_fields
         ):
             # An older dispatcher must reject the entire edit, even if the panel advertised curves.
             method = "setKeyframesWithOptions"
             self._session.require_method("layer", method)
+        else:
+            method = "setKeyframes"
         payload = self._session.invoke(
             "layer",
             method,

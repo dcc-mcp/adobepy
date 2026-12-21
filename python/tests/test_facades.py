@@ -1534,9 +1534,9 @@ class FacadeTests(unittest.TestCase):
             option = {"speed": 0, "influence": 60} if field.endswith("ease") else "HOLD"
             with self.subTest(field=field), self.assertRaises(CapabilityError):
                 old_layer.set_keyframes("opacity", [{"time": 0, "value": 0}, {"time": 1, "value": 50, field: option}])
-        with self.assertRaises(CapabilityError):
-            old_layer.set_keyframes("opacity", [{"time": 0, "index": 1}])
-        self.assertEqual(len(old_client.calls), 2)
+        old_layer.set_keyframes("opacity", [{"time": 0, "value": 50, "index": 1}])
+        self.assertEqual(old_client.calls[-1]["method"], "setKeyframes")
+        self.assertEqual(len(old_client.calls), 3)
         new_client = OldBridgeClient()
         new_layer = LayerProxy(AfterEffects(client=new_client), {"id": 11, "compId": 1})
         new_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
