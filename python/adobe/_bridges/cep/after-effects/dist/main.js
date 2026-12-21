@@ -367,6 +367,7 @@
           "createSolid",
           "createFootage",
           "setTransform",
+          "getKeyframes",
           "setKeyframes",
           "moveToBeginning",
           "moveToEnd",

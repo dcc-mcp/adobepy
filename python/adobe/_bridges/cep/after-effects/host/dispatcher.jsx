@@ -71,6 +71,10 @@ function adobepyDispatch(payload) {
     if (request.namespace === "layer" && request.method === "setTransform") {
       return adobepyResult(request.id, adobepyAfterEffectsSetTransform(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2] || {}));
     }
+    if (request.namespace === "layer" && request.method === "getKeyframes") {
+      var getKfArgs = request.args || [];
+      return adobepyResult(request.id, adobepyAfterEffectsGetKeyframes(app.project, getKfArgs[0], getKfArgs[1], String(getKfArgs[2] || "")));
+    }
     if (request.namespace === "layer" && request.method === "setKeyframes") {
       return adobepyResult(request.id, adobepyAfterEffectsSetKeyframes(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2] || {}));
     }
@@ -307,13 +311,202 @@ function adobepyAfterEffectsSetTransform(project, compKey, layerKey, values) {
   return adobepyAfterEffectsLayer(layer, comp);
 }
 
+function adobepyAfterEffectsIsArray(value) {
+  return Object.prototype.toString.call(value) === "[object Array]";
+}
+
+function adobepyAfterEffectsFiniteNumber(value, label) {
+  if (typeof value !== "number" || !isFinite(value)) {
+    throw new Error("Invalid numeric value for " + label);
+  }
+  return value;
+}
+
+function adobepyAfterEffectsInterpName(value) {
+  if (typeof KeyframeInterpolationType !== "undefined") {
+    if (value === KeyframeInterpolationType.LINEAR) return "LINEAR";
+    if (value === KeyframeInterpolationType.BEZIER) return "BEZIER";
+    if (value === KeyframeInterpolationType.HOLD) return "HOLD";
+  }
+  var text = String(value || "").toUpperCase();
+  if (text === "LINEAR" || text === "6612") return "LINEAR";
+  if (text === "BEZIER" || text === "6613") return "BEZIER";
+  if (text === "HOLD" || text === "6614") return "HOLD";
+  return String(value);
+}
+
+function adobepyAfterEffectsInterpValue(raw, label) {
+  var text = String(raw).toUpperCase();
+  if (typeof KeyframeInterpolationType !== "undefined") {
+    if (text === "LINEAR") return KeyframeInterpolationType.LINEAR;
+    if (text === "BEZIER") return KeyframeInterpolationType.BEZIER;
+    if (text === "HOLD") return KeyframeInterpolationType.HOLD;
+  } else if (text === "LINEAR" || text === "BEZIER" || text === "HOLD") {
+    return text;
+  }
+  throw new Error("Unsupported keyframe interpolation for " + label + ": " + String(raw));
+}
+
+function adobepyAfterEffectsEaseDimension(property) {
+  if (typeof PropertyValueType !== "undefined") {
+    if (property.propertyValueType === PropertyValueType.TwoD) return 2;
+    if (property.propertyValueType === PropertyValueType.ThreeD) return 3;
+  }
+  return 1;
+}
+
+function adobepyAfterEffectsBuildEaseArray(raw, dims, label) {
+  var items = adobepyAfterEffectsIsArray(raw) ? raw : null;
+  if (items !== null && items.length !== dims) {
+    throw new Error("Expected " + dims + " ease entry/entries for " + label + ", got " + items.length);
+  }
+  var result = [];
+  for (var index = 0; index < dims; index += 1) {
+    var spec = items !== null ? items[index] : raw;
+    if (!spec || typeof spec !== "object") {
+      throw new Error("Invalid ease specification for " + label);
+    }
+    var speed = typeof spec.speed === "undefined" ? 0 : adobepyAfterEffectsFiniteNumber(spec.speed, label + ".speed");
+    var influence = adobepyAfterEffectsFiniteNumber(spec.influence, label + ".influence");
+    if (influence < 0.1 || influence > 100) {
+      throw new Error("Ease influence out of range [0.1, 100] for " + label + ": " + influence);
+    }
+    if (typeof KeyframeEase === "function") {
+      result.push(new KeyframeEase(speed, influence));
+    } else {
+      result.push({ speed: speed, influence: influence });
+    }
+  }
+  return result;
+}
+
+function adobepyAfterEffectsSerializeEaseArray(values) {
+  var out = [];
+  if (!values || typeof values.length !== "number") return out;
+  for (var index = 0; index < values.length; index += 1) {
+    out.push({
+      speed: Number(values[index].speed),
+      influence: Number(values[index].influence)
+    });
+  }
+  return out;
+}
+
+function adobepyAfterEffectsFindKeyIndex(property, time) {
+  if (!Number(property.numKeys || 0)) return 0;
+  var keyIndex = property.nearestKeyIndex(time);
+  return keyIndex >= 1 && Math.abs(Number(property.keyTime(keyIndex)) - time) <= 1e-4 ? keyIndex : 0;
+}
+
+function adobepyAfterEffectsFirstDefined(entry, camelKey, snakeKey) {
+  if (typeof entry[camelKey] !== "undefined") return entry[camelKey];
+  if (snakeKey && typeof entry[snakeKey] !== "undefined") return entry[snakeKey];
+  return undefined;
+}
+
+function adobepyAfterEffectsGetKeyframes(project, compKey, layerKey, propertyName) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  var layer = adobepyAfterEffectsRequireLayer(comp, layerKey);
+  var property = adobepyAfterEffectsTransformProperty(layer, String(propertyName || ""));
+  var count = Number(property.numKeys || 0);
+  var result = [];
+  for (var index = 1; index <= count; index += 1) {
+    result.push({
+      index: index,
+      time: Number(property.keyTime(index)),
+      value: property.keyValue(index),
+      inInterpolation: typeof property.keyInInterpolationType === "function"
+        ? adobepyAfterEffectsInterpName(property.keyInInterpolationType(index))
+        : null,
+      outInterpolation: typeof property.keyOutInterpolationType === "function"
+        ? adobepyAfterEffectsInterpName(property.keyOutInterpolationType(index))
+        : null,
+      inEase: typeof property.keyInTemporalEase === "function"
+        ? adobepyAfterEffectsSerializeEaseArray(property.keyInTemporalEase(index))
+        : [],
+      outEase: typeof property.keyOutTemporalEase === "function"
+        ? adobepyAfterEffectsSerializeEaseArray(property.keyOutTemporalEase(index))
+        : []
+    });
+  }
+  return result;
+}
+
 function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
   var comp = adobepyAfterEffectsRequireComp(project, compKey);
   var layer = adobepyAfterEffectsRequireLayer(comp, layerKey);
   var property = adobepyAfterEffectsTransformProperty(layer, String(options.property || ""));
   var keyframes = options.keyframes || [];
-  for (var index = 0; index < keyframes.length; index += 1) {
-    property.setValueAtTime(Number(keyframes[index].time), keyframes[index].value);
+  var plans = [];
+  var easeDims = adobepyAfterEffectsEaseDimension(property);
+  var index;
+  for (index = 0; index < keyframes.length; index += 1) {
+    var entry = keyframes[index] || {};
+    var time = adobepyAfterEffectsFiniteNumber(entry.time, "keyframes[" + index + "].time");
+    var sharedRaw = entry.interpolation;
+    var inInterpRaw = adobepyAfterEffectsFirstDefined(entry, "inInterpolation", "in_interpolation");
+    var outInterpRaw = adobepyAfterEffectsFirstDefined(entry, "outInterpolation", "out_interpolation");
+    var inEaseRaw = adobepyAfterEffectsFirstDefined(entry, "inEase", "in_ease");
+    var outEaseRaw = adobepyAfterEffectsFirstDefined(entry, "outEase", "out_ease");
+    var sharedInterp = typeof sharedRaw !== "undefined" && sharedRaw !== null
+      ? adobepyAfterEffectsInterpValue(sharedRaw, "keyframes[" + index + "].interpolation")
+      : undefined;
+    var hasInInterp = typeof inInterpRaw !== "undefined" && inInterpRaw !== null;
+    var hasOutInterp = typeof outInterpRaw !== "undefined" && outInterpRaw !== null;
+    var inInterp = hasInInterp
+      ? adobepyAfterEffectsInterpValue(inInterpRaw, "keyframes[" + index + "].inInterpolation")
+      : sharedInterp;
+    var outInterp = hasOutInterp
+      ? adobepyAfterEffectsInterpValue(outInterpRaw, "keyframes[" + index + "].outInterpolation")
+      : sharedInterp;
+    var inEase = typeof inEaseRaw !== "undefined" && inEaseRaw !== null
+      ? adobepyAfterEffectsBuildEaseArray(inEaseRaw, easeDims, "keyframes[" + index + "].inEase")
+      : undefined;
+    var outEase = typeof outEaseRaw !== "undefined" && outEaseRaw !== null
+      ? adobepyAfterEffectsBuildEaseArray(outEaseRaw, easeDims, "keyframes[" + index + "].outEase")
+      : undefined;
+    plans.push({
+      time: time,
+      value: entry.value,
+      inInterp: inInterp,
+      outInterp: outInterp,
+      inEase: inEase,
+      outEase: outEase
+    });
+  }
+  // Validate every curve-only target before the first write so a missing key leaves the batch untouched.
+  for (index = 0; index < plans.length; index += 1) {
+    var pending = plans[index];
+    pending.wantsCurve = typeof pending.inInterp !== "undefined" || typeof pending.outInterp !== "undefined" ||
+      typeof pending.inEase !== "undefined" || typeof pending.outEase !== "undefined";
+    if (!pending.wantsCurve || typeof pending.value !== "undefined") continue;
+    var found = adobepyAfterEffectsFindKeyIndex(property, pending.time) > 0;
+    for (var other = 0; !found && other < plans.length; other += 1) {
+      found = typeof plans[other].value !== "undefined" && Math.abs(plans[other].time - pending.time) <= 1e-4;
+    }
+    if (!found) throw new Error("Unable to locate keyframe at time " + pending.time);
+  }
+  for (index = 0; index < plans.length; index += 1) {
+    if (typeof plans[index].value !== "undefined") {
+      property.setValueAtTime(plans[index].time, plans[index].value);
+    }
+  }
+  for (index = 0; index < plans.length; index += 1) {
+    var plan = plans[index];
+    if (!plan.wantsCurve) continue;
+    var keyIndex = adobepyAfterEffectsFindKeyIndex(property, plan.time);
+    if (!keyIndex) throw new Error("Unable to locate keyframe at time " + plan.time);
+    // Capture both sides first: setting temporal ease may reset interpolation on the side the caller omitted.
+    var resolvedInInterp = typeof plan.inInterp !== "undefined" ? plan.inInterp : property.keyInInterpolationType(keyIndex);
+    var resolvedOutInterp = typeof plan.outInterp !== "undefined" ? plan.outInterp : property.keyOutInterpolationType(keyIndex);
+    if (typeof plan.inEase !== "undefined" || typeof plan.outEase !== "undefined") {
+      property.setTemporalEaseAtKey(
+        keyIndex,
+        typeof plan.inEase !== "undefined" ? plan.inEase : property.keyInTemporalEase(keyIndex),
+        typeof plan.outEase !== "undefined" ? plan.outEase : property.keyOutTemporalEase(keyIndex)
+      );
+    }
+    property.setInterpolationTypeAtKey(keyIndex, resolvedInInterp, resolvedOutInterp);
   }
   return adobepyAfterEffectsLayer(layer, comp);
 }

@@ -1118,6 +1118,30 @@ class LayerProxy:
             timeout_ms=timeoutMs,
         )
 
+    def get_keyframes(
+        self,
+        property_name: str,
+        *,
+        timeout_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        payload = self._session.invoke(
+            "layer",
+            "getKeyframes",
+            self.comp_id,
+            self._layer_key,
+            property_name,
+            options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+        )
+        return list(payload) if isinstance(payload, list) else []
+
+    def getKeyframes(
+        self,
+        propertyName: str,
+        *,
+        timeoutMs: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return self.get_keyframes(propertyName, timeout_ms=timeoutMs)
+
     def set_keyframes(
         self,
         property_name: str,
@@ -1125,6 +1149,9 @@ class LayerProxy:
         *,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
+        if any(set(keyframe) - {"time", "value"} for keyframe in keyframes):
+            # Interpolation/ease fields ship with layer.getKeyframes; older bridges silently ignore them.
+            self._session.require_method("layer", "getKeyframes")
         payload = self._session.invoke(
             "layer",
             "setKeyframes",

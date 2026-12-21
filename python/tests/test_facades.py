@@ -2,6 +2,7 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
+from adobe.core import CapabilityError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
@@ -859,6 +860,18 @@ class CapturingClient:
                 "hasAudio": False,
                 "typename": "TextLayer",
             }
+            if method == "getKeyframes":
+                return [
+                    {
+                        "index": 1,
+                        "time": 0,
+                        "value": [0, 0],
+                        "inInterpolation": "LINEAR",
+                        "outInterpolation": "HOLD",
+                        "inEase": [{"speed": 0, "influence": 33.333}],
+                        "outEase": [{"speed": 0, "influence": 33.333}],
+                    }
+                ]
             if method in {
                 "createText",
                 "createSolid",
@@ -1493,6 +1506,28 @@ class FacadeTests(unittest.TestCase):
         footage_layer = created_comp.add_footage_layer(imported)
         created_layer.set_transform(position=[960, 540], opacity=100)
         created_layer.set_keyframes("scale", [{"time": 0, "value": [0, 0]}, {"time": 1, "value": [100, 100]}])
+        self.assertEqual(created_layer.get_keyframes("scale")[0]["outInterpolation"], "HOLD")
+        self.assertEqual(created_layer.getKeyframes("scale")[0]["inInterpolation"], "LINEAR")
+        self.assertEqual(ae_client.calls[-3]["method"], "setKeyframes")
+
+        class OldBridgeClient(CapturingClient):
+            ae_methods = ["getKeyframes", "setKeyframes"]
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": self.ae_methods}}}]
+
+        old_client = OldBridgeClient()
+        old_client.ae_methods = ["setKeyframes"]
+        old_layer = LayerProxy(AfterEffects(client=old_client), {"id": 11, "compId": 1})
+        old_layer.set_keyframes("opacity", [{"time": 0, "value": 0}, {"time": 1, "value": 100}])
+        self.assertEqual(old_client.calls[-1]["method"], "setKeyframes")
+        with self.assertRaises(CapabilityError):
+            old_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
+        self.assertEqual(len(old_client.calls), 1)
+        new_client = OldBridgeClient()
+        new_layer = LayerProxy(AfterEffects(client=new_client), {"id": 11, "compId": 1})
+        new_layer.set_keyframes("opacity", [{"time": 0, "value": 0, "outInterpolation": "HOLD"}, {"time": 1, "value": 100}])
+        self.assertEqual(new_client.calls[-1]["args"][2]["keyframes"][0]["outInterpolation"], "HOLD")
         footage_layer.move_to_end()
         footage_layer.moveToBeginning()
         footage_layer.move_before(created_layer)

@@ -27,6 +27,7 @@ startCepBridge({
         "createSolid",
         "createFootage",
         "setTransform",
+        "getKeyframes",
         "setKeyframes",
         "moveToBeginning",
         "moveToEnd",
