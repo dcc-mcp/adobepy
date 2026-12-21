@@ -602,20 +602,14 @@ function adobepyAfterEffectsSourceText(layer) {
 function adobepyAfterEffectsSetSourceText(layer, payload) {
   var property = adobepyAfterEffectsTextProperty(layer);
   if (!property || typeof property.setValue !== "function") throw new Error("After Effects text source unavailable");
-  var current = adobepySafeValue(property, "value") || {};
+  var current = adobepySafeValue(property, "value");
   var text = String(adobepySafeValue(payload, "text") || "");
-  var doc = typeof TextDocument === "function" ? new TextDocument(text) : {};
+  // After Effects rejects style writes on an unassociated TextDocument ("Unable to set value as it is not
+  // associated with a layer"), so mutate the layer's existing TextDocument in place when available.
+  var doc = current && typeof current === "object"
+    ? current
+    : (typeof TextDocument === "function" ? new TextDocument(text) : {});
   doc.text = text;
-  adobepyCopyTextDocumentField(doc, current, "font");
-  adobepyCopyTextDocumentField(doc, current, "fontSize");
-  adobepyCopyTextDocumentField(doc, current, "fillColor");
-  adobepyCopyTextDocumentField(doc, current, "strokeColor");
-  adobepyCopyTextDocumentField(doc, current, "applyFill");
-  adobepyCopyTextDocumentField(doc, current, "applyStroke");
-  adobepyCopyTextDocumentField(doc, current, "strokeWidth");
-  adobepyCopyTextDocumentField(doc, current, "strokeOverFill");
-  adobepyCopyTextDocumentField(doc, current, "tracking");
-  adobepyCopyTextDocumentField(doc, current, "justification");
   adobepyAssignTextDocumentField(doc, payload, "font");
   adobepyAssignTextDocumentField(doc, payload, "fontSize");
   adobepyAssignTextDocumentField(doc, payload, "fillColor");
@@ -920,10 +914,6 @@ function adobepyPropertyValue(group, name) {
   var property = adobepyPropertyGroup(group, name);
   if (!property) return null;
   return adobepySafeValue(property, "value");
-}
-
-function adobepyCopyTextDocumentField(target, source, key) {
-  if (typeof adobepySafeValue(source, key) !== "undefined") target[key] = adobepySafeValue(source, key);
 }
 
 function adobepyAssignTextDocumentField(target, source, key) {
