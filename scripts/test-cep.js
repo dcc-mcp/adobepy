@@ -793,32 +793,79 @@ function testExtendScriptDispatchers() {
   assert.deepStrictEqual(posReadback[0].outEase, [{ speed: 0, influence: 40 }]);
   assert.deepStrictEqual(posReadback[1].inEase, [{ speed: 0, influence: 85 }]);
   assert.strictEqual(posReadback[1].outEase[0].influence, 33.333);
-  // Changing a spatial value can retime roving keys before the curve pass.
+  // Roving spatial keys can be retimed onto later target times by an earlier value write.
   const position = aeTransformKeyframes["ADBE Position"];
   const writePosition = (keyframes) => dispatch(ae, "ae_roving", "layer", "setKeyframesWithOptions",
     [1, 11, { property: "position", keyframes }]);
-  assert.strictEqual(writePosition([{ time: 2, value: [500, 50, 0] }]).result.name, "Title");
-  position[1].roving = true;
-  const beforeRoving = JSON.stringify(position);
+  // Reproduce the Codex P2 scenario: (0,0), (1,100; roving), (2,200), then batch
+  // (2s: 400) followed by (0.5s: 200 + outEase). The first value write slides the
+  // roving key to 0.5s; the second would collide with it and retime it again.
+  position.length = 0;
+  position.push({
+    time: 0, value: [0, 0, 0], inInterpolation: "LINEAR", outInterpolation: "LINEAR",
+    inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }], roving: false,
+  });
+  position.push({
+    time: 1, value: [100, 0, 0], inInterpolation: "LINEAR", outInterpolation: "LINEAR",
+    inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }], roving: true,
+  });
+  position.push({
+    time: 2, value: [200, 0, 0], inInterpolation: "LINEAR", outInterpolation: "LINEAR",
+    inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }], roving: false,
+  });
+  const valueAt = (time) => {
+    const k = position.find((item) => Math.abs(item.time - time) <= 1e-4);
+    return k ? k.value[0] : 0;
+  };
+  const simulateRovingSlide = (valueKey) => {
+    // Straight constant-speed path: editing a value slides the roving middle key
+    // to the midpoint of the new segment, then back to 1s after the later edit.
+    const left = valueKey.time < 1 ? valueKey.time : 0;
+    const right = valueKey.time < 1 ? 1 : valueKey.time;
+    const leftValue = valueKey.time < 1 ? valueKey.value[0] : valueAt(0);
+    const rightValue = valueKey.time < 1 ? valueAt(1) : valueKey.value[0];
+    const targetSlide = ((leftValue + rightValue) / 2 - leftValue) / (rightValue - leftValue);
+    position[1].time = left + (right - left) * targetSlide;
+  };
+  const originalSetValueAtTime = aeTransformGroup.property("ADBE Position").setValueAtTime;
+  const rovingPositions = aeTransformGroup.property("ADBE Position");
+  rovingPositions.setValueAtTime = function (time, value) {
+    originalSetValueAtTime.call(this, time, value);
+    if (position[1].roving) simulateRovingSlide({ time, value });
+  };
+  const afterRovingSlide = JSON.stringify(position);
+  assert.match(writePosition([
+    { time: 2, value: [400, 0, 0] },
+    { time: 0.5, value: [200, 0, 0], outEase: { speed: 75, influence: 60 } },
+  ]).error.message, /roving/i);
+  assert.strictEqual(JSON.stringify(position), afterRovingSlide, "unsafe roving batch must not write any values");
+  // Any later value or curve item is rejected when a spatial property has a roving key,
+  // regardless of entry order or batch shape. A curve on the first value's roving target is
+  // also rejected; a single combined value-plus-curve on a non-roving key remains allowed.
   const endpoint = { time: 2, value: [900, 50, 0] };
   const curve = { time: 1, outEase: { speed: 75, influence: 60 } };
-  for (const batch of [[endpoint, curve], [curve, endpoint], [{ ...curve, value: [220, 50, 0] }],
-    [endpoint, { ...curve, value: [100, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }]]) {
+  for (const batch of [[endpoint, curve], [curve, endpoint], [endpoint, { ...curve, value: [100, 50, 0] }],
+    [{ ...curve, value: [220, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }]]) {
     assert.match(writePosition(batch).error.message, /roving/i);
-    assert.strictEqual(JSON.stringify(position), beforeRoving);
+    assert.strictEqual(JSON.stringify(position), afterRovingSlide);
   }
+  // A single value write or a curve-only batch remains allowed while roving keys exist.
+  assert.strictEqual(writePosition([endpoint]).result.name, "Title");
+  assert.strictEqual(valueAt(2), 900);
   assert.strictEqual(writePosition([curve]).result.name, "Title");
-  assert.strictEqual(position[1].outEase[0].speed, 75);
+  assert.strictEqual(position.find((k) => Math.abs(k.time - 1) <= 1e-4).outEase[0].speed, 75);
   assert.strictEqual(writePosition([{ ...endpoint, inInterpolation: "BEZIER" }]).result.name, "Title");
-  assert.strictEqual(position[2].value[0], 900);
   const firstEase = { time: 0, outEase: { speed: 0, influence: 75 } };
   assert.strictEqual(writePosition([firstEase, { time: 1, out_ease: { speed: 42, influence: 55 } }]).result.name, "Title");
-  assert.strictEqual(position[1].time, 1.5);
   assert.strictEqual(position[1].outEase[0].speed, 42);
+  assert.strictEqual(position[1].time, 1.5);
+  assert.strictEqual(position[1].roving, true);
   assert.strictEqual(position.length, 3);
-  // Inserting a value shifts indices, so mixed batches still resolve curves by time.
-  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }, { time: 2, outInterpolation: "HOLD" }]).result.name, "Title");
-  assert.strictEqual(position[3].outInterpolation, "HOLD");
+  // Multi-value batches are rejected while a roving key exists; single value writes remain allowed.
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }, { time: 2, value: [950, 50, 0] }]).error.code, -32004);
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }]).result.name, "Title");
+  assert.strictEqual(valueAt(0.5), 50);
+  assert.strictEqual(position.length, 4);
   // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
   assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
   assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);
@@ -858,6 +905,23 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(eased[2].inInterpolation, "BEZIER");
   assert.strictEqual(eased[2].outInterpolation, "LINEAR");
   assert.strictEqual(eased[2].inEase[0].influence, 55);
+  // A null camelCase curve field falls through to the snake_case alias.
+  assert.strictEqual(dispatch(ae, "ae_null_alias", "layer", "setKeyframesWithOptions",
+    [1, 11, { property: "opacity", keyframes: [{ time: 1, inInterpolation: null, in_interpolation: "HOLD" }] }]).result.name, "Title");
+  assert.strictEqual(dispatch(ae, "ae_get_null_alias", "layer", "getKeyframes", [1, 11, "opacity"]).result[1].inInterpolation, "HOLD");
+  // Ease-only edits still infer Bezier when KeyframeInterpolationType is unavailable.
+  const aeNoInterpType = loadDispatcher(afterEffectsDispatcherPath, {
+    app: aeApp,
+    File: function File(filePath) { return { fsName: filePath, fullName: filePath, name: String(filePath).split(/[\\/]/).pop() }; },
+    ImportOptions: function ImportOptions(file) { this.file = file; },
+    TextDocument: function TextDocument(text) { this.text = text; },
+    GetSettingsFormat: { STRING: "STRING", STRING_SETTABLE: "STRING_SETTABLE", NUMBER: "NUMBER", NUMBER_SETTABLE: "NUMBER_SETTABLE" },
+    PropertyValueType: { OneD: "OneD", TwoD: "TwoD", ThreeD: "ThreeD", TwoD_SPATIAL: "TwoD_SPATIAL", ThreeD_SPATIAL: "ThreeD_SPATIAL" },
+    KeyframeEase: function KeyframeEase(speed, influence) { this.speed = speed; this.influence = influence; },
+  });
+  assert.strictEqual(dispatch(aeNoInterpType, "ae_no_interp_type", "layer", "setKeyframes",
+    [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, outEase: { speed: 0, influence: 65 } }, { time: 1, value: 100 }] }]).result.name, "Title");
+  assert.strictEqual(aeTransformKeyframes["ADBE Opacity"][0].outInterpolation, "BEZIER");
   assert.strictEqual(dispatch(ae, "ae_render_queue", "renderQueue", "get").result.numItems, 1);
   assert.strictEqual(dispatch(ae, "ae_render_items", "renderQueue", "getItems").result[0].compName, "Main Comp");
   assert.strictEqual(dispatch(ae, "ae_render_item", "renderQueue", "getItemByIndex", [1]).result.status, "QUEUED");

@@ -399,8 +399,8 @@ function adobepyAfterEffectsFindKeyIndex(property, time) {
 }
 
 function adobepyAfterEffectsFirstDefined(entry, camelKey, snakeKey) {
-  if (typeof entry[camelKey] !== "undefined") return entry[camelKey];
-  if (snakeKey && typeof entry[snakeKey] !== "undefined") return entry[snakeKey];
+  if (typeof entry[camelKey] !== "undefined" && entry[camelKey] !== null) return entry[camelKey];
+  if (snakeKey && typeof entry[snakeKey] !== "undefined" && entry[snakeKey] !== null) return entry[snakeKey];
   return undefined;
 }
 
@@ -468,8 +468,11 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
       ? adobepyAfterEffectsBuildEaseArray(outEaseRaw, easeDims, "keyframes[" + index + "].outEase")
       : undefined;
     // Explicit interpolation wins. Only infer Bezier on a side with supplied ease.
-    if (inEase && typeof inInterp === "undefined") inInterp = KeyframeInterpolationType.BEZIER;
-    if (outEase && typeof outInterp === "undefined") outInterp = KeyframeInterpolationType.BEZIER;
+    var bezier = typeof KeyframeInterpolationType !== "undefined"
+      ? KeyframeInterpolationType.BEZIER
+      : "BEZIER";
+    if (inEase && typeof inInterp === "undefined") inInterp = bezier;
+    if (outEase && typeof outInterp === "undefined") outInterp = bezier;
     plans.push({
       time: time,
       value: entry.value,
@@ -479,20 +482,40 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
       outEase: outEase
     });
   }
-  // Value writes can retime roving keys before later values or the curve pass.
+  // Value writes can retime roving keys onto later target times. Preflight the whole batch
+  // before any write so an unsafe batch cannot leave a partially modified animation.
+  if (firstValue >= 0 && property.isSpatial) {
+    var hasRovingKey = false;
+    for (index = 1; index <= Number(property.numKeys || 0); index += 1) {
+      if (typeof property.keyRoving === "function" && property.keyRoving(index)) {
+        hasRovingKey = true;
+        break;
+      }
+    }
+    if (hasRovingKey) {
+      for (index = 0; index < plans.length; index += 1) {
+        var planned = plans[index];
+        var plansValue = typeof planned.value !== "undefined";
+        var plansCurve = typeof planned.inInterp !== "undefined" || typeof planned.outInterp !== "undefined" ||
+          typeof planned.inEase !== "undefined" || typeof planned.outEase !== "undefined";
+        if (!plansValue && !plansCurve) continue;
+        if (index === firstValue) {
+          // Values write first; curves on the same target may run after a roving key retime.
+          if (plansCurve && adobepyAfterEffectsFindKeyIndex(property, planned.time) &&
+              property.keyRoving(adobepyAfterEffectsFindKeyIndex(property, planned.time))) {
+            throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+          }
+        } else {
+          throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+        }
+      }
+    }
+  }
   for (index = 0; index < plans.length; index += 1) {
     var pending = plans[index];
     pending.wantsCurve = typeof pending.inInterp !== "undefined" || typeof pending.outInterp !== "undefined" ||
       typeof pending.inEase !== "undefined" || typeof pending.outEase !== "undefined";
-    var hasValue = typeof pending.value !== "undefined";
-    var afterWrite = firstValue >= 0 && (pending.wantsCurve || (hasValue && index > firstValue));
-    if (afterWrite && property.isSpatial) {
-      var target = adobepyAfterEffectsFindKeyIndex(property, pending.time);
-      if (target && property.keyRoving(target)) {
-        throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
-      }
-    }
-    if (!pending.wantsCurve || hasValue) continue;
+    if (!pending.wantsCurve) continue;
     pending.keyIndex = adobepyAfterEffectsFindKeyIndex(property, pending.time);
     var found = pending.keyIndex > 0;
     for (var other = 0; !found && other < plans.length; other += 1) {
