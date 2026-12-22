@@ -499,13 +499,16 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
         var plansCurve = typeof planned.inInterp !== "undefined" || typeof planned.outInterp !== "undefined" ||
           typeof planned.inEase !== "undefined" || typeof planned.outEase !== "undefined";
         if (!plansValue && !plansCurve) continue;
-        if (index === firstValue) {
-          // Values write first; curves on the same target may run after a roving key retime.
-          if (plansCurve && adobepyAfterEffectsFindKeyIndex(property, planned.time) &&
-              property.keyRoving(adobepyAfterEffectsFindKeyIndex(property, planned.time))) {
-            throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
-          }
-        } else {
+        var targetIdx = adobepyAfterEffectsFindKeyIndex(property, planned.time);
+        // Curves may run after a value write retimes a roving key; value-only
+        // updates of existing fixed keys keep their times and remain safe.
+        if (plansValue && !targetIdx) {
+          throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+        }
+        if (plansValue && targetIdx && property.keyRoving(targetIdx)) {
+          throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+        }
+        if (plansCurve && (index !== firstValue || (targetIdx && property.keyRoving(targetIdx)))) {
           throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
         }
       }

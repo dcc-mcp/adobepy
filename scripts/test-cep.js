@@ -425,12 +425,14 @@ function testExtendScriptDispatchers() {
     if (valueType === "ThreeD") return 3;
     return 1;
   }
+  const aeTransformProps = {};
   const aeTransformGroup = {
     property(name) {
+      if (aeTransformProps[name]) return aeTransformProps[name];
       const valueType = (aeTransformPropMeta[name] || { valueType: "OneD" }).valueType;
       const dims = easeDimsFor(valueType);
       const list = (aeTransformKeyframes[name] ||= []);
-      return {
+      aeTransformProps[name] = {
         propertyValueType: valueType,
         isSpatial: valueType.endsWith("_SPATIAL"),
         keyRoving(index) { return !!list[index - 1].roving; },
@@ -487,6 +489,7 @@ function testExtendScriptDispatchers() {
           list[index - 1].outInterpolation = "BEZIER";
         },
       };
+      return aeTransformProps[name];
     },
   };
   const aeTextLayer = {
@@ -827,11 +830,15 @@ function testExtendScriptDispatchers() {
     const targetSlide = ((leftValue + rightValue) / 2 - leftValue) / (rightValue - leftValue);
     position[1].time = left + (right - left) * targetSlide;
   };
-  const originalSetValueAtTime = aeTransformGroup.property("ADBE Position").setValueAtTime;
   const rovingPositions = aeTransformGroup.property("ADBE Position");
+  const originalSetValueAtTime = rovingPositions.setValueAtTime;
+  let rovingSlideCalls = 0;
   rovingPositions.setValueAtTime = function (time, value) {
     originalSetValueAtTime.call(this, time, value);
-    if (position[1].roving) simulateRovingSlide({ time, value });
+    if (position[1].roving) {
+      rovingSlideCalls += 1;
+      simulateRovingSlide({ time, value });
+    }
   };
   const afterRovingSlide = JSON.stringify(position);
   assert.match(writePosition([
@@ -839,19 +846,22 @@ function testExtendScriptDispatchers() {
     { time: 0.5, value: [200, 0, 0], outEase: { speed: 75, influence: 60 } },
   ]).error.message, /roving/i);
   assert.strictEqual(JSON.stringify(position), afterRovingSlide, "unsafe roving batch must not write any values");
-  // Any later value or curve item is rejected when a spatial property has a roving key,
-  // regardless of entry order or batch shape. A curve on the first value's roving target is
-  // also rejected; a single combined value-plus-curve on a non-roving key remains allowed.
+  assert.strictEqual(rovingSlideCalls, 0, "unsafe batch must never invoke the roving retime hook");
+  // A value write followed by a curve edit, a curve on a roving target, a value on a
+  // roving target, or a value creating a new key are all rejected before any write.
   const endpoint = { time: 2, value: [900, 50, 0] };
   const curve = { time: 1, outEase: { speed: 75, influence: 60 } };
   for (const batch of [[endpoint, curve], [curve, endpoint], [endpoint, { ...curve, value: [100, 50, 0] }],
-    [{ ...curve, value: [220, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }]]) {
+    [{ ...curve, value: [220, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }],
+    [{ time: 0, value: [10, 0, 0] }, { time: 3, value: [1000, 0, 0] }]]) {
     assert.match(writePosition(batch).error.message, /roving/i);
     assert.strictEqual(JSON.stringify(position), afterRovingSlide);
   }
+  assert.strictEqual(rovingSlideCalls, 0, "rejected batches must not run any value write");
   // A single value write or a curve-only batch remains allowed while roving keys exist.
   assert.strictEqual(writePosition([endpoint]).result.name, "Title");
   assert.strictEqual(valueAt(2), 900);
+  assert.ok(rovingSlideCalls > 0, "value writes must trigger the roving retime hook");
   assert.strictEqual(writePosition([curve]).result.name, "Title");
   assert.strictEqual(position.find((k) => Math.abs(k.time - 1) <= 1e-4).outEase[0].speed, 75);
   assert.strictEqual(writePosition([{ ...endpoint, inInterpolation: "BEZIER" }]).result.name, "Title");
@@ -861,11 +871,16 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(position[1].time, 1.5);
   assert.strictEqual(position[1].roving, true);
   assert.strictEqual(position.length, 3);
-  // Multi-value batches are rejected while a roving key exists; single value writes remain allowed.
+  // Pure value batch on existing non-roving keys stays allowed (no regression on main/b2f15532).
+  assert.strictEqual(writePosition([{ time: 0, value: [20, 0, 0] }, { time: 2, value: [950, 50, 0] }]).result.name, "Title");
+  assert.strictEqual(valueAt(0), 20);
+  assert.strictEqual(valueAt(2), 950);
+  assert.deepStrictEqual(position.map((k) => k.time), [0, 1, 2], "fixed keys must keep their times");
+  // Inserting a brand-new key on a spatial property with roving keys is rejected before any write.
+  const beforeNewKeyBatch = JSON.stringify(position);
   assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }, { time: 2, value: [950, 50, 0] }]).error.code, -32004);
-  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }]).result.name, "Title");
-  assert.strictEqual(valueAt(0.5), 50);
-  assert.strictEqual(position.length, 4);
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }]).error.code, -32004);
+  assert.strictEqual(JSON.stringify(position), beforeNewKeyBatch, "batch with a new key must be rejected before any write");
   // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
   assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
   assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);
