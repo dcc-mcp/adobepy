@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.2](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.1...adobepy-v0.15.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **after-effects:** mutate layer-associated TextDocument in place on setSourceText ([cb7d0cc](https://github.com/dcc-mcp/adobepy/commit/cb7d0cc8619f13e32f4aa579b13478797e2f07a1))
+* **after-effects:** mutate layer-associated TextDocument in place on setSourceText ([#136](https://github.com/dcc-mcp/adobepy/issues/136)) ([cb7d0cc](https://github.com/dcc-mcp/adobepy/commit/cb7d0cc8619f13e32f4aa579b13478797e2f07a1))
+
 ## [0.15.1](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.0...adobepy-v0.15.1) (2026-12-20)
 
 
