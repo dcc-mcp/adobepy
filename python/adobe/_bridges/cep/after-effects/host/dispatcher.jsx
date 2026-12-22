@@ -500,12 +500,10 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
           typeof planned.inEase !== "undefined" || typeof planned.outEase !== "undefined";
         if (!plansValue && !plansCurve) continue;
         var targetIdx = adobepyAfterEffectsFindKeyIndex(property, planned.time);
-        // Curves may run after a value write retimes a roving key; value-only
-        // updates of existing fixed keys keep their times and remain safe.
-        if (plansValue && !targetIdx) {
-          throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
-        }
-        if (plansValue && targetIdx && property.keyRoving(targetIdx)) {
+        // Curves may run after a value write retimes a roving key. The first value
+        // write runs before any retiming, so single or leading value-only writes
+        // (including creating a new key or updating a roving key) remain safe.
+        if (plansValue && index !== firstValue && (!targetIdx || property.keyRoving(targetIdx))) {
           throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
         }
         if (plansCurve && (index !== firstValue || (targetIdx && property.keyRoving(targetIdx)))) {

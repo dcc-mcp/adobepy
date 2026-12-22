@@ -847,13 +847,12 @@ function testExtendScriptDispatchers() {
   ]).error.message, /roving/i);
   assert.strictEqual(JSON.stringify(position), afterRovingSlide, "unsafe roving batch must not write any values");
   assert.strictEqual(rovingSlideCalls, 0, "unsafe batch must never invoke the roving retime hook");
-  // A value write followed by a curve edit, a curve on a roving target, a value on a
-  // roving target, or a value creating a new key are all rejected before any write.
+  // A value write followed by a curve edit, a curve on a roving target, or a
+  // subsequent value targeting a roving or newly created key is rejected preflight.
   const endpoint = { time: 2, value: [900, 50, 0] };
   const curve = { time: 1, outEase: { speed: 75, influence: 60 } };
   for (const batch of [[endpoint, curve], [curve, endpoint], [endpoint, { ...curve, value: [100, 50, 0] }],
-    [{ ...curve, value: [220, 50, 0] }], [endpoint, { time: 1, value: [220, 50, 0] }],
-    [{ time: 0, value: [10, 0, 0] }, { time: 3, value: [1000, 0, 0] }]]) {
+    [endpoint, { time: 1, value: [220, 50, 0] }], [endpoint, { time: 3, value: [1000, 0, 0] }]]) {
     assert.match(writePosition(batch).error.message, /roving/i);
     assert.strictEqual(JSON.stringify(position), afterRovingSlide);
   }
@@ -876,11 +875,15 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(valueAt(0), 20);
   assert.strictEqual(valueAt(2), 950);
   assert.deepStrictEqual(position.map((k) => k.time), [0, 1, 2], "fixed keys must keep their times");
-  // Inserting a brand-new key on a spatial property with roving keys is rejected before any write.
-  const beforeNewKeyBatch = JSON.stringify(position);
-  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }, { time: 2, value: [950, 50, 0] }]).error.code, -32004);
-  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }]).error.code, -32004);
-  assert.strictEqual(JSON.stringify(position), beforeNewKeyBatch, "batch with a new key must be rejected before any write");
+  // A single leading value-only write may insert a new key or update a roving key.
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }]).result.name, "Title");
+  assert.ok(position.some((k) => Math.abs(k.time - 0.5) <= 1e-4 && k.value[0] === 50), "single leading value write must insert the new key");
+  assert.strictEqual(writePosition([{ time: 1, value: [220, 50, 0] }]).result.name, "Title");
+  assert.ok(position.some((k) => Math.abs(k.time - 1) <= 1e-4 && k.value[0] === 220), "single value write must update the roving key");
+  // A value write after the first cannot target a roving or newly created key.
+  const beforeUnsafeValueBatch = JSON.stringify(position);
+  assert.strictEqual(writePosition([{ time: 2, value: [950, 50, 0] }, { time: 1, value: [220, 50, 0] }]).error.code, -32004);
+  assert.strictEqual(JSON.stringify(position), beforeUnsafeValueBatch, "batch with a new key after a value write must be rejected before any write");
   // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
   assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
   assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);
