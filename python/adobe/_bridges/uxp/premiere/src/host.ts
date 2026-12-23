@@ -2,7 +2,7 @@ import { methodNotFound, unavailable } from "../../core/src/errors";
 import { DomRuntime } from "../../core/src/dom";
 import type { HostAdapter } from "../../core/src/host-adapter";
 import type { RpcRequest } from "../../core/src/protocol";
-import { asNumber, asString, evalJavaScript, isObject, maybePromise, optionalRequire, property } from "../../core/src/runtime";
+import { asNumber, asString, evalJavaScript, isObject, maybePromise, optionalRequire, property, toFileUrl, type HostObject } from "../../core/src/runtime";
 
 type Callable = (...args: unknown[]) => unknown;
 const COLLECTION_LIMIT = 10000;
@@ -794,6 +794,8 @@ async function exportSequence(request: RpcRequest) {
   return serializeExportJob(result, { ...payload, outputPath, presetPath, exportType: exportTypeName(exportType) }, "exportSequence", sequence);
 }
 
+let exportFrameCounter = 0;
+
 async function exportFrame(request: RpcRequest) {
   const payload = requestPayload(request);
   const sequence = await requireSequence(property(payload, "sequence") ?? property(payload, "sequenceId") ?? property(payload, "sequence_id"));
@@ -801,19 +803,277 @@ async function exportFrame(request: RpcRequest) {
   const exporter = await exporterApi();
   const exportSequenceFrame = property<Callable>(exporter, "exportSequenceFrame");
   if (!exportSequenceFrame) unavailable("Premiere Exporter.exportSequenceFrame");
-  const outputDirectory = asString(property(payload, "filepath")) ?? asString(property(payload, "filePath")) ?? parentDirectory(outputPath);
-  const result = await maybePromise(
-    exportSequenceFrame.call(
-      exporter,
-      sequence,
-      premiereTickTime(property(payload, "time") ?? property(payload, "tickTime") ?? property(payload, "tick_time") ?? 0),
-      outputPath,
-      outputDirectory,
-      asNumber(property(payload, "width")),
-      asNumber(property(payload, "height"))
-    )
+  const explicitDirectory = asString(property(payload, "filepath")) ?? asString(property(payload, "filePath"));
+  const target = splitExportFrameTarget(outputPath, explicitDirectory);
+  const dimensions = await resolveFrameDimensions(
+    sequence,
+    asNumber(property(payload, "width")),
+    asNumber(property(payload, "height"))
   );
+  const normalized = normalizeFrameExportFileName(target.fileName);
+  const lfs = target.directory && normalized.extension ? localFileSystemApi() : undefined;
+  const targetFullPath = target.directory ? joinExportPath(target.directory, target.fileName, target.isWindows) : "";
+  const targetBefore = lfs ? await readFileSignature(lfs, targetFullPath) : undefined;
+  let exportFileName = normalized.exportFileName;
+  let directExportPath = "";
+  let doubledExportPath = "";
+  let usingTempName = false;
+  if (lfs && normalized.extension) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidateName = `adobepy_frame_${Date.now()}_${++exportFrameCounter}_${Math.floor(Math.random() * 1_000_000)}${normalized.extension}`;
+      const candidateDirect = joinExportPath(target.directory, candidateName, target.isWindows);
+      const candidateDoubled = joinExportPath(target.directory, `${candidateName}${normalized.extension}`, target.isWindows);
+      const directExists = (await readFileSignature(lfs, candidateDirect)) !== undefined;
+      const doubledExists = (await readFileSignature(lfs, candidateDoubled)) !== undefined;
+      if (!directExists && !doubledExists) {
+        exportFileName = candidateName;
+        directExportPath = candidateDirect;
+        doubledExportPath = candidateDoubled;
+        usingTempName = true;
+        break;
+      }
+    }
+    if (!usingTempName) {
+      unavailable("unique temporary Premiere frame output file name");
+    }
+  }
+  let result: unknown;
+  try {
+    result = await maybePromise(
+      exportSequenceFrame.call(
+        exporter,
+        sequence,
+        premiereTickTime(property(payload, "time") ?? property(payload, "tickTime") ?? property(payload, "tick_time") ?? 0),
+        exportFileName,
+        target.directory,
+        dimensions.width,
+        dimensions.height
+      )
+    );
+  } catch (error) {
+    if (lfs && usingTempName) {
+      await cleanupExportTempFiles(lfs, directExportPath, doubledExportPath);
+    }
+    throw error;
+  }
+  const exportOk = isExportSuccessful(result);
+  if (!exportOk) {
+    if (lfs && usingTempName) {
+      await cleanupExportTempFiles(lfs, directExportPath, doubledExportPath);
+    }
+    return serializeExportJob(result, { ...payload, outputPath }, "exportFrame", sequence);
+  }
+  if (lfs && usingTempName) {
+    try {
+      await finalizeExportedFrame(
+        lfs,
+        target.directory,
+        target.fileName,
+        targetFullPath,
+        targetBefore,
+        directExportPath,
+        doubledExportPath
+      );
+    } catch (error) {
+      await cleanupExportTempFiles(lfs, directExportPath, doubledExportPath);
+      throw error;
+    }
+  }
   return serializeExportJob(result, { ...payload, outputPath }, "exportFrame", sequence);
+}
+
+function isWindowsPath(path: string): boolean {
+  return /^(?:[A-Za-z]:[\\/]|\\\\|\/\/\?\/|\/\/[^/]+\/[^/]+)/.test(path);
+}
+
+function splitExportFrameTarget(
+  outputPath: string,
+  explicitDirectory: string | undefined
+): { directory: string; fileName: string; isWindows: boolean } {
+  const sepIndex = Math.max(outputPath.lastIndexOf("/"), outputPath.lastIndexOf("\\"));
+  const hasDirInOutput = sepIndex >= 0;
+  const rawFileName = hasDirInOutput ? outputPath.slice(sepIndex + 1) : outputPath;
+  if (!rawFileName || rawFileName.trim() !== rawFileName || rawFileName === "." || rawFileName === "..") {
+    unavailable("Premiere frame output file name (must not be empty or have leading/trailing whitespace)");
+  }
+  const rawDir = explicitDirectory ?? (hasDirInOutput ? outputPath.slice(0, sepIndex + 1) : "");
+  const isWindows = isWindowsPath(rawDir) || isWindowsPath(outputPath);
+  let directory = rawDir;
+  if (isWindows) {
+    directory = rawDir.replace(/\//g, "\\");
+    if (/^[A-Za-z]:\\$/.test(directory)) {
+      // Keep drive root separator intact.
+    } else if (/^[A-Za-z]:$/.test(directory)) {
+      directory += "\\";
+    } else if (!/^\\\\[^\\]+\\[^\\]+\\?$/.test(directory)) {
+      directory = directory.replace(/\\+$/, "");
+    }
+  } else if (directory.length > 1) {
+    directory = directory.replace(/\/+$/, "");
+  }
+  return { directory, fileName: rawFileName, isWindows };
+}
+
+function joinExportPath(directory: string, fileName: string, isWindows: boolean): string {
+  if (!directory) return fileName;
+  const sep = isWindows ? "\\" : "/";
+  return directory.endsWith(sep) ? `${directory}${fileName}` : `${directory}${sep}${fileName}`;
+}
+
+function normalizeFrameExportFileName(fileName: string): {
+  exportFileName: string;
+  extension: string | undefined;
+} {
+  const dotIndex = fileName.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === fileName.length - 1) {
+    return { exportFileName: fileName, extension: undefined };
+  }
+  const stem = fileName.slice(0, dotIndex);
+  const lowerExt = fileName.slice(dotIndex + 1).toLowerCase();
+  const mappedExt = lowerExt === "jpeg" ? "jpg" : lowerExt === "tiff" ? "tif" : lowerExt;
+  return {
+    exportFileName: `${stem}.${mappedExt}`,
+    extension: `.${mappedExt}`
+  };
+}
+
+async function resolveFrameDimensions(
+  sequence: unknown,
+  width: number | undefined,
+  height: number | undefined
+): Promise<{ width: number | undefined; height: number | undefined }> {
+  if (width !== undefined && height !== undefined) {
+    return { width, height };
+  }
+  const getFrameSize = property<Callable>(sequence, "getFrameSize");
+  if (!getFrameSize) return { width, height };
+  const size = await maybePromise(getFrameSize.call(sequence));
+  if (!isObject(size)) return { width, height };
+  const seqWidth = asNumber(property(size, "width"));
+  const seqHeight = asNumber(property(size, "height"));
+  return {
+    width: width ?? (seqWidth && seqWidth > 0 ? seqWidth : undefined),
+    height: height ?? (seqHeight && seqHeight > 0 ? seqHeight : undefined)
+  };
+}
+
+function isExportSuccessful(result: unknown): boolean {
+  if (result === false) return false;
+  if (isObject(result)) {
+    const started = booleanValue(property(result, "started") ?? property(result, "success") ?? property(result, "ok"));
+    if (started === false) return false;
+    if (asString(property(result, "status")) === "failed") return false;
+  }
+  return true;
+}
+
+type FileSignature = {
+  entry: HostObject;
+  size: number | undefined;
+  modified: string | undefined;
+};
+
+function localFileSystemApi(): HostObject | undefined {
+  const lfs = property<HostObject>(property(uxpModule(), "storage"), "localFileSystem");
+  if (!lfs || !property<Callable>(lfs, "getEntryWithUrl")) return undefined;
+  return lfs;
+}
+
+async function readFileSignature(lfs: HostObject, fullPath: string): Promise<FileSignature | undefined> {
+  const getEntryWithUrl = property<Callable>(lfs, "getEntryWithUrl");
+  if (!getEntryWithUrl) return undefined;
+  try {
+    const entry = await maybePromise(getEntryWithUrl.call(lfs, toFileUrl(fullPath)));
+    if (!isObject(entry)) return undefined;
+    const getMetadata = property<Callable>(entry, "getMetadata");
+    const metadata = getMetadata ? await maybePromise(getMetadata.call(entry)) : undefined;
+    const rawSize = isObject(metadata) ? property(metadata, "size") : property(entry, "size");
+    const rawModified = isObject(metadata) ? property(metadata, "dateModified") : property(entry, "dateModified");
+    const size = asNumber(rawSize);
+    const modified = rawModified instanceof Date ? String(rawModified.getTime()) : asString(rawModified);
+    return { entry, size, modified };
+  } catch {
+    return undefined;
+  }
+}
+
+function sameFileSignature(a: FileSignature | undefined, b: FileSignature | undefined): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.size === b.size && a.modified === b.modified;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function cleanupExportTempFiles(lfs: HostObject, directExportPath: string, doubledExportPath: string): Promise<void> {
+  for (const tempPath of [doubledExportPath, directExportPath]) {
+    if (!tempPath) continue;
+    try {
+      const existing = await readFileSignature(lfs, tempPath);
+      const deleteEntry = existing ? property<Callable>(existing.entry, "delete") : undefined;
+      if (existing && deleteEntry) {
+        await maybePromise(deleteEntry.call(existing.entry));
+      }
+    } catch {
+      // Best-effort cleanup of this call's temporary file only.
+    }
+  }
+}
+
+async function finalizeExportedFrame(
+  lfs: HostObject,
+  directory: string,
+  requestedFileName: string,
+  targetFullPath: string,
+  targetBefore: FileSignature | undefined,
+  directExportPath: string,
+  doubledExportPath: string
+): Promise<void> {
+  const deadline = Date.now() + 5000;
+  const lastSeen = new Map<string, string>();
+  const candidates = [doubledExportPath, directExportPath].filter(Boolean);
+  while (Date.now() <= deadline) {
+    for (const candidatePath of candidates) {
+      const candidate = await readFileSignature(lfs, candidatePath);
+      if (!candidate || candidate.size === undefined || candidate.size <= 0) {
+        lastSeen.delete(candidatePath);
+        continue;
+      }
+      const key = `${candidate.size}|${candidate.modified ?? ""}`;
+      if (lastSeen.get(candidatePath) === key) {
+        const targetNow = await readFileSignature(lfs, targetFullPath);
+        if (!sameFileSignature(targetBefore, targetNow)) {
+          throw new Error(`Premiere exportFrame refused to overwrite '${requestedFileName}' because the target changed during export`);
+        }
+        await renameExportedEntry(lfs, directory, candidate.entry, requestedFileName, targetBefore !== undefined);
+        return;
+      }
+      lastSeen.set(candidatePath, key);
+    }
+    await delay(50);
+  }
+  throw new Error(`Premiere exportFrame timed out waiting for output file '${requestedFileName}'`);
+}
+
+async function renameExportedEntry(
+  lfs: HostObject,
+  directory: string,
+  sourceEntry: HostObject,
+  requestedFileName: string,
+  allowOverwrite: boolean
+): Promise<void> {
+  const getEntryWithUrl = property<Callable>(lfs, "getEntryWithUrl");
+  if (!getEntryWithUrl) return;
+  const folder = await maybePromise(getEntryWithUrl.call(lfs, toFileUrl(directory)));
+  const renameEntry = property<Callable>(folder, "renameEntry");
+  if (!renameEntry) {
+    unavailable("UXP folder.renameEntry");
+  }
+  await maybePromise(renameEntry.call(folder, sourceEntry, requestedFileName, { overwrite: allowOverwrite }));
 }
 
 function serializeEncoderPreset(preset: unknown) {
