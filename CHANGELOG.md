@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.15.2](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.1...adobepy-v0.15.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* **after-effects:** mutate layer-associated TextDocument in place on setSourceText ([cb7d0cc](https://github.com/dcc-mcp/adobepy/commit/cb7d0cc8619f13e32f4aa579b13478797e2f07a1))
+* **after-effects:** mutate layer-associated TextDocument in place on setSourceText ([#136](https://github.com/dcc-mcp/adobepy/issues/136)) ([cb7d0cc](https://github.com/dcc-mcp/adobepy/commit/cb7d0cc8619f13e32f4aa579b13478797e2f07a1))
+
+## [0.15.1](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.0...adobepy-v0.15.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ci:** address release checkout review findings ([3f2cf46](https://github.com/dcc-mcp/adobepy/commit/3f2cf46b7701631da0d37e67e356f2d1e4b0a245))
+* **ci:** pin release build checkouts to release tag ([6f95217](https://github.com/dcc-mcp/adobepy/commit/6f952173ee00fc02ada38928ab3e8a3a5218b006))
+
+## [0.15.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.5...adobepy-v0.15.0) (2026-12-20)
+
+
+### Features
+
+* **premiere:** add project.open without dialogs and projectItem.changeMediaPath ([c41f403](https://github.com/dcc-mcp/adobepy/commit/c41f4035ecbf00259418612385e8bfd38aec21ec))
+* **premiere:** add project.open without dialogs and projectItem.changeMediaPath ([6bab38f](https://github.com/dcc-mcp/adobepy/commit/6bab38f53c19a161e6faf41ba62f7e40aa191f85))
+
+
+### Documentation
+
+* **readme:** fix stale loonghao link and link all Adobe adapters ([8814de9](https://github.com/dcc-mcp/adobepy/commit/8814de9a9d9b3e773521986298ca01c311d218b6))
+* **readme:** fix stale loonghao link and link all Adobe adapters ([76c676f](https://github.com/dcc-mcp/adobepy/commit/76c676f97e51740cf3cacb1d2ddcb866259733c8))
+
 ## [0.14.5](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.14.4...adobepy-v0.14.5) (2026-12-19)
 
 

@@ -401,6 +401,100 @@ class ReleasePathFailPropagationTests(unittest.TestCase):
                 f"PyPI publication must wait for {dependency}",
             )
 
+    def test_release_please_build_jobs_pin_checkout_to_release_tag(self) -> None:
+        text = RELEASE_PLEASE_FILE.read_text(encoding="utf-8")
+        expected_ref = "ref: refs/tags/${{ needs.release-please.outputs.tag_name }}"
+        expected_args = {
+            "python-package": '"$expected_version"',
+            "windows-package": "$Matches[1]",
+            "standalone-package": '"$expected_version"',
+        }
+        disabled_step = re.compile(
+            r"(?m)^ {8}if:\s*(?:'false'|\"false\"|false|\$\{\{\s*false\s*\}\})\s*$"
+        )
+        for job_name, expected_arg in expected_args.items():
+            job = _job_block(text, job_name)
+            self.assertTrue(job, f"release-please.yml must define {job_name}")
+            steps = re.split(r"(?m)^(?= {6}- )", job)[1:]
+            checkout_steps = [
+                step for step in steps if re.match(r"^ {6}- uses:\s*actions/checkout@v4\b", step)
+            ]
+            self.assertEqual(len(checkout_steps), 1, f"{job_name} must have one checkout step")
+            self.assertIsNone(
+                disabled_step.search(checkout_steps[0]),
+                f"{job_name} checkout step must not be disabled",
+            )
+            self.assertRegex(
+                checkout_steps[0],
+                rf"(?m)^ {{10}}{re.escape(expected_ref)}\s*$",
+                f"{job_name} must check out the qualified release tag created by release-please",
+            )
+            verify_steps = [
+                step
+                for step in steps
+                if re.search(r"(?m)^ {6}- name:\s*Verify checkout matches release tag\s*$", step)
+            ]
+            self.assertEqual(
+                len(verify_steps), 1, f"{job_name} must define one version verification step"
+            )
+            verify_step = verify_steps[0]
+            self.assertIsNone(
+                disabled_step.search(verify_step),
+                f"{job_name} version verification step must not be disabled",
+            )
+            blocks = _multiline_run_blocks(verify_step)
+            self.assertEqual(
+                len(blocks), 1, f"{job_name} version verification step must have one run block"
+            )
+            active_lines = [
+                line for line in blocks[0] if line and not line.startswith("#")
+            ]
+            expected_cmd = f"node scripts/check-release-versions.js --expected {expected_arg}"
+            self.assertIn(
+                expected_cmd,
+                active_lines,
+                f"{job_name} must run {expected_cmd!r} in Verify checkout matches release tag",
+            )
+            if job_name == "windows-package":
+                cmd_index = active_lines.index(expected_cmd)
+                self.assertIn(
+                    "$LASTEXITCODE",
+                    active_lines[cmd_index + 1],
+                    "windows-package version check must inspect $LASTEXITCODE immediately",
+                )
+
+    def test_manual_release_build_jobs_pin_checkout_to_requested_tag(self) -> None:
+        text = RELEASE_FILE.read_text(encoding="utf-8")
+        expected_ref = (
+            "ref: ${{ needs.resolve-target.outputs.tag != '' && "
+            "format('refs/tags/{0}', needs.resolve-target.outputs.tag) || github.sha }}"
+        )
+        disabled_step = re.compile(
+            r"(?m)^ {8}if:\s*(?:'false'|\"false\"|false|\$\{\{\s*false\s*\}\})\s*$"
+        )
+        for job_name in ("python-package", "windows-package", "windows-standalone-package"):
+            job = _job_block(text, job_name)
+            self.assertTrue(job, f"release.yml must define {job_name}")
+            self.assertRegex(
+                job,
+                r"(?m)^ {6}-\s+resolve-target\s*$",
+                f"{job_name} must depend on resolve-target to validate inputs.release_tag",
+            )
+            steps = re.split(r"(?m)^(?= {6}- )", job)[1:]
+            checkout_steps = [
+                step for step in steps if re.match(r"^ {6}- uses:\s*actions/checkout@v4\b", step)
+            ]
+            self.assertEqual(len(checkout_steps), 1, f"{job_name} must have one checkout step")
+            self.assertIsNone(
+                disabled_step.search(checkout_steps[0]),
+                f"{job_name} checkout step must not be disabled",
+            )
+            self.assertRegex(
+                checkout_steps[0],
+                rf"(?m)^ {{10}}{re.escape(expected_ref)}\s*$",
+                f"{job_name} must check out the validated release tag or fall back to github.sha",
+            )
+
     def test_release_please_standalone_smoke_reads_the_final_archive(self) -> None:
         text = RELEASE_PLEASE_FILE.read_text(encoding="utf-8")
         job = _job_block(text, "standalone-package")
