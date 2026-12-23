@@ -2,7 +2,7 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
-from adobe.core import CapabilityError
+from adobe.core.errors import CapabilityError, MethodNotFoundError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
@@ -750,8 +750,8 @@ class CapturingClient:
                 return [{"id": "v1", "name": "V1", "index": 0, "mediaType": "video", "isLocked": False, "isMuted": False, "isTargeted": True}]
             if method == "getAudioTracks":
                 return [{"id": "a1", "name": "A1", "index": 0, "mediaType": "audio", "isLocked": False, "isMuted": True, "isTargeted": False}]
-            if method in {"insertProjectItem", "overwriteProjectItem"}:
-                return {"edited": True, "mode": "insert" if method == "insertProjectItem" else "overwrite"}
+            if method in {"insertProjectItem", "overwriteProjectItem", "insertProjectItemWithOptions", "overwriteProjectItemWithOptions"}:
+                return {"edited": True, "mode": "insert" if method.startswith("insert") else "overwrite"}
         if host == "premiere" and namespace == "track" and method == "getClips":
             if args[1] == "audio":
                 return [{"id": "clip-a", "name": "dialog.wav", "mediaPath": "C:/media/dialog.wav", "start": 0, "end": 30, "duration": 30, "isEnabled": True}]
@@ -1439,7 +1439,67 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(root.children[0].name, "Dailies")
         media_item = root.children[0].children[0]
         self.assertTrue(created_sequence.insert_project_item(media_item, time=1.5)["edited"])
+        plain_insert_payload = premiere_client.calls[-1]["args"][1]
+        self.assertNotIn("sourceIn", plain_insert_payload)
+        self.assertNotIn("sourceOut", plain_insert_payload)
+        self.assertNotIn("scaleToFrameSize", plain_insert_payload)
         self.assertEqual(created_sequence.overwrite_project_item(media_item)["mode"], "overwrite")
+        plain_overwrite_payload = premiere_client.calls[-1]["args"][1]
+        self.assertNotIn("sourceIn", plain_overwrite_payload)
+        self.assertNotIn("sourceOut", plain_overwrite_payload)
+        self.assertNotIn("scaleToFrameSize", plain_overwrite_payload)
+        self.assertTrue(
+            created_sequence.insert_project_item(
+                media_item,
+                time=2.0,
+                source_in=1.0,
+                source_out=3.5,
+                scale_to_frame_size=True,
+            )["edited"]
+        )
+        ranged_insert = premiere_client.calls[-1]["args"][1]
+        self.assertEqual(ranged_insert["sourceIn"], 1.0)
+        self.assertEqual(ranged_insert["sourceOut"], 3.5)
+        self.assertIs(ranged_insert["scaleToFrameSize"], True)
+        self.assertEqual(
+            created_sequence.insertProjectItem(
+                media_item,
+                time=2.5,
+                sourceIn=0.5,
+                sourceOut=2.5,
+                scaleToFrameSize=True,
+            )["mode"],
+            "insert",
+        )
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceIn"], 0.5)
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceOut"], 2.5)
+        self.assertIs(premiere_client.calls[-1]["args"][1]["scaleToFrameSize"], True)
+        self.assertEqual(
+            created_sequence.overwrite_project_item(
+                media_item,
+                time=4.0,
+                source_in=1.2,
+                source_out=4.2,
+                scale_to_frame_size=True,
+            )["mode"],
+            "overwrite",
+        )
+        ranged_overwrite = premiere_client.calls[-1]["args"][1]
+        self.assertEqual(ranged_overwrite["sourceIn"], 1.2)
+        self.assertEqual(ranged_overwrite["sourceOut"], 4.2)
+        self.assertIs(ranged_overwrite["scaleToFrameSize"], True)
+        self.assertEqual(
+            created_sequence.overwriteProjectItem(
+                media_item,
+                sourceIn=0.25,
+                sourceOut=1.75,
+                scaleToFrameSize=True,
+            )["mode"],
+            "overwrite",
+        )
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceIn"], 0.25)
+        self.assertEqual(premiere_client.calls[-1]["args"][1]["sourceOut"], 1.75)
+        self.assertIs(premiere_client.calls[-1]["args"][1]["scaleToFrameSize"], True)
         self.assertEqual(media_item.media_path, "C:/media/shot.mov")
         relinked = premiere.project.change_media_path(media_item, "C:/moved/shot.mov")
         self.assertEqual(relinked["mediaPath"], "C:/moved/shot.mov")
@@ -2105,6 +2165,49 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(doc.exports.pdf("C:/out/poster.pdf").preset, "saveAs")
         self.assertEqual(doc.exports.save_as("C:/out/poster-copy.ai").format, "ai")
         self.assertEqual(doc.exports.saveAs("C:/out/poster-copy2.ai").path, "C:/out/poster-copy2.ai")
+
+    def test_premiere_options_use_dedicated_rpc_methods(self):
+        client = CapturingClient()
+        premiere = Premiere(client=client)
+        sequence = premiere.active_sequence
+        self.assertIsNotNone(sequence)
+        client.calls.clear()
+        self.assertTrue(sequence.insert_project_item("media-1", time=1.5)["edited"])
+        self.assertEqual(client.calls[-1]["method"], "insertProjectItem")
+        self.assertEqual(sequence.overwrite_project_item("media-1", time=2.0)["mode"], "overwrite")
+        self.assertEqual(client.calls[-1]["method"], "overwriteProjectItem")
+        self.assertTrue(sequence.insert_project_item("media-1", time=1.0, source_in=0.5)["edited"])
+        self.assertEqual(client.calls[-1]["method"], "insertProjectItemWithOptions")
+        self.assertEqual(sequence.overwrite_project_item("media-1", time=2.0, source_out=3.0)["mode"], "overwrite")
+        self.assertEqual(client.calls[-1]["method"], "overwriteProjectItemWithOptions")
+        self.assertEqual(sequence.overwrite_project_item("media-1", time=2.5, scale_to_frame_size=True)["mode"], "overwrite")
+        self.assertEqual(client.calls[-1]["method"], "overwriteProjectItemWithOptions")
+
+        class RejectingClient(CapturingClient):
+            def __init__(self, exc):
+                super().__init__()
+                self.exc = exc
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"host": host, "namespace": namespace, "method": method})
+                if method in {"insertProjectItemWithOptions", "overwriteProjectItemWithOptions"}:
+                    raise self.exc
+                return super().call(host, namespace, method, args=args, options=options, target=target)
+
+        for exc in (CapabilityError("missing method"), MethodNotFoundError("not found")):
+            rejecting = RejectingClient(exc)
+            seq = Premiere(client=rejecting).active_sequence
+            self.assertIsNotNone(seq)
+            rejecting.calls.clear()
+            with self.assertRaises(type(exc)):
+                seq.insert_project_item("media-1", time=1.0, source_in=0.5)
+            self.assertEqual([call["method"] for call in rejecting.calls], ["insertProjectItemWithOptions"])
+            with self.assertRaises(type(exc)):
+                seq.overwrite_project_item("media-1", time=2.0, scale_to_frame_size=True)
+            self.assertEqual(
+                [call["method"] for call in rejecting.calls],
+                ["insertProjectItemWithOptions", "overwriteProjectItemWithOptions"],
+            )
 
     def test_raw_session(self):
         client = CapturingClient()
