@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.16.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.2...adobepy-v0.16.0) (2026-12-23)
+
+
+### Features
+
+* **after-effects:** read transform keyframes and edit interpolation and temporal easing ([7f702ae](https://github.com/dcc-mcp/adobepy/commit/7f702ae1d746a983fc7d210648044b1b6b36ee3c))
+* **premiere:** support sourceIn/sourceOut and scaleToFrameSize on timeline edits ([1a465ed](https://github.com/dcc-mcp/adobepy/commit/1a465edf7b89b30f15ecf4149959bad7954202b6))
+
+
+### Bug Fixes
+
+* **after-effects:** allow single leading value-only writes with roving keys ([98b8cb3](https://github.com/dcc-mcp/adobepy/commit/98b8cb3bd839f294e427b97326c141c607090d52))
+* **premiere:** bind queued saves to their project and expire stale edits in FIFO order ([42f40b5](https://github.com/dcc-mcp/adobepy/commit/42f40b53eb0b1f002a56a550a0cc16ca68647a2f))
+* **premiere:** resolve exportFrame filename, directory, frame size, and double extension ([#140](https://github.com/dcc-mcp/adobepy/issues/140)) ([d54c319](https://github.com/dcc-mcp/adobepy/commit/d54c31964155b027864c275eb98be4ee3b623b6a))
+
 ## [0.15.2](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.1...adobepy-v0.15.2) (2026-12-22)
 
 
