@@ -1046,9 +1046,34 @@ class SequenceProxy:
         video_track: int = 0,
         audio_track: int = 0,
         limit_shift: bool = False,
+        source_in: Any = None,
+        source_out: Any = None,
+        scale_to_frame_size: bool = False,
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
+        """Insert a project item into the sequence.
+
+        When ``source_in``, ``source_out``, or ``scale_to_frame_size=True`` is
+        given, Premiere runs two transactions (2 undo steps): one undo reverts
+        the timeline edit and exposes the temporary source marks from step 1,
+        and a second undo restores the original state. ``scale_to_frame_size``
+        is committed in the first transaction.
+        """
+        if source_in is not None or source_out is not None or scale_to_frame_size:
+            return self._edit_project_item(
+                "insertProjectItemWithOptions",
+                project_item,
+                time=time,
+                video_track=video_track,
+                audio_track=audio_track,
+                limit_shift=limit_shift,
+                source_in=source_in,
+                source_out=source_out,
+                scale_to_frame_size=scale_to_frame_size,
+                command_name=command_name or "Insert project item",
+                timeout_ms=timeout_ms,
+            )
         return self._edit_project_item(
             "insertProjectItem",
             project_item,
@@ -1056,6 +1081,9 @@ class SequenceProxy:
             video_track=video_track,
             audio_track=audio_track,
             limit_shift=limit_shift,
+            source_in=source_in,
+            source_out=source_out,
+            scale_to_frame_size=scale_to_frame_size,
             command_name=command_name or "Insert project item",
             timeout_ms=timeout_ms,
         )
@@ -1068,6 +1096,9 @@ class SequenceProxy:
         videoTrack: int = 0,
         audioTrack: int = 0,
         limitShift: bool = False,
+        sourceIn: Any = None,
+        sourceOut: Any = None,
+        scaleToFrameSize: bool = False,
         commandName: str | None = None,
         timeoutMs: int | None = None,
     ) -> dict[str, Any]:
@@ -1077,6 +1108,9 @@ class SequenceProxy:
             video_track=videoTrack,
             audio_track=audioTrack,
             limit_shift=limitShift,
+            source_in=sourceIn,
+            source_out=sourceOut,
+            scale_to_frame_size=scaleToFrameSize,
             command_name=commandName,
             timeout_ms=timeoutMs,
         )
@@ -1088,15 +1122,42 @@ class SequenceProxy:
         time: Any = 0,
         video_track: int = 0,
         audio_track: int = 0,
+        source_in: Any = None,
+        source_out: Any = None,
+        scale_to_frame_size: bool = False,
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
+        """Overwrite the sequence with a project item.
+
+        When ``source_in``, ``source_out``, or ``scale_to_frame_size=True`` is
+        given, Premiere runs two transactions (2 undo steps): one undo reverts
+        the timeline edit and exposes the temporary source marks from step 1,
+        and a second undo restores the original state. ``scale_to_frame_size``
+        is committed in the first transaction.
+        """
+        if source_in is not None or source_out is not None or scale_to_frame_size:
+            return self._edit_project_item(
+                "overwriteProjectItemWithOptions",
+                project_item,
+                time=time,
+                video_track=video_track,
+                audio_track=audio_track,
+                source_in=source_in,
+                source_out=source_out,
+                scale_to_frame_size=scale_to_frame_size,
+                command_name=command_name or "Overwrite project item",
+                timeout_ms=timeout_ms,
+            )
         return self._edit_project_item(
             "overwriteProjectItem",
             project_item,
             time=time,
             video_track=video_track,
             audio_track=audio_track,
+            source_in=source_in,
+            source_out=source_out,
+            scale_to_frame_size=scale_to_frame_size,
             command_name=command_name or "Overwrite project item",
             timeout_ms=timeout_ms,
         )
@@ -1108,6 +1169,9 @@ class SequenceProxy:
         time: Any = 0,
         videoTrack: int = 0,
         audioTrack: int = 0,
+        sourceIn: Any = None,
+        sourceOut: Any = None,
+        scaleToFrameSize: bool = False,
         commandName: str | None = None,
         timeoutMs: int | None = None,
     ) -> dict[str, Any]:
@@ -1116,6 +1180,9 @@ class SequenceProxy:
             time=time,
             video_track=videoTrack,
             audio_track=audioTrack,
+            source_in=sourceIn,
+            source_out=sourceOut,
+            scale_to_frame_size=scaleToFrameSize,
             command_name=commandName,
             timeout_ms=timeoutMs,
         )
@@ -1129,20 +1196,31 @@ class SequenceProxy:
         video_track: int,
         audio_track: int,
         limit_shift: bool = False,
+        source_in: Any = None,
+        source_out: Any = None,
+        scale_to_frame_size: bool = False,
         command_name: str,
         timeout_ms: int | None,
     ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "projectItem": _item_key(project_item),
+            "time": time,
+            "videoTrack": video_track,
+            "audioTrack": audio_track,
+            "limitShift": limit_shift,
+        }
+        # Optional media range (seconds or {"ticks": "..."}); the item's own in/out marks are restored afterwards.
+        if source_in is not None:
+            payload["sourceIn"] = source_in
+        if source_out is not None:
+            payload["sourceOut"] = source_out
+        if scale_to_frame_size:
+            payload["scaleToFrameSize"] = True
         return self._session.invoke(
             "sequence",
             method,
             self._sequence_key,
-            {
-                "projectItem": _item_key(project_item),
-                "time": time,
-                "videoTrack": video_track,
-                "audioTrack": audio_track,
-                "limitShift": limit_shift,
-            },
+            payload,
             options=self._session.modal_options(
                 command_name=command_name,
                 timeout_ms=timeout_ms,

@@ -670,7 +670,61 @@ async function testPremiereBridge() {
       this.mediaFile = path;
       this.offline = false;
       return true;
-    }
+    },
+    marksSet: true,
+    inMark: undefined,
+    outMark: undefined,
+    audioInMark: undefined,
+    audioOutMark: undefined,
+    throwInMark: false,
+    throwOutMark: false,
+    throwAudioOutMark: false,
+    rejectRestoreAddAction: false,
+    failRestore: false,
+    failOverwriteOnce: false,
+    statefulMarks: false,
+    currentIn: { seconds: 0 },
+    currentOut: { seconds: 4 },
+    overwriteSnapshots: [],
+    editSnapshots: [],
+    pauseNextOutPointRead: undefined,
+    getInPoint(mediaType) {
+      if (this.throwInMark) throw new Error("Simulated inPoint read failure");
+      if (this.statefulMarks) return this.currentIn;
+      if (mediaType === "AUDIO" && this.audioInMark !== undefined) return this.audioInMark;
+      if (this.inMark !== undefined) return this.inMark;
+      return this.marksSet ? { seconds: 0, mark: "previous-in", mediaType } : { seconds: -400000 };
+    },
+    getOutPoint(mediaType) {
+      if (this.throwOutMark) throw new Error("Simulated outPoint read failure");
+      if (this.throwAudioOutMark && mediaType === "AUDIO") throw new Error("Simulated audio outPoint read failure");
+      if (this.pauseNextOutPointRead) {
+        const waitPromise = this.pauseNextOutPointRead;
+        this.pauseNextOutPointRead = undefined;
+        const readValue = () => {
+          if (this.statefulMarks) return this.currentOut;
+          if (mediaType === "AUDIO" && this.audioOutMark !== undefined) return this.audioOutMark;
+          if (this.outMark !== undefined) return this.outMark;
+          return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 };
+        };
+        return waitPromise.then(readValue);
+      }
+      if (this.statefulMarks) return this.currentOut;
+      if (mediaType === "AUDIO" && this.audioOutMark !== undefined) return this.audioOutMark;
+      if (this.outMark !== undefined) return this.outMark;
+      return this.marksSet ? { seconds: 60, mark: "previous-out", mediaType } : { seconds: -400000 };
+    },
+    getMedia: async () => ({ start: Promise.resolve({ seconds: 0, add: (d) => ({ seconds: d.seconds, mark: "media-end" }) }), duration: Promise.resolve({ seconds: 4 }) }),
+    createSetInOutPointsAction(inPoint, outPoint) {
+      if ((this.failRestore || (this.id === "media-1" && mediaItem.failRestore)) && inPoint && inPoint.mark === "previous-in") {
+        throw new Error("Simulated restore failure");
+      }
+      return { kind: "item.inOut", inPoint, outPoint };
+    },
+    createSetInPointAction: (inPoint) => ({ kind: "item.setIn", inPoint }),
+    createSetOutPointAction: (outPoint) => ({ kind: "item.setOut", outPoint }),
+    createClearInOutPointsAction: () => ({ kind: "item.clearInOut" }),
+    createSetScaleToFrameSizeAction: () => ({ kind: "item.scaleToFrameSize" })
   };
   const binItem = {
     id: "bin-1",
@@ -744,8 +798,47 @@ async function testPremiereBridge() {
     },
     executeTransaction(callback, commandName) {
       const actions = [];
-      callback({ addAction(action) { actions.push(action); } });
+      callback({
+        addAction(action) {
+          if (
+            mediaItem.rejectRestoreAddAction &&
+            action &&
+            (action.kind === "item.clearInOut" ||
+              action.kind === "item.setIn" ||
+              action.kind === "item.setOut" ||
+              (action.kind === "item.inOut" && action.inPoint && action.inPoint.mark === "previous-in"))
+          ) {
+            return false;
+          }
+          actions.push(action);
+          return true;
+        }
+      });
       events.push({ kind: "project.transaction", commandName, actions });
+      if (mediaItem.statefulMarks) {
+        for (const action of actions) {
+          if (action.kind === "item.inOut") {
+            mediaItem.currentIn = action.inPoint;
+            mediaItem.currentOut = action.outPoint;
+          } else if (action.kind === "item.clearInOut") {
+            mediaItem.currentIn = { seconds: -400000 };
+            mediaItem.currentOut = { seconds: -400000 };
+          } else if (action.kind === "item.setIn") {
+            mediaItem.currentIn = action.inPoint;
+          } else if (action.kind === "item.setOut") {
+            mediaItem.currentOut = action.outPoint;
+          } else if ((action.kind === "sequence.overwrite" || action.kind === "sequence.insert") && action.usedMarks && action.item === "media-1") {
+            const snap = {
+              kind: action.kind,
+              time: action.time,
+              inPoint: action.usedMarks.inPoint,
+              outPoint: action.usedMarks.outPoint
+            };
+            mediaItem.editSnapshots.push(snap);
+            if (action.kind === "sequence.overwrite") mediaItem.overwriteSnapshots.push(snap);
+          }
+        }
+      }
     },
     getRootItem() {
       return rootItem;
@@ -786,6 +879,18 @@ async function testPremiereBridge() {
       return { jobId: "job-frame", status: "exported" };
     }
   };
+  const tickTimeMock = {
+    TIME_INVALID: { seconds: -1 },
+    createWithSeconds(seconds) {
+      return { seconds };
+    },
+    createWithTicks(ticks) {
+      return { ticks };
+    }
+  };
+  let activeProject = project;
+  let delayedProject;
+  let now = 0;
   const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
     premierepro: {
       version: "25.6.0",
@@ -816,26 +921,34 @@ async function testPremiereBridge() {
       },
       Exporter: exporter,
       ClipProjectItem: { cast: (item) => item.typename === "ClipProjectItem" ? item : undefined },
-      TickTime: {
-        TIME_INVALID: { seconds: -1 },
-        createWithSeconds(seconds) {
-          return { seconds };
-        },
-        createWithTicks(ticks) {
-          return { ticks };
-        }
-      },
+      Constants: { MediaType: { VIDEO: "VIDEO", AUDIO: "AUDIO" } },
+      TickTime: tickTimeMock,
       SequenceEditor: {
         getEditor(sequenceToEdit) {
           return {
             createInsertProjectItemAction(item, time, videoTrack, audioTrack, limitShift) {
-              return { kind: "sequence.insert", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack, limitShift };
+              const usedMarks = mediaItem.statefulMarks && item.id === "media-1"
+                ? { inPoint: mediaItem.currentIn, outPoint: mediaItem.currentOut }
+                : undefined;
+              return { kind: "sequence.insert", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack, limitShift, usedMarks };
             },
             createOverwriteProjectItemAction(item, time, videoTrack, audioTrack) {
-              return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack };
+              const usedMarks = mediaItem.statefulMarks && item.id === "media-1"
+                ? { inPoint: mediaItem.currentIn, outPoint: mediaItem.currentOut }
+                : undefined;
+              return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack, usedMarks };
             },
             createOverwriteItemAction(item, time, videoTrack, audioTrack) {
-              return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack };
+              if (item.failOverwriteOnce || (item.id === "media-1" && mediaItem.failOverwriteOnce)) {
+                  if (item.failOverwriteOnce) item.failOverwriteOnce = false;
+                  else mediaItem.failOverwriteOnce = false;
+                  throw new Error("Simulated one-shot overwrite failure");
+              }
+              if (item.failOverwrite || (item.id === "media-1" && mediaItem.failOverwrite)) throw new Error("Simulated overwrite failure");
+              const usedMarks = mediaItem.statefulMarks && item.id === "media-1"
+                ? { inPoint: mediaItem.currentIn, outPoint: mediaItem.currentOut }
+                : undefined;
+              return { kind: "sequence.overwrite", sequence: sequenceToEdit.id, item: item.id, time, videoTrack, audioTrack, usedMarks };
             }
           };
         }
@@ -855,7 +968,9 @@ async function testPremiereBridge() {
       },
       Project: {
         getActiveProject() {
-          return project;
+          const current = delayedProject || activeProject;
+          delayedProject = undefined;
+          return current;
         },
         open(path, options) {
           events.push({ kind: "project.open", path, settings: options && options.settings });
@@ -863,12 +978,17 @@ async function testPremiereBridge() {
         }
       }
     }
-  });
+  }, { Date: { now: () => now } });
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
+  assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
+  assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("getActiveSequence"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("importFiles"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("createSequence"));
   assert.ok(env.sent[0].capabilities.methods.sequence.includes("insertProjectItem"));
+  assert.ok(env.sent[0].capabilities.methods.sequence.includes("overwriteProjectItem"));
+  assert.ok(env.sent[0].capabilities.methods.sequence.includes("insertProjectItemWithOptions"));
+  assert.ok(env.sent[0].capabilities.methods.sequence.includes("overwriteProjectItemWithOptions"));
   assert.ok(env.sent[0].capabilities.methods.sequence.includes("getVideoTracks"));
   assert.ok(env.sent[0].capabilities.methods.track.includes("getClips"));
   assert.ok(env.sent[0].capabilities.methods.clip.includes("getSelected"));
@@ -936,6 +1056,855 @@ async function testPremiereBridge() {
   assert.strictEqual(overwritten.mode, "overwrite");
   assert.ok(events.some((event) => event.kind === "project.transaction" && event.actions[0].kind === "sequence.insert" && event.actions[0].time.seconds === 2.5));
   assert.ok(events.some((event) => event.kind === "project.transaction" && event.actions[0].kind === "sequence.overwrite" && event.actions[0].time.ticks === "254016000000"));
+  // Source range: marks are committed first (Premiere builds the edit from marks at creation time), then edit + restore.
+  const ranged = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 10, videoTrack: 1, sourceIn: 2, sourceOut: { ticks: "1016064000000" }, scaleToFrameSize: true }]));
+  assert.strictEqual(ranged.mode, "overwrite");
+  assert.strictEqual(ranged.scaleToFrameSize, true);
+  assert.strictEqual(ranged.transactionsCommitted, 2);
+  assert.strictEqual(ranged.marksRestored, true);
+  const [rangePrep, rangedTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
+  assert.deepStrictEqual(rangePrep.actions.map((action) => action.kind), ["item.scaleToFrameSize", "item.inOut"]);
+  assert.deepStrictEqual(rangedTx.actions.map((action) => action.kind), ["sequence.overwrite", "item.inOut"]);
+  assert.strictEqual(rangePrep.actions[1].inPoint.seconds, 2);
+  assert.strictEqual(rangePrep.actions[1].outPoint.ticks, "1016064000000");
+  assert.strictEqual(rangedTx.actions[0].time.seconds, 10);
+  assert.strictEqual(rangedTx.actions[1].inPoint.mark, "previous-in");
+  assert.strictEqual(rangedTx.actions[1].outPoint.mark, "previous-out");
+  // Open range runs to the media end (not the item's own out mark) and restores marks.
+  const insertedRange = result(await rpc(env, "premiere", "sequence", "insertProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, source_in: 1 }]));
+  assert.strictEqual(insertedRange.mode, "insert");
+  const [insertPrep, insertTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
+  assert.deepStrictEqual(insertPrep.actions.map((action) => action.kind), ["item.inOut"]);
+  assert.deepStrictEqual(insertTx.actions.map((action) => action.kind), ["sequence.insert", "item.inOut"]);
+  assert.strictEqual(insertPrep.actions[0].outPoint.mark, "media-end");
+  // Item without marks: open side comes from media, marks are cleared afterwards.
+  mediaItem.marksSet = false;
+  result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1 }]));
+  const [unmarkedPrep, unmarkedTx] = events.filter((event) => event.kind === "project.transaction").slice(-2);
+  assert.deepStrictEqual(unmarkedPrep.actions.map((action) => action.kind), ["item.inOut"]);
+  assert.deepStrictEqual(unmarkedTx.actions.map((action) => action.kind), ["sequence.overwrite", "item.clearInOut"]);
+  assert.strictEqual(unmarkedPrep.actions[0].outPoint.mark, "media-end");
+  mediaItem.marksSet = true;
+  // Invalid ranges are rejected before any transaction runs.
+  const txCountBeforeInvalid = events.filter((event) => event.kind === "project.transaction").length;
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 5, sourceOut: 2 }])).code, -32004);
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 3, sourceOut: 3 }])).code, -32004);
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeInvalid);
+  // If the edit fails after marks were committed, the previous marks are restored in a fallback transaction.
+  mediaItem.failOverwrite = true;
+  const txCountBeforeFail = events.filter((event) => event.kind === "project.transaction").length;
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 3 }])).code, -32004);
+  mediaItem.failOverwrite = false;
+  const failTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeFail);
+  assert.deepStrictEqual(failTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["item.inOut"]]);
+  assert.strictEqual(failTxs[1].actions[0].inPoint.mark, "previous-in");
+  assert.strictEqual(failTxs[1].actions[0].outPoint.mark, "previous-out");
+  // Single-ended mark with TickTime.TIME_INVALID: restored atomically via createSetInOutPointsAction (Premiere 25.6.3 bug workaround).
+  const txCountBeforeSingle = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
+  mediaItem.outMark = { seconds: -400000 };
+  try {
+    const singleRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(singleRes.transactionsCommitted, 2);
+    assert.strictEqual(singleRes.marksRestored, true);
+    const singleTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeSingle);
+    assert.deepStrictEqual(singleTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.inOut"]]);
+    assert.strictEqual(singleTxs[1].actions[1].inPoint.mark, "single-in");
+    assert.strictEqual(singleTxs[1].actions[1].outPoint, tickTimeMock.TIME_INVALID);
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
+  const txCountBeforeSingleOut = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.inMark = { seconds: -400000 };
+  mediaItem.outMark = { seconds: 3.5, mark: "single-out" };
+  try {
+    const singleOutRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(singleOutRes.transactionsCommitted, 2);
+    assert.strictEqual(singleOutRes.marksRestored, true);
+    const singleOutTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeSingleOut);
+    assert.deepStrictEqual(singleOutTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.inOut"]]);
+    assert.strictEqual(singleOutTxs[1].actions[1].inPoint, tickTimeMock.TIME_INVALID);
+    assert.strictEqual(singleOutTxs[1].actions[1].outPoint.mark, "single-out");
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
+  // Fallback when TickTime.TIME_INVALID is absent: uses clearInOut + single-point setter, or rejects before tx when missing.
+  const savedTimeInvalid = tickTimeMock.TIME_INVALID;
+  const savedSetInPoint = mediaItem.createSetInPointAction;
+  tickTimeMock.TIME_INVALID = undefined;
+  try {
+    const txCountBeforeFallback = events.filter((event) => event.kind === "project.transaction").length;
+    mediaItem.inMark = { seconds: 1.5, mark: "single-in" };
+    mediaItem.outMark = { seconds: -400000 };
+    const fallbackRes = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(fallbackRes.transactionsCommitted, 2);
+    const fallbackTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeFallback);
+    assert.deepStrictEqual(fallbackTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.clearInOut", "item.setIn"]]);
+    assert.strictEqual(fallbackTxs[1].actions[2].inPoint.mark, "single-in");
+
+    const txCountBeforeNoSetter = events.filter((event) => event.kind === "project.transaction").length;
+    delete mediaItem.createSetInPointAction;
+    const noSetterErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(noSetterErr.code, -32004);
+    assert.match(noSetterErr.message, /createSetInPointAction/);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeNoSetter);
+  } finally {
+    tickTimeMock.TIME_INVALID = savedTimeInvalid;
+    mediaItem.createSetInPointAction = savedSetInPoint;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
+  // Mark getter failure: rejected before any transaction runs instead of clearing marks.
+  const txCountBeforeReadFail = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.throwOutMark = true;
+  try {
+    const readErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(readErr.code, -32004);
+    assert.match(readErr.message, /outPoint/);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeReadFail);
+  } finally {
+    mediaItem.throwOutMark = false;
+  }
+  // Mixed seconds/ticks invalid range and uncomparable range bounds are rejected before any transaction runs.
+  const txCountBeforeMixed = events.filter((event) => event.kind === "project.transaction").length;
+  assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 3, sourceOut: { ticks: "254016000000" } }])).code, -32004);
+  const savedGetMedia = mediaItem.getMedia;
+  mediaItem.getMedia = async () => ({ start: Promise.resolve({ label: "bad", add: () => ({ label: "bad-end" }) }), duration: Promise.resolve({ seconds: 4 }) });
+  try {
+    const uncomparableErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1 }]));
+    assert.strictEqual(uncomparableErr.code, -32004);
+    assert.match(uncomparableErr.message, /compare/i);
+  } finally {
+    mediaItem.getMedia = savedGetMedia;
+  }
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeMixed);
+  // addAction returning false on restore must fail loudly.
+  mediaItem.rejectRestoreAddAction = true;
+  try {
+    const addFalseErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 3 }]));
+    assert.strictEqual(addFalseErr.code, -32004);
+    assert.match(addFalseErr.message, /addAction/);
+  } finally {
+    mediaItem.rejectRestoreAddAction = false;
+  }
+  // Edit failure + restore failure surfaces both errors and instructs inspecting the project.
+  mediaItem.failOverwrite = true;
+  mediaItem.failRestore = true;
+  try {
+    const bothErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 3 }]));
+    assert.strictEqual(bothErr.code, -32004);
+    assert.match(bothErr.message, /Simulated overwrite failure/);
+    assert.match(bothErr.message, /Simulated restore failure/);
+    assert.match(bothErr.message, /inspect the project/i);
+  } finally {
+    mediaItem.failOverwrite = false;
+    mediaItem.failRestore = false;
+  }
+  // scaleToFrameSize-only edit failure notes that tx 1 already committed.
+  mediaItem.failOverwrite = true;
+  try {
+    const scaleFailErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, scaleToFrameSize: true }]));
+    assert.strictEqual(scaleFailErr.code, -32004);
+    assert.match(scaleFailErr.message, /scaleToFrameSize was already committed/);
+  } finally {
+    mediaItem.failOverwrite = false;
+  }
+  // Concurrent edits targeting the same item must be serialized so temporary marks never interleave.
+  const dispatchConcurrent = async (requests) => {
+    const startIdx = env.sent.length;
+    const ids = requests.map((req, idx) => `concurrent_${startIdx}_${idx}_${req.method}`);
+    for (let i = 0; i < requests.length; i += 1) {
+      env.socket.emit("message", {
+        data: JSON.stringify({
+          type: "request",
+          request: {
+            jsonrpc: "2.0",
+            id: ids[i],
+            host: "premiere",
+            namespace: "sequence",
+            method: requests[i].method,
+            args: requests[i].args,
+            options: requests[i].options || {}
+          }
+        })
+      });
+    }
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const replies = env.sent.slice(startIdx).filter((entry) => {
+        const msgId = entry.type === "response" ? entry.response.id : entry.error && entry.error.id;
+        return ids.includes(msgId);
+      });
+      if (replies.length === ids.length) {
+        return ids.map((id) => replies.find((entry) => (entry.type === "response" ? entry.response.id : entry.error.id) === id));
+      }
+      await waitForMicrotasks();
+    }
+    throw new Error(`Timed out waiting for concurrent responses: ${JSON.stringify(ids)}`);
+  };
+  project.lockedAccess = async (run) => {
+    await Promise.resolve();
+    run();
+    await Promise.resolve();
+  };
+  mediaItem.statefulMarks = true;
+  mediaItem.currentIn = { seconds: 0 };
+  mediaItem.currentOut = { seconds: 4 };
+  mediaItem.overwriteSnapshots = [];
+  try {
+    // A slow first project lookup must not let a later plain edit jump the queue.
+    delayedProject = new Promise((resolve) => setImmediate(() => resolve(project)));
+    const [resA, resB, resPlain] = await dispatchConcurrent([
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 20, sourceIn: 2, sourceOut: 3 }] },
+      { method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 30 }] }
+    ]);
+    assert.strictEqual(result(resA).edited, true);
+    assert.strictEqual(result(resB).edited, true);
+    assert.strictEqual(result(resPlain).edited, true);
+    assert.deepStrictEqual(
+      mediaItem.overwriteSnapshots
+        .map((snap) => [snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds]),
+      [
+        [10, 1, 2],
+        [20, 2, 3],
+        [30, 0, 4]
+      ]
+    );
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [0, 4]);
+    // A failed request whose compensation succeeds must release the lock so queued B still uses original 0..4s.
+    const dispatchPausedWithQueue = async (firstReq, queuedReqs, beforeRelease) => {
+      let releaseFirst;
+      const pausePromise = new Promise((resolve) => {
+        releaseFirst = resolve;
+      });
+      mediaItem.pauseNextOutPointRead = pausePromise;
+      const startIdx = env.sent.length;
+      const allReqs = [firstReq, ...queuedReqs];
+      const ids = allReqs.map((req, idx) => `paused_${startIdx}_${idx}_${req.method}`);
+      env.socket.emit("message", {
+        data: JSON.stringify({
+          type: "request",
+          request: {
+            jsonrpc: "2.0",
+            id: ids[0],
+            host: "premiere",
+            namespace: "sequence",
+            method: allReqs[0].method,
+            args: allReqs[0].args,
+            options: allReqs[0].options || {}
+          }
+        })
+      });
+      await waitForMicrotasks();
+      for (let i = 1; i < allReqs.length; i += 1) {
+        env.socket.emit("message", {
+          data: JSON.stringify({
+            type: "request",
+            request: {
+              jsonrpc: "2.0",
+              id: ids[i],
+              host: "premiere",
+              namespace: allReqs[i].namespace || "sequence",
+              method: allReqs[i].method,
+              args: allReqs[i].args,
+              options: allReqs[i].options || {}
+            }
+          })
+        });
+      }
+      await waitForMicrotasks();
+      if (beforeRelease) beforeRelease();
+      releaseFirst();
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const replies = env.sent.slice(startIdx).filter((entry) => {
+          const msgId = entry.type === "response" ? entry.response.id : entry.error && entry.error.id;
+          return ids.includes(msgId);
+        });
+        if (replies.length === ids.length) {
+          return ids.map((id) => replies.find((entry) => (entry.type === "response" ? entry.response.id : entry.error.id) === id));
+        }
+        await waitForMicrotasks();
+      }
+      throw new Error(`Timed out waiting for paused concurrent responses: ${JSON.stringify(ids)}`);
+    };
+    const blocker = { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 11, sourceIn: 1, sourceOut: 2 }] };
+    const save = { namespace: "project", method: "save", args: [] };
+    const saveAs = { namespace: "project", method: "saveAs", args: ["C:/edits/wrong.prproj"] };
+    const savesBefore = events.filter((e) => e.kind.startsWith("project.save")).length;
+    // A project copy can share the GUID. Do not send either save to the newly active copy.
+    const [first, staleSave, staleSaveAs] = await dispatchPausedWithQueue(blocker, [save, saveAs], () => {
+      activeProject = { ...project, path: "C:/copy.prproj" };
+    });
+    activeProject = project;
+    assert.strictEqual(result(first).edited, true);
+    assert.strictEqual(error(staleSave).code, -32013);
+    assert.strictEqual(error(staleSaveAs).code, -32013);
+
+    // Advance only the mock clock while the first edit holds the lock.
+    mediaItem.overwriteSnapshots = [];
+    const timed = (req) => ({ ...req, options: { timeoutMs: 10 } });
+    const plain = { method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 22 }] };
+    const [held, expiredPlain, expiredRange, expiredSave, next] = await dispatchPausedWithQueue(
+      blocker, [timed(plain), timed(blocker), timed(saveAs), plain], () => { now += 11; }
+    );
+    assert.strictEqual(result(held).edited, true);
+    for (const reply of [expiredPlain, expiredRange, expiredSave]) assert.strictEqual(error(reply).code, -32007);
+    assert.strictEqual(result(next).edited, true);
+    assert.deepStrictEqual(mediaItem.overwriteSnapshots.map((snap) => snap.time.seconds), [11, 22]);
+    assert.strictEqual(events.filter((e) => e.kind.startsWith("project.save")).length, savesBefore);
+
+    // The host may defer lockedAccess after the request has reached the front of the queue.
+    const lockedAccess = project.lockedAccess;
+    project.lockedAccess = (run) => { now += 11; run(); };
+    try {
+      const late = await rpc(env, "premiere", "sequence", plain.method, plain.args, { timeoutMs: 10 });
+      assert.strictEqual(error(late).code, -32007);
+      assert.deepStrictEqual(mediaItem.overwriteSnapshots.map((snap) => snap.time.seconds), [11, 22]);
+    } finally {
+      project.lockedAccess = lockedAccess;
+    }
+
+    // Case 1 (control): A fails edit, compensation succeeds -> queued plain B uses 0..4s, final marks 0..4s.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.overwriteSnapshots = [];
+    mediaItem.editSnapshots = [];
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = false;
+    const [ctrlA, ctrlB] = await dispatchPausedWithQueue(
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
+      [{ method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 20 }] }]
+    );
+    assert.strictEqual(error(ctrlA).code, -32004);
+    assert.strictEqual(result(ctrlB).edited, true);
+    assert.deepStrictEqual(
+      mediaItem.editSnapshots.map((snap) => [snap.kind, snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds]),
+      [["sequence.overwrite", 20, 0, 4]]
+    );
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [0, 4]);
+
+    // Case 2 (blocking #1): A fails edit AND compensation -> queued plain B is rejected with zero transactions.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.overwriteSnapshots = [];
+    mediaItem.editSnapshots = [];
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    const txBeforeCase2 = events.filter((event) => event.kind === "project.transaction").length;
+    const [failPlainA, failPlainB] = await dispatchPausedWithQueue(
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
+      [{ method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 20 }] }]
+    );
+    assert.strictEqual(error(failPlainA).code, -32004);
+    assert.strictEqual(error(failPlainB).code, -32004);
+    assert.match(error(failPlainB).message, /inspect and restore/i);
+    assert.strictEqual(mediaItem.editSnapshots.length, 0);
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [1, 2]);
+    // Only A's tx1 committed (tx2 & restore both failed).
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeCase2 + 1);
+
+    // Case 5 (verify clearing only after live marks match original 0..4s):
+    // While still 1..2s, fresh request C is still rejected with zero transactions.
+    const txBeforeCase5Blocked = events.filter((event) => event.kind === "project.transaction").length;
+    const stillTaintedC = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 30 }]));
+    assert.strictEqual(stillTaintedC.code, -32004);
+    assert.match(stillTaintedC.message, /do not match/i);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeCase5Blocked);
+    // Case 6 (other items remain usable while media-1 is tainted).
+    const otherItem = {
+      id: "media-other",
+      name: "other.mov",
+      mediaPath: "C:/media/other.mov",
+      treePath: "/Dailies/other.mov",
+      type: 1,
+      typename: "ClipProjectItem",
+      parent: binItem,
+      getInPoint: () => ({ seconds: 0 }),
+      getOutPoint: () => ({ seconds: 5 }),
+      createSetInOutPointsAction: (inPoint, outPoint) => ({ kind: "item.inOut", item: "media-other", inPoint, outPoint }),
+      createClearInOutPointsAction: () => ({ kind: "item.clearInOut", item: "media-other" }),
+      createSetScaleToFrameSizeAction: () => ({ kind: "item.scaleToFrameSize", item: "media-other" })
+    };
+    binItem.children.push(otherItem);
+    try {
+      const otherPlain = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-other", time: 5 }]));
+      const otherRanged = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-other", time: 6, sourceIn: 1, sourceOut: 2 }]));
+      assert.strictEqual(otherPlain.edited, true);
+      assert.strictEqual(otherRanged.edited, true);
+    } finally {
+      const otherIdx = binItem.children.indexOf(otherItem);
+      if (otherIdx >= 0) binItem.children.splice(otherIdx, 1);
+    }
+    // Restore media-1 marks to 0..4s; fresh request D verifies recovery, clears taint, and succeeds.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failRestore = false;
+    mediaItem.editSnapshots = [];
+    const recoveredD = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 35, sourceIn: 2, sourceOut: 3 }]));
+    assert.strictEqual(recoveredD.edited, true);
+    assert.strictEqual(recoveredD.marksRestored, true);
+    assert.deepStrictEqual(
+      mediaItem.editSnapshots.map((snap) => [snap.kind, snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds]),
+      [["sequence.overwrite", 35, 2, 3]]
+    );
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [0, 4]);
+
+    // Case 3 (blocking #2): A fails edit AND compensation -> queued ranged B (2..3s) is rejected with zero transactions.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.overwriteSnapshots = [];
+    mediaItem.editSnapshots = [];
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    const txBeforeCase3 = events.filter((event) => event.kind === "project.transaction").length;
+    const [failRangedA, failRangedB] = await dispatchPausedWithQueue(
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
+      [{ method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 20, sourceIn: 2, sourceOut: 3 }] }]
+    );
+    assert.strictEqual(error(failRangedA).code, -32004);
+    assert.strictEqual(error(failRangedB).code, -32004);
+    assert.match(error(failRangedB).message, /inspect and restore/i);
+    assert.strictEqual(mediaItem.editSnapshots.length, 0);
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [1, 2]);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeCase3 + 1);
+    // Clear taint via matching restore before Case 4.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failRestore = false;
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 36 }])).edited, true);
+
+    // Case 4 (blocking #3): rejectRestoreAddAction=true -> queued plain overwrite B AND insert B2 are rejected with zero transactions.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.overwriteSnapshots = [];
+    mediaItem.editSnapshots = [];
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+    mediaItem.rejectRestoreAddAction = true;
+    const txBeforeCase4 = events.filter((event) => event.kind === "project.transaction").length;
+    const [rejA, rejOverwriteB, rejInsertB2] = await dispatchPausedWithQueue(
+      { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
+      [
+        { method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 20 }] },
+        { method: "insertProjectItem", args: ["seq-1", { projectItem: "media-1", time: 21 }] }
+      ]
+    );
+    mediaItem.rejectRestoreAddAction = false;
+    assert.strictEqual(error(rejA).code, -32004);
+    assert.strictEqual(error(rejOverwriteB).code, -32004);
+    assert.strictEqual(error(rejInsertB2).code, -32004);
+    assert.strictEqual(mediaItem.editSnapshots.length, 0);
+    assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [1, 2]);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeCase4 + 1);
+    // Cleanly restore marks & clear taint for subsequent tests.
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 37 }])).edited, true);
+  } finally {
+    delete project.lockedAccess;
+    mediaItem.statefulMarks = false;
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+    mediaItem.rejectRestoreAddAction = false;
+    mediaItem.pauseNextOutPointRead = undefined;
+    mediaItem.overwriteSnapshots = [];
+    mediaItem.editSnapshots = [];
+  }
+  // Post-commit readback failures must still report edited: true with readbackWarnings.
+  const savedGetMediaFilePath = mediaItem.getMediaFilePath;
+  const savedTimebaseDescriptor = Object.getOwnPropertyDescriptor(sequence, "timebase");
+  mediaItem.getMediaFilePath = () => {
+    throw new Error("Simulated item readback failure");
+  };
+  try {
+    const plainReadback = result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0 }]));
+    assert.strictEqual(plainReadback.edited, true);
+    assert.strictEqual(plainReadback.projectItem, null);
+    assert.strictEqual(plainReadback.sequence.id, "seq-1");
+    assert.ok(plainReadback.readbackWarnings.some((msg) => /projectItem readback failed/.test(msg)));
+    Object.defineProperty(sequence, "timebase", {
+      get() {
+        throw new Error("Simulated sequence readback failure");
+      },
+      configurable: true
+    });
+    const rangedReadback = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }]));
+    assert.strictEqual(rangedReadback.edited, true);
+    assert.strictEqual(rangedReadback.sequence, null);
+    assert.strictEqual(rangedReadback.projectItem, null);
+    assert.strictEqual(rangedReadback.transactionsCommitted, 2);
+    assert.strictEqual(rangedReadback.marksRestored, true);
+    assert.ok(rangedReadback.readbackWarnings.some((msg) => /sequence readback failed/.test(msg)));
+    assert.ok(rangedReadback.readbackWarnings.some((msg) => /projectItem readback failed/.test(msg)));
+  } finally {
+    mediaItem.getMediaFilePath = savedGetMediaFilePath;
+    if (savedTimebaseDescriptor) Object.defineProperty(sequence, "timebase", savedTimebaseDescriptor);
+  }
+  // Pure audio clip (VIDEO chain is null and VIDEO marks are unset): edits and restores AUDIO marks cleanly.
+  mediaItem.getComponentChain = (mediaType) => (mediaType === "AUDIO" ? {} : null);
+  mediaItem.inMark = { seconds: -400000 };
+  mediaItem.outMark = { seconds: -400000 };
+  mediaItem.audioInMark = { seconds: 1, mark: "audio-in" };
+  mediaItem.audioOutMark = { seconds: 3, mark: "audio-out" };
+  const txCountBeforeAudioOnlyOk = events.filter((event) => event.kind === "project.transaction").length;
+  try {
+    const audioOnlyOk = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(audioOnlyOk.edited, true);
+    assert.strictEqual(audioOnlyOk.marksRestored, true);
+    const audioTxs = events.filter((event) => event.kind === "project.transaction").slice(txCountBeforeAudioOnlyOk);
+    assert.deepStrictEqual(audioTxs.map((tx) => tx.actions.map((a) => a.kind)), [["item.inOut"], ["sequence.overwrite", "item.inOut"]]);
+    assert.strictEqual(audioTxs[1].actions[1].inPoint.mark, "audio-in");
+    assert.strictEqual(audioTxs[1].actions[1].outPoint.mark, "audio-out");
+  } finally {
+    delete mediaItem.getComponentChain;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  // Absent VIDEO stream unexpectedly returning a set mark must still fail closed (zero transactions).
+  const txCountBeforeAv = events.filter((event) => event.kind === "project.transaction").length;
+  mediaItem.getComponentChain = (mediaType) => (mediaType === "AUDIO" ? {} : null);
+  mediaItem.inMark = { seconds: 0.5 };
+  mediaItem.outMark = { seconds: -400000 };
+  mediaItem.audioInMark = { seconds: 1 };
+  mediaItem.audioOutMark = { seconds: 3 };
+  try {
+    const unexpectedErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(unexpectedErr.code, -32004);
+    assert.match(unexpectedErr.message, /video and audio marks differ/i);
+  } finally {
+    delete mediaItem.getComponentChain;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  // Audio-only marks without absent-stream confirmation, mismatched video/audio marks, and audio read errors are rejected before any transaction.
+  mediaItem.inMark = { seconds: -400000 };
+  mediaItem.outMark = { seconds: -400000 };
+  mediaItem.audioInMark = { seconds: 1 };
+  mediaItem.audioOutMark = { seconds: 3 };
+  try {
+    const audioOnlyErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(audioOnlyErr.code, -32004);
+    assert.match(audioOnlyErr.message, /video and audio marks differ/i);
+  } finally {
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  mediaItem.getComponentChain = () => ({});
+  mediaItem.inMark = { seconds: 0 };
+  mediaItem.outMark = { seconds: 4 };
+  mediaItem.audioInMark = { seconds: 1 };
+  mediaItem.audioOutMark = { seconds: 5 };
+  try {
+    const mismatchErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(mismatchErr.code, -32004);
+    assert.match(mismatchErr.message, /video and audio marks differ/i);
+  } finally {
+    delete mediaItem.getComponentChain;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+    mediaItem.audioInMark = undefined;
+    mediaItem.audioOutMark = undefined;
+  }
+  mediaItem.throwAudioOutMark = true;
+  try {
+    const audioReadErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+    assert.strictEqual(audioReadErr.code, -32004);
+    assert.match(audioReadErr.message, /audio outPoint/i);
+  } finally {
+    mediaItem.throwAudioOutMark = false;
+  }
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeAv);
+  // Empty, non-object, NaN, invalid ticks, and sign-contradictory mark values are rejected with zero transactions.
+  const txCountBeforeBadMarks = events.filter((event) => event.kind === "project.transaction").length;
+  for (const badMark of [null, undefined, {}, { seconds: Number.NaN }, { ticks: "bad" }, { seconds: 1, ticks: "-1" }]) {
+    const savedGetIn = mediaItem.getInPoint;
+    mediaItem.getInPoint = () => badMark;
+    try {
+      const badMarkErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 0, sourceOut: 2 }]));
+      assert.strictEqual(badMarkErr.code, -32004, `expected -32004 for mark ${String(badMark)}`);
+    } finally {
+      mediaItem.getInPoint = savedGetIn;
+    }
+  }
+  assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txCountBeforeBadMarks);
+  // Cross-project taint isolation, canonical ID scoping (no treePath collision, no stale WeakMap alias),
+  // and single-read TIME_INVALID capture before tx 1.
+  const savedProjectGuid = project.guid;
+  const savedProjectPath = project.path;
+  const savedRootChildren = rootItem.children.slice();
+  const savedBinChildren = binItem.children.slice();
+  const origMedia = mediaItem;
+  const makeWrappedItem = (overrides) => ({
+    ...origMedia,
+    getInPoint(mediaType) {
+      return this.currentIn;
+    },
+    getOutPoint(mediaType) {
+      return this.currentOut;
+    },
+    ...overrides
+  });
+  try {
+    // 1) Taint Project A's media-1 (expected 0..4s, leftover 1..2s).
+    project.guid = "project-A";
+    project.path = "C:/A/cut.prproj";
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+
+    // Switch to Project B with same item ID "media-1" and marks 0..6s -> must NOT be blocked.
+    const projBItem = makeWrappedItem({ id: "media-1", name: "b.mov", treePath: "/Dailies/b.mov", currentIn: { seconds: 0 }, currentOut: { seconds: 6 } });
+    project.guid = "project-B";
+    project.path = "C:/B/other.prproj";
+    binItem.children = [projBItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 0 }])).edited, true);
+
+    // 2) Project B item with marks matching A's expected (0..4s) must NOT clear Project A's taint.
+    projBItem.currentIn = { seconds: 0 };
+    projBItem.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 1 }])).edited, true);
+
+    // Switch back to Project A with a fresh wrapper object for media-1 (still 1..2s) -> must still be rejected with 0 tx.
+    const projAFreshWrapper = makeWrappedItem({ id: "media-1", currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.guid = "project-A";
+    project.path = "C:/A/cut.prproj";
+    binItem.children = [projAFreshWrapper];
+    const txBeforeAStillTainted = events.filter((event) => event.kind === "project.transaction").length;
+    const aStillBlocked = error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 2 }]));
+    assert.strictEqual(aStillBlocked.code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeAStillTainted);
+
+    // 3) Same project, different ID sharing same treePath -> must NOT be falsely blocked.
+    const sameTreeItem = makeWrappedItem({ id: "media-same-tree", treePath: origMedia.treePath, currentIn: { seconds: 0 }, currentOut: { seconds: 5 } });
+    binItem.children = [projAFreshWrapper, sameTreeItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-same-tree", time: 3 }])).edited, true);
+
+    // 4) Clear Project A taint via fresh wrapper restored to 0..4s, then legitimately edit via original wrapper obj at 1..3s.
+    projAFreshWrapper.currentIn = { seconds: 0 };
+    projAFreshWrapper.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 4 }])).edited, true);
+    mediaItem.currentIn = { seconds: 1 };
+    mediaItem.currentOut = { seconds: 3 };
+    binItem.children = [mediaItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 5 }])).edited, true);
+
+    // 5) Same-GUID project copy isolation, Windows path normalization, saveAs propagation, and pathless transitions.
+    const sharedGuid = "11111111-2222-3333-4444-555555555555";
+    const sharedGuid2 = "66666666-7777-8888-9999-000000000000";
+    const origProjObj = { guid: sharedGuid, path: "C:/Projects/original.prproj" };
+    const copyProjObj = { guid: sharedGuid, path: "C:/Projects/copy.prproj" };
+    const altCaseOrigProjObj = { guid: sharedGuid, path: "\\\\?\\C:\\Projects\\ORIGINAL.PRPROJ" };
+    const pathlessProjObj = { guid: sharedGuid, path: "" };
+    const pathlessProjObj2 = { guid: sharedGuid2, path: "" };
+    const newlySavedProjObj = { guid: sharedGuid2, path: "C:/Projects/newly_saved.prproj" };
+    const makeCopyItem = (ownerProj, overrides) => makeWrappedItem({
+      id: "media-1",
+      getProject: () => ownerProj,
+      ...overrides
+    });
+
+    // Taint original project item (expected 0..4s, leftover 1..2s).
+    const origSeedItem = makeCopyItem(origProjObj, {
+      getInPoint: () => mediaItem.currentIn,
+      getOutPoint: () => mediaItem.currentOut
+    });
+    project.guid = sharedGuid;
+    project.path = origProjObj.path;
+    binItem.children = [origSeedItem];
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 6, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+
+    // 5a) Copy with same GUID & item ID at a different path and marks 0..6s -> must NOT be blocked.
+    const copyItem06 = makeCopyItem(copyProjObj, { currentIn: { seconds: 0 }, currentOut: { seconds: 6 } });
+    project.path = copyProjObj.path;
+    binItem.children = [copyItem06];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 7 }])).edited, true);
+
+    // 5b) Copy with marks matching original expected (0..4s) must NOT unlock original project.
+    const copyItem04 = makeCopyItem(copyProjObj, { currentIn: { seconds: 0 }, currentOut: { seconds: 4 } });
+    binItem.children = [copyItem04];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 8 }])).edited, true);
+    const origFreshLeftover = makeCopyItem(origProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = origProjObj.path;
+    binItem.children = [origFreshLeftover];
+    const txBeforeOrigStillBlocked = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 9 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeOrigStillBlocked);
+
+    // 5c) Same GUID and same Windows path with different case / slashes / \\?\ prefix -> must stay blocked with 0 tx.
+    const altCaseItem = makeCopyItem(altCaseOrigProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = altCaseOrigProjObj.path;
+    binItem.children = [altCaseItem];
+    const txBeforeAltCase = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 10 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeAltCase);
+
+    // 5d) Pathed taint viewed through ambiguous pathless identity (same GUID, empty path) -> blocked at 1..2s,
+    //     and verifying 0..4s must NOT clear the original pathed taint.
+    const pathlessView12 = makeCopyItem(pathlessProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = "";
+    binItem.children = [pathlessView12];
+    const txBeforePathless12 = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 11 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforePathless12);
+    const pathlessView04 = makeCopyItem(pathlessProjObj, { currentIn: { seconds: 0 }, currentOut: { seconds: 4 } });
+    binItem.children = [pathlessView04];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 12 }])).edited, true);
+    project.path = origProjObj.path;
+    binItem.children = [origFreshLeftover];
+    const txBeforeOrigAfterPathless04 = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 13 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeOrigAfterPathless04);
+
+    // 5e) saveAs propagates taint to the new destination path until marks are actually restored.
+    project.guid = sharedGuid;
+    project.path = origProjObj.path;
+    assert.strictEqual(result(await rpc(env, "premiere", "project", "saveAs", ["C:/Projects/saved_as.prproj"])).path, "C:/Projects/saved_as.prproj");
+    const savedAsProjObj = { guid: sharedGuid, path: "C:/Projects/saved_as.prproj" };
+    const savedAsLeftover = makeCopyItem(savedAsProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    binItem.children = [savedAsLeftover];
+    const txBeforeSavedAsBlocked = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 14 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeSavedAsBlocked);
+    savedAsLeftover.currentIn = { seconds: 0 };
+    savedAsLeftover.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 15 }])).edited, true);
+
+    // 5f) Pathless taint checked after an external save assigns a path: blocked at 1..2s, allowed at 0..4s,
+    //     while returning to the unverified pathless state at 1..2s remains blocked.
+    const pathlessSeed = makeCopyItem(pathlessProjObj2, {
+      getInPoint: () => mediaItem.currentIn,
+      getOutPoint: () => mediaItem.currentOut
+    });
+    project.guid = sharedGuid2;
+    project.path = "";
+    binItem.children = [pathlessSeed];
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "previous-out" };
+    mediaItem.failOverwriteOnce = true;
+    mediaItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 16, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+
+    // 5g) A pathless save must not re-propagate an existing pathed taint as a nested `path:` suffix.
+    const collisionLegacyProj = { guid: sharedGuid2, path: "/projects/legacy.prproj" };
+    const collisionLegacyItem = makeCopyItem(collisionLegacyProj, {
+      id: "media-collision",
+      currentIn: { seconds: 0, mark: "previous-in" },
+      currentOut: { seconds: 4, mark: "previous-out" }
+    });
+    project.path = collisionLegacyProj.path;
+    binItem.children = [collisionLegacyItem];
+    mediaItem.statefulMarks = true;
+    mediaItem.currentIn = { seconds: 0, mark: "collision-in" };
+    mediaItem.currentOut = { seconds: 4, mark: "collision-out" };
+    collisionLegacyItem.failOverwriteOnce = true;
+    collisionLegacyItem.failRestore = true;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-collision", time: 16, sourceIn: 1, sourceOut: 2 }])).code, -32004);
+    collisionLegacyItem.failOverwriteOnce = false;
+    collisionLegacyItem.failRestore = false;
+    project.path = "";
+    assert.strictEqual(result(await rpc(env, "premiere", "project", "saveAs", [newlySavedProjObj.path])).path, newlySavedProjObj.path);
+    const collisionPathlessItem = makeCopyItem(pathlessProjObj2, { id: "media-collision", currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = "";
+    binItem.children = [collisionPathlessItem];
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 16 }])).code, -32004);
+    project.path = collisionLegacyProj.path;
+    collisionLegacyItem.currentIn = { seconds: 0 };
+    collisionLegacyItem.currentOut = { seconds: 4 };
+    binItem.children = [collisionLegacyItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 17 }])).edited, true);
+    project.path = "";
+    binItem.children = [collisionPathlessItem];
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-collision", time: 18 }])).edited, true);
+
+    const newlySavedItem = makeCopyItem(newlySavedProjObj, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = newlySavedProjObj.path;
+    binItem.children = [newlySavedItem];
+    const txBeforeNewlySaved12 = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 17 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeNewlySaved12);
+
+    newlySavedItem.currentIn = { seconds: 0 };
+    newlySavedItem.currentOut = { seconds: 4 };
+    assert.strictEqual(result(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 18 }])).edited, true);
+
+    const pathlessStillLeftover = makeCopyItem(pathlessProjObj2, { currentIn: { seconds: 1 }, currentOut: { seconds: 2 } });
+    project.path = "";
+    binItem.children = [pathlessStillLeftover];
+    const txBeforePathlessReturn = events.filter((event) => event.kind === "project.transaction").length;
+    assert.strictEqual(error(await rpc(env, "premiere", "sequence", "overwriteProjectItem", ["seq-1", { projectItem: "media-1", time: 19 }])).code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforePathlessReturn);
+  } finally {
+    project.guid = savedProjectGuid;
+    project.path = savedProjectPath;
+    rootItem.children = savedRootChildren;
+    binItem.children = savedBinChildren;
+    mediaItem.statefulMarks = false;
+    mediaItem.failOverwriteOnce = false;
+    mediaItem.failRestore = false;
+    mediaItem.currentIn = { seconds: 0 };
+    mediaItem.currentOut = { seconds: 4 };
+  }
+  // 5 & 6) TickTime.TIME_INVALID getter throwing: 1st read fails -> 0 tx; 2nd read fails -> still succeeds (cached before tx 1).
+  const savedTiDesc = Object.getOwnPropertyDescriptor(tickTimeMock, "TIME_INVALID");
+  const savedTiVal = tickTimeMock.TIME_INVALID;
+  mediaItem.inMark = { seconds: 0, mark: "single-in-ti" };
+  mediaItem.outMark = { seconds: -400000 };
+  try {
+    let reads1 = 0;
+    Object.defineProperty(tickTimeMock, "TIME_INVALID", {
+      configurable: true,
+      get() {
+        reads1 += 1;
+        throw new Error("Simulated TIME_INVALID read failure");
+      }
+    });
+    const txBeforeTiFail = events.filter((event) => event.kind === "project.transaction").length;
+    const tiErr = error(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }]));
+    assert.strictEqual(tiErr.code, -32004);
+    assert.strictEqual(events.filter((event) => event.kind === "project.transaction").length, txBeforeTiFail);
+
+    let reads2 = 0;
+    Object.defineProperty(tickTimeMock, "TIME_INVALID", {
+      configurable: true,
+      get() {
+        reads2 += 1;
+        if (reads2 > 1) throw new Error("Simulated second TIME_INVALID read failure");
+        return savedTiVal;
+      }
+    });
+    const tiOk = result(await rpc(env, "premiere", "sequence", "overwriteProjectItemWithOptions", ["seq-1", { projectItem: "media-1", time: 0, sourceIn: 1, sourceOut: 2 }]));
+    assert.strictEqual(tiOk.edited, true);
+    assert.strictEqual(tiOk.marksRestored, true);
+    assert.strictEqual(reads2, 1);
+  } finally {
+    if (savedTiDesc) Object.defineProperty(tickTimeMock, "TIME_INVALID", savedTiDesc);
+    else tickTimeMock.TIME_INVALID = savedTiVal;
+    mediaItem.inMark = undefined;
+    mediaItem.outMark = undefined;
+  }
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getManager")).isAMEInstalled, true);
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getPresets"))[0].path, "C:/presets/h264.epr");
   assert.strictEqual(result(await rpc(env, "premiere", "encoder", "getExportFileExtension", [{ sequence: "seq-1", presetPath: "C:/presets/h264.epr" }])), "mp4");
@@ -1347,6 +2316,8 @@ async function testDomDispatchMemberBoundary() {
     premierepro: { version: "25.6.0", HostConstructor }
   });
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
+  assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
+  assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
 
   const moduleRef = result(await rpc(env, "premiere", "dom", "root", ["module"]));
   assert.ok(moduleRef && typeof moduleRef.$adobepyRef === "string");
