@@ -888,6 +888,9 @@ async function testPremiereBridge() {
       return { ticks };
     }
   };
+  let activeProject = project;
+  let delayedProject;
+  let now = 0;
   const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
     premierepro: {
       version: "25.6.0",
@@ -965,7 +968,9 @@ async function testPremiereBridge() {
       },
       Project: {
         getActiveProject() {
-          return project;
+          const current = delayedProject || activeProject;
+          delayedProject = undefined;
+          return current;
         },
         open(path, options) {
           events.push({ kind: "project.open", path, settings: options && options.settings });
@@ -973,7 +978,7 @@ async function testPremiereBridge() {
         }
       }
     }
-  });
+  }, { Date: { now: () => now } });
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
   assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
   assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
@@ -1248,6 +1253,8 @@ async function testPremiereBridge() {
   mediaItem.currentOut = { seconds: 4 };
   mediaItem.overwriteSnapshots = [];
   try {
+    // A slow first project lookup must not let a later plain edit jump the queue.
+    delayedProject = new Promise((resolve) => setImmediate(() => resolve(project)));
     const [resA, resB, resPlain] = await dispatchConcurrent([
       { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 10, sourceIn: 1, sourceOut: 2 }] },
       { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 20, sourceIn: 2, sourceOut: 3 }] },
@@ -1258,8 +1265,7 @@ async function testPremiereBridge() {
     assert.strictEqual(result(resPlain).edited, true);
     assert.deepStrictEqual(
       mediaItem.overwriteSnapshots
-        .map((snap) => [snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds])
-        .sort((a, b) => a[0] - b[0]),
+        .map((snap) => [snap.time.seconds, snap.inPoint.seconds, snap.outPoint.seconds]),
       [
         [10, 1, 2],
         [20, 2, 3],
@@ -1268,7 +1274,7 @@ async function testPremiereBridge() {
     );
     assert.deepStrictEqual([mediaItem.currentIn.seconds, mediaItem.currentOut.seconds], [0, 4]);
     // A failed request whose compensation succeeds must release the lock so queued B still uses original 0..4s.
-    const dispatchPausedWithQueue = async (firstReq, queuedReqs) => {
+    const dispatchPausedWithQueue = async (firstReq, queuedReqs, beforeRelease) => {
       let releaseFirst;
       const pausePromise = new Promise((resolve) => {
         releaseFirst = resolve;
@@ -1300,7 +1306,7 @@ async function testPremiereBridge() {
               jsonrpc: "2.0",
               id: ids[i],
               host: "premiere",
-              namespace: "sequence",
+              namespace: allReqs[i].namespace || "sequence",
               method: allReqs[i].method,
               args: allReqs[i].args,
               options: allReqs[i].options || {}
@@ -1309,6 +1315,7 @@ async function testPremiereBridge() {
         });
       }
       await waitForMicrotasks();
+      if (beforeRelease) beforeRelease();
       releaseFirst();
       for (let attempt = 0; attempt < 100; attempt += 1) {
         const replies = env.sent.slice(startIdx).filter((entry) => {
@@ -1322,6 +1329,43 @@ async function testPremiereBridge() {
       }
       throw new Error(`Timed out waiting for paused concurrent responses: ${JSON.stringify(ids)}`);
     };
+    const blocker = { method: "overwriteProjectItemWithOptions", args: ["seq-1", { projectItem: "media-1", time: 11, sourceIn: 1, sourceOut: 2 }] };
+    const save = { namespace: "project", method: "save", args: [] };
+    const saveAs = { namespace: "project", method: "saveAs", args: ["C:/edits/wrong.prproj"] };
+    const savesBefore = events.filter((e) => e.kind.startsWith("project.save")).length;
+    // A project copy can share the GUID. Do not send either save to the newly active copy.
+    const [first, staleSave, staleSaveAs] = await dispatchPausedWithQueue(blocker, [save, saveAs], () => {
+      activeProject = { ...project, path: "C:/copy.prproj" };
+    });
+    activeProject = project;
+    assert.strictEqual(result(first).edited, true);
+    assert.strictEqual(error(staleSave).code, -32013);
+    assert.strictEqual(error(staleSaveAs).code, -32013);
+
+    // Advance only the mock clock while the first edit holds the lock.
+    mediaItem.overwriteSnapshots = [];
+    const timed = (req) => ({ ...req, options: { timeoutMs: 10 } });
+    const plain = { method: "overwriteProjectItem", args: ["seq-1", { projectItem: "media-1", time: 22 }] };
+    const [held, expiredPlain, expiredRange, expiredSave, next] = await dispatchPausedWithQueue(
+      blocker, [timed(plain), timed(blocker), timed(saveAs), plain], () => { now += 11; }
+    );
+    assert.strictEqual(result(held).edited, true);
+    for (const reply of [expiredPlain, expiredRange, expiredSave]) assert.strictEqual(error(reply).code, -32007);
+    assert.strictEqual(result(next).edited, true);
+    assert.deepStrictEqual(mediaItem.overwriteSnapshots.map((snap) => snap.time.seconds), [11, 22]);
+    assert.strictEqual(events.filter((e) => e.kind.startsWith("project.save")).length, savesBefore);
+
+    // The host may defer lockedAccess after the request has reached the front of the queue.
+    const lockedAccess = project.lockedAccess;
+    project.lockedAccess = (run) => { now += 11; run(); };
+    try {
+      const late = await rpc(env, "premiere", "sequence", plain.method, plain.args, { timeoutMs: 10 });
+      assert.strictEqual(error(late).code, -32007);
+      assert.deepStrictEqual(mediaItem.overwriteSnapshots.map((snap) => snap.time.seconds), [11, 22]);
+    } finally {
+      project.lockedAccess = lockedAccess;
+    }
+
     // Case 1 (control): A fails edit, compensation succeeds -> queued plain B uses 0..4s, final marks 0..4s.
     mediaItem.currentIn = { seconds: 0, mark: "previous-in" };
     mediaItem.currentOut = { seconds: 4, mark: "previous-out" };

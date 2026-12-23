@@ -484,15 +484,23 @@
   var projectObjectIds = /* @__PURE__ */ new WeakMap();
   var taintedProjectItemsByKey = /* @__PURE__ */ new Map();
   var taintedProjectItemsByRef = /* @__PURE__ */ new WeakMap();
-  async function withProjectEditLock(fn) {
+  async function withProjectEditLock(request, fn) {
+    const deadline = Date.now() + (request.options?.timeoutMs ?? 3e4);
+    const checkDeadline = () => {
+      if (Date.now() >= deadline) throw new BridgeRpcError(ERROR_CODES.ERROR_TIMEOUT, "Premiere edit expired before writing");
+    };
     const previous = projectEditTail;
     let release;
-    projectEditTail = new Promise((resolve) => {
+    const slot = new Promise((resolve) => {
       release = resolve;
     });
-    await previous;
+    projectEditTail = previous.then(() => slot);
     try {
-      return await fn();
+      const project = await activeProject();
+      await previous;
+      checkDeadline();
+      if (!project) unavailable("Premiere project");
+      return await fn(project, checkDeadline);
     } finally {
       release?.();
     }
@@ -543,7 +551,7 @@
       if (request.namespace === "project" && request.method === "getSequences") return serializeSequences(await projectSequences(await activeProject()));
       if (request.namespace === "project" && request.method === "getActiveSequence") return serializeSequence(await activeSequence());
       if (request.namespace === "project" && request.method === "getRootItem") return serializeProjectItem(await rootProjectItem());
-      if (request.namespace === "project" && request.method === "save") return saveProject();
+      if (request.namespace === "project" && request.method === "save") return saveProject(request);
       if (request.namespace === "project" && request.method === "saveAs") return saveProjectAs(request);
       if (request.namespace === "project" && request.method === "createSequence") return createSequence(request);
       if (request.namespace === "project" && request.method === "importFiles") return importFiles(request);
@@ -606,12 +614,20 @@
     const sequences = property(project, "sequences") ?? property(project, "sequenceCollection");
     return await collectionItems(sequences, true);
   }
-  async function saveProject() {
-    return await withProjectEditLock(async () => {
-      const project = await activeProject();
+  async function checkSaveTarget(project) {
+    const before = await readProjectIdentity(project);
+    const current = await activeProject();
+    if (!current || current !== project && (await readProjectIdentity(current)).key !== before.key) {
+      throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Active Premiere project changed before save");
+    }
+    return before;
+  }
+  async function saveProject(request) {
+    return await withProjectEditLock(request, async (project, checkDeadline) => {
       const save = property(project, "save");
       if (!save) unavailable("Premiere project save");
-      const beforeId = await readProjectIdentity(project);
+      const beforeId = await checkSaveTarget(project);
+      checkDeadline();
       if (await maybePromise(save.call(project)) === false) unavailable("Premiere project save failed");
       const afterId = await readProjectIdentity(project);
       propagateProjectTaints(beforeId.key, afterId.key);
@@ -619,12 +635,12 @@
     });
   }
   async function saveProjectAs(request) {
-    return await withProjectEditLock(async () => {
-      const project = await activeProject();
+    return await withProjectEditLock(request, async (project, checkDeadline) => {
       const path = asString(request.args?.[0]);
       const saveAs = property(project, "saveAs");
       if (!path || !saveAs) unavailable("Premiere project saveAs");
-      const beforeId = await readProjectIdentity(project);
+      const beforeId = await checkSaveTarget(project);
+      checkDeadline();
       if (await maybePromise(saveAs.call(project, path)) === false) unavailable("Premiere project saveAs failed");
       const afterId = await readProjectIdentity(project);
       propagateProjectTaints(beforeId.key, afterId.key);
@@ -698,46 +714,42 @@
   }
   async function editProjectItem(request, overwrite) {
     const requestSeq = ++editRequestCounter;
-    const sequence = await requireSequence(request.args?.[0]);
-    const payload = isObject(request.args?.[1]) ? request.args?.[1] : {};
-    const item = await requireProjectItem(property(payload, "projectItem") ?? property(payload, "project_item"));
-    const time = premiereTickTime(property(payload, "time") ?? 0);
-    const videoTrack = asNumber(property(payload, "videoTrack") ?? property(payload, "video_track")) ?? 0;
-    const audioTrack = asNumber(property(payload, "audioTrack") ?? property(payload, "audio_track")) ?? 0;
-    const sourceIn = optionalTickTime(firstDefined(payload, "sourceIn", "source_in", "inPoint", "in_point"));
-    const sourceOut = optionalTickTime(firstDefined(payload, "sourceOut", "source_out", "outPoint", "out_point"));
-    const scaleToFrameSize = booleanValue(firstDefined(payload, "scaleToFrameSize", "scale_to_frame_size")) === true;
-    const premiere = premiereModule();
-    const editorType = property(premiere, "SequenceEditor");
-    const getEditor = property(editorType, "getEditor");
-    const editor = getEditor ? getEditor.call(editorType, sequence) : null;
-    const method = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
-    const project = await activeProject();
-    if (!method) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
-    const createEdit = () => overwrite ? method.call(editor, item, time, videoTrack, audioTrack) : method.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
-    const ranged = sourceIn !== void 0 || sourceOut !== void 0;
-    if (!ranged && !scaleToFrameSize) {
-      await withProjectEditLock(async () => {
-        const lookup = await projectItemTaintLookup(project, item);
-        await assertProjectItemNotTainted(item, lookup, requestSeq, premiere);
-        await executeProjectAction(project, createEdit, asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item"));
-      });
-      const readback2 = await readBackAfterEdit(sequence, item);
-      return { edited: true, mode: overwrite ? "overwrite" : "insert", ...readback2 };
-    }
-    const clipItem = await castProjectItem(item, "ClipProjectItem");
-    if (!clipItem) unavailable("Premiere ClipProjectItem (source range / scale to frame size need a media clip)");
-    const setInOut = property(clipItem, "createSetInOutPointsAction");
-    const setInPoint = property(clipItem, "createSetInPointAction");
-    const setOutPoint = property(clipItem, "createSetOutPointAction");
-    const clearInOut = property(clipItem, "createClearInOutPointsAction");
-    const setScale = property(clipItem, "createSetScaleToFrameSizeAction");
-    if (ranged && !setInOut) unavailable("Premiere ClipProjectItem.createSetInOutPointsAction");
-    if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
-    const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
-    await withProjectEditLock(async () => {
+    return withProjectEditLock(request, async (project, checkDeadline) => {
+      const sequence = await requireSequence(request.args?.[0], project);
+      const payload = isObject(request.args?.[1]) ? request.args?.[1] : {};
+      const item = await requireProjectItem(property(payload, "projectItem") ?? property(payload, "project_item"), project);
+      const time = premiereTickTime(property(payload, "time") ?? 0);
+      const videoTrack = asNumber(property(payload, "videoTrack") ?? property(payload, "video_track")) ?? 0;
+      const audioTrack = asNumber(property(payload, "audioTrack") ?? property(payload, "audio_track")) ?? 0;
+      const sourceIn = optionalTickTime(firstDefined(payload, "sourceIn", "source_in", "inPoint", "in_point"));
+      const sourceOut = optionalTickTime(firstDefined(payload, "sourceOut", "source_out", "outPoint", "out_point"));
+      const scaleToFrameSize = booleanValue(firstDefined(payload, "scaleToFrameSize", "scale_to_frame_size")) === true;
+      const premiere = premiereModule();
+      const editorType = property(premiere, "SequenceEditor");
+      const getEditor = property(editorType, "getEditor");
+      const editor = getEditor ? getEditor.call(editorType, sequence) : null;
+      const method = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
+      if (!method) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
+      const createEdit = () => overwrite ? method.call(editor, item, time, videoTrack, audioTrack) : method.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
+      const ranged = sourceIn !== void 0 || sourceOut !== void 0;
       const lookup = await projectItemTaintLookup(project, item);
       await assertProjectItemNotTainted(item, lookup, requestSeq, premiere);
+      if (!ranged && !scaleToFrameSize) {
+        const command = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item" : "Insert project item");
+        await executeProjectActions(project, [createEdit], command, checkDeadline);
+        const readback2 = await readBackAfterEdit(sequence, item);
+        return { edited: true, mode: overwrite ? "overwrite" : "insert", ...readback2 };
+      }
+      const clipItem = await castProjectItem(item, "ClipProjectItem");
+      if (!clipItem) unavailable("Premiere ClipProjectItem (source range / scale to frame size need a media clip)");
+      const setInOut = property(clipItem, "createSetInOutPointsAction");
+      const setInPoint = property(clipItem, "createSetInPointAction");
+      const setOutPoint = property(clipItem, "createSetOutPointAction");
+      const clearInOut = property(clipItem, "createClearInOutPointsAction");
+      const setScale = property(clipItem, "createSetScaleToFrameSizeAction");
+      if (ranged && !setInOut) unavailable("Premiere ClipProjectItem.createSetInOutPointsAction");
+      if (scaleToFrameSize && !setScale) unavailable("Premiere ClipProjectItem.createSetScaleToFrameSizeAction");
+      const commandName = asString(request.options?.commandName) ?? (overwrite ? "Overwrite project item range" : "Insert project item range");
       let previousIn = { kind: "unset" };
       let previousOut = { kind: "unset" };
       let rangeIn = sourceIn;
@@ -802,7 +814,7 @@
       const prepare = [];
       if (scaleToFrameSize) prepare.push(() => setScale.call(clipItem));
       if (ranged) prepare.push(() => setInOut.call(clipItem, rangeIn, rangeOut));
-      await executeProjectActions(project, prepare, commandName);
+      await executeProjectActions(project, prepare, commandName, checkDeadline);
       try {
         await executeProjectActions(project, ranged ? [createEdit, ...restoreActions] : [createEdit], commandName);
       } catch (error) {
@@ -827,18 +839,18 @@
         if (notes.length) unavailable(`${errorMessage(error)} (${notes.join("; ")})`);
         throw error;
       }
+      const readback = await readBackAfterEdit(sequence, item);
+      return {
+        edited: true,
+        mode: overwrite ? "overwrite" : "insert",
+        sourceIn: sourceIn === void 0 ? void 0 : serializeTime(sourceIn),
+        sourceOut: sourceOut === void 0 ? void 0 : serializeTime(sourceOut),
+        scaleToFrameSize,
+        transactionsCommitted: 2,
+        marksRestored: ranged,
+        ...readback
+      };
     });
-    const readback = await readBackAfterEdit(sequence, item);
-    return {
-      edited: true,
-      mode: overwrite ? "overwrite" : "insert",
-      sourceIn: sourceIn === void 0 ? void 0 : serializeTime(sourceIn),
-      sourceOut: sourceOut === void 0 ? void 0 : serializeTime(sourceOut),
-      scaleToFrameSize,
-      transactionsCommitted: 2,
-      marksRestored: ranged,
-      ...readback
-    };
   }
   function firstDefined(payload, ...names) {
     for (const name of names) {
@@ -1205,11 +1217,12 @@
   async function executeProjectAction(project, createAction, commandName) {
     await executeProjectActions(project, [createAction], commandName);
   }
-  async function executeProjectActions(project, createActions, commandName) {
+  async function executeProjectActions(project, createActions, commandName, beforeWrite) {
     const execute = property(project, "executeTransaction");
     if (!execute) unavailable("Premiere project.executeTransaction");
     let result;
     const run = () => {
+      beforeWrite?.();
       result = execute.call(project, (compound) => {
         const add = property(compound, "addAction") ?? property(compound, "add");
         if (!add) unavailable("Premiere compound action");
@@ -1225,8 +1238,8 @@
     else run();
     if (await maybePromise(result) === false) unavailable("Premiere transaction failed");
   }
-  async function activeSequence() {
-    const project = await activeProject();
+  async function activeSequence(project) {
+    project = project ?? await activeProject();
     const direct = property(project, "activeSequence") ?? property(project, "active_sequence");
     if (direct) return direct;
     const getActiveSequence = property(project, "getActiveSequence") ?? property(project, "getActiveSequenceProjectItem");
@@ -1234,18 +1247,19 @@
     const premiere = premiereModule();
     return property(premiere, "activeSequence") ?? property(property(premiere, "app"), "activeSequence");
   }
-  async function findSequence(idOrName) {
-    const active = await activeSequence();
+  async function findSequence(idOrName, project) {
+    project = project ?? await activeProject();
+    const active = await activeSequence(project);
     if (idOrName === void 0 || idOrName === null) return active;
     if (sequenceIdentityMatches(active, idOrName)) return active;
-    const sequences = await projectSequences(await activeProject());
+    const sequences = await projectSequences(project);
     const byIdentity = sequences.find((sequence) => sequenceIdentityMatches(sequence, idOrName));
     if (byIdentity) return byIdentity;
     if (sequenceNameMatches(active, idOrName)) return active;
     return sequences.find((sequence) => sequenceNameMatches(sequence, idOrName));
   }
-  async function requireSequence(idOrName) {
-    const sequence = await findSequence(idOrName);
+  async function requireSequence(idOrName, project) {
+    const sequence = await findSequence(idOrName, project);
     if (!sequence) unavailable("Premiere sequence");
     return sequence;
   }
@@ -1287,8 +1301,7 @@
     if (getRootItem) return await maybePromise(getRootItem.call(project));
     return property(project, "rootItem") ?? property(project, "root") ?? property(project, "rootProjectItem");
   }
-  async function requireProjectItem(idOrName) {
-    const project = await activeProject();
+  async function requireProjectItem(idOrName, project) {
     const root = await rootProjectItem(project);
     const item = await findProjectItem(root, idOrName);
     if (!item) unavailable("Premiere project item");
