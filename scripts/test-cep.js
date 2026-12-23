@@ -412,17 +412,84 @@ function testExtendScriptDispatchers() {
   };
   const aeTransformValues = {};
   const aeTransformKeyframes = {};
+  const aeTransformPropMeta = {
+    "ADBE Opacity": { valueType: "OneD" },
+    "ADBE Rotate Z": { valueType: "OneD" },
+    "ADBE Position": { valueType: "ThreeD_SPATIAL" },
+    "ADBE Anchor Point": { valueType: "ThreeD_SPATIAL" },
+    "ADBE Scale": { valueType: "ThreeD" },
+  };
   const aeLayerMoves = [];
+  function easeDimsFor(valueType) {
+    if (valueType === "TwoD") return 2;
+    if (valueType === "ThreeD") return 3;
+    return 1;
+  }
+  const aeTransformProps = {};
   const aeTransformGroup = {
     property(name) {
-      return {
+      if (aeTransformProps[name]) return aeTransformProps[name];
+      const valueType = (aeTransformPropMeta[name] || { valueType: "OneD" }).valueType;
+      const dims = easeDimsFor(valueType);
+      const list = (aeTransformKeyframes[name] ||= []);
+      aeTransformProps[name] = {
+        propertyValueType: valueType,
+        isSpatial: valueType.endsWith("_SPATIAL"),
+        keyRoving(index) { return !!list[index - 1].roving; },
+        get numKeys() { return list.length; },
         setValue(value) {
           aeTransformValues[name] = value;
         },
         setValueAtTime(time, value) {
-          (aeTransformKeyframes[name] ||= []).push({ time, value });
+          const existing = list.find((k) => Math.abs(k.time - time) <= 1e-4);
+          if (existing) {
+            existing.value = value;
+            return;
+          }
+          const defaultEase = () => Array.from({ length: dims }, () => ({ speed: 0, influence: 33.333 }));
+          list.push({
+            time,
+            value,
+            inInterpolation: "LINEAR",
+            outInterpolation: "LINEAR",
+            inEase: defaultEase(),
+            outEase: defaultEase(),
+          });
+          list.sort((a, b) => a.time - b.time);
+        },
+        keyTime(index) { return list[index - 1].time; },
+        keyValue(index) { return list[index - 1].value; },
+        nearestKeyIndex(time) {
+          let best = 0;
+          let bestDiff = Infinity;
+          for (let i = 0; i < list.length; i += 1) {
+            const diff = Math.abs(list[i].time - time);
+            if (diff < bestDiff) { bestDiff = diff; best = i + 1; }
+          }
+          return best;
+        },
+        keyInInterpolationType(index) { return list[index - 1].inInterpolation; },
+        keyOutInterpolationType(index) { return list[index - 1].outInterpolation; },
+        setInterpolationTypeAtKey(index, inType, outType) {
+          list[index - 1].inInterpolation = inType;
+          list[index - 1].outInterpolation = outType;
+        },
+        keyInTemporalEase(index) { return list[index - 1].inEase; },
+        keyOutTemporalEase(index) { return list[index - 1].outEase; },
+        setTemporalEaseAtKey(index, inEase, outEase) {
+          // AE can retime a roving middle key when only the first key's ease changes.
+          if (index === 1 && list[1]?.roving) list[1].time = 1.5;
+          if (inEase.length !== dims || outEase.length !== dims) {
+            throw new Error(`Expected ${dims} ease entries, got ${inEase.length}/${outEase.length}`);
+          }
+          list[index - 1].inEase = inEase.map((e) => ({ speed: e.speed, influence: e.influence }));
+          list[index - 1].outEase = outEase.map((e) => ({ speed: e.speed, influence: e.influence }));
+          // Simulate AE switching interpolation to BEZIER when ease is applied.
+          list[index - 1].inInterpolation = "BEZIER";
+          list[index - 1].outInterpolation = "BEZIER";
         },
       };
+      return aeTransformProps[name];
     },
   };
   const aeTextLayer = {
@@ -657,6 +724,12 @@ function testExtendScriptDispatchers() {
       }
     },
     GetSettingsFormat: { STRING: "STRING", STRING_SETTABLE: "STRING_SETTABLE", NUMBER: "NUMBER", NUMBER_SETTABLE: "NUMBER_SETTABLE" },
+    PropertyValueType: { OneD: "OneD", TwoD: "TwoD", ThreeD: "ThreeD", TwoD_SPATIAL: "TwoD_SPATIAL", ThreeD_SPATIAL: "ThreeD_SPATIAL" },
+    KeyframeInterpolationType: { LINEAR: "LINEAR", BEZIER: "BEZIER", HOLD: "HOLD" },
+    KeyframeEase: function KeyframeEase(speed, influence) {
+      this.speed = speed;
+      this.influence = influence;
+    },
   });
   const collidingLayers = [{ id: 10, index: 1 }, { id: 11, index: 2 }, { id: 2, index: 3 }];
   assert.strictEqual(ae.adobepyAfterEffectsFindLayer({ numLayers: 3, layer: (i) => collidingLayers[i - 1] }, 2), collidingLayers[2]);
@@ -699,7 +772,174 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(dispatch(ae, "ae_move_before", "layer", "moveBefore", [1, 11, 12]).result.name, "Title");
   assert.strictEqual(dispatch(ae, "ae_move_after", "layer", "moveAfter", [1, 11, 12]).result.name, "Title");
   assert.deepStrictEqual(aeLayerMoves, [["moveToBeginning", 11], ["moveToEnd", 11], ["moveBefore", 11, 12], ["moveAfter", 11, 12]]);
-  assert.deepStrictEqual(normalizeVmValue(aeTransformKeyframes["ADBE Scale"]), [{ time: 0, value: [0, 0] }, { time: 1, value: [100, 100] }]);
+  const scaleReadback = dispatch(ae, "ae_get_scale_kf", "layer", "getKeyframes", [1, 11, "scale"]).result;
+  assert.strictEqual(scaleReadback.length, 2);
+  assert.strictEqual(scaleReadback[0].time, 0);
+  assert.deepStrictEqual(scaleReadback[0].value, [0, 0]);
+  assert.strictEqual(scaleReadback[0].inInterpolation, "LINEAR");
+  assert.strictEqual(scaleReadback[0].outInterpolation, "LINEAR");
+  assert.strictEqual(scaleReadback[0].inEase.length, 3);
+  // Asymmetric interpolation on opacity: update only outInterpolation on first keyframe without duplicating keys.
+  assert.strictEqual(dispatch(ae, "ae_op_kf", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, interpolation: "LINEAR" }, { time: 1, value: 100, interpolation: "LINEAR" }] }]).result.name, "Title");
+  assert.strictEqual(dispatch(ae, "ae_op_hold", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, outInterpolation: "HOLD" }] }]).result.name, "Title");
+  const opacityReadback = dispatch(ae, "ae_get_op_kf", "layer", "getKeyframes", [1, 11, "opacity"]).result;
+  assert.strictEqual(opacityReadback.length, 2);
+  assert.strictEqual(opacityReadback[0].inInterpolation, "LINEAR");
+  assert.strictEqual(opacityReadback[0].outInterpolation, "HOLD");
+  assert.strictEqual(opacityReadback[1].inInterpolation, "LINEAR");
+  // Spatial position (ThreeD_SPATIAL) requires 1 ease entry; omitting outEase preserves it; outInterpolation stays HOLD after ease write.
+  assert.strictEqual(dispatch(ae, "ae_pos_kf", "layer", "setKeyframes", [1, 11, { property: "position", keyframes: [{ time: 0, value: [0, 0, 0], inInterpolation: "BEZIER", outInterpolation: "HOLD", inEase: { speed: 12, influence: 60 }, outEase: { speed: 0, influence: 40 } }, { time: 1, value: [100, 50, 0], interpolation: "BEZIER", inEase: [{ speed: 0, influence: 85 }] }] }]).result.name, "Title");
+  const posReadback = dispatch(ae, "ae_get_pos_kf", "layer", "getKeyframes", [1, 11, "position"]).result;
+  assert.strictEqual(posReadback[0].inInterpolation, "BEZIER");
+  assert.strictEqual(posReadback[0].outInterpolation, "HOLD");
+  assert.deepStrictEqual(posReadback[0].inEase, [{ speed: 12, influence: 60 }]);
+  assert.deepStrictEqual(posReadback[0].outEase, [{ speed: 0, influence: 40 }]);
+  assert.deepStrictEqual(posReadback[1].inEase, [{ speed: 0, influence: 85 }]);
+  assert.strictEqual(posReadback[1].outEase[0].influence, 33.333);
+  // Roving spatial keys can be retimed onto later target times by an earlier value write.
+  const position = aeTransformKeyframes["ADBE Position"];
+  const writePosition = (keyframes) => dispatch(ae, "ae_roving", "layer", "setKeyframesWithOptions",
+    [1, 11, { property: "position", keyframes }]);
+  // Reproduce the Codex P2 scenario: (0,0), (1,100; roving), (2,200), then batch
+  // (2s: 400) followed by (0.5s: 200 + outEase). The first value write slides the
+  // roving key to 0.5s; the second would collide with it and retime it again.
+  position.length = 0;
+  position.push({
+    time: 0, value: [0, 0, 0], inInterpolation: "LINEAR", outInterpolation: "LINEAR",
+    inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }], roving: false,
+  });
+  position.push({
+    time: 1, value: [100, 0, 0], inInterpolation: "LINEAR", outInterpolation: "LINEAR",
+    inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }], roving: true,
+  });
+  position.push({
+    time: 2, value: [200, 0, 0], inInterpolation: "LINEAR", outInterpolation: "LINEAR",
+    inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }], roving: false,
+  });
+  const valueAt = (time) => {
+    const k = position.find((item) => Math.abs(item.time - time) <= 1e-4);
+    return k ? k.value[0] : 0;
+  };
+  const simulateRovingSlide = (valueKey) => {
+    // Straight constant-speed path: editing a value slides the roving middle key
+    // to the midpoint of the new segment, then back to 1s after the later edit.
+    const left = valueKey.time < 1 ? valueKey.time : 0;
+    const right = valueKey.time < 1 ? 1 : valueKey.time;
+    const leftValue = valueKey.time < 1 ? valueKey.value[0] : valueAt(0);
+    const rightValue = valueKey.time < 1 ? valueAt(1) : valueKey.value[0];
+    const targetSlide = ((leftValue + rightValue) / 2 - leftValue) / (rightValue - leftValue);
+    position[1].time = left + (right - left) * targetSlide;
+  };
+  const rovingPositions = aeTransformGroup.property("ADBE Position");
+  const originalSetValueAtTime = rovingPositions.setValueAtTime;
+  let rovingSlideCalls = 0;
+  rovingPositions.setValueAtTime = function (time, value) {
+    originalSetValueAtTime.call(this, time, value);
+    if (position[1].roving) {
+      rovingSlideCalls += 1;
+      simulateRovingSlide({ time, value });
+    }
+  };
+  const afterRovingSlide = JSON.stringify(position);
+  assert.match(writePosition([
+    { time: 2, value: [400, 0, 0] },
+    { time: 0.5, value: [200, 0, 0], outEase: { speed: 75, influence: 60 } },
+  ]).error.message, /roving/i);
+  assert.strictEqual(JSON.stringify(position), afterRovingSlide, "unsafe roving batch must not write any values");
+  assert.strictEqual(rovingSlideCalls, 0, "unsafe batch must never invoke the roving retime hook");
+  // A value write followed by a curve edit, a curve on a roving target, or a
+  // subsequent value targeting a roving or newly created key is rejected preflight.
+  const endpoint = { time: 2, value: [900, 50, 0] };
+  const curve = { time: 1, outEase: { speed: 75, influence: 60 } };
+  for (const batch of [[endpoint, curve], [curve, endpoint], [endpoint, { ...curve, value: [100, 50, 0] }],
+    [endpoint, { time: 1, value: [220, 50, 0] }], [endpoint, { time: 3, value: [1000, 0, 0] }]]) {
+    assert.match(writePosition(batch).error.message, /roving/i);
+    assert.strictEqual(JSON.stringify(position), afterRovingSlide);
+  }
+  assert.strictEqual(rovingSlideCalls, 0, "rejected batches must not run any value write");
+  // A single value write or a curve-only batch remains allowed while roving keys exist.
+  assert.strictEqual(writePosition([endpoint]).result.name, "Title");
+  assert.strictEqual(valueAt(2), 900);
+  assert.ok(rovingSlideCalls > 0, "value writes must trigger the roving retime hook");
+  assert.strictEqual(writePosition([curve]).result.name, "Title");
+  assert.strictEqual(position.find((k) => Math.abs(k.time - 1) <= 1e-4).outEase[0].speed, 75);
+  assert.strictEqual(writePosition([{ ...endpoint, inInterpolation: "BEZIER" }]).result.name, "Title");
+  const firstEase = { time: 0, outEase: { speed: 0, influence: 75 } };
+  assert.strictEqual(writePosition([firstEase, { time: 1, out_ease: { speed: 42, influence: 55 } }]).result.name, "Title");
+  assert.strictEqual(position[1].outEase[0].speed, 42);
+  assert.strictEqual(position[1].time, 1.5);
+  assert.strictEqual(position[1].roving, true);
+  assert.strictEqual(position.length, 3);
+  // Pure value batch on existing non-roving keys stays allowed (no regression on main/b2f15532).
+  assert.strictEqual(writePosition([{ time: 0, value: [20, 0, 0] }, { time: 2, value: [950, 50, 0] }]).result.name, "Title");
+  assert.strictEqual(valueAt(0), 20);
+  assert.strictEqual(valueAt(2), 950);
+  assert.deepStrictEqual(position.map((k) => k.time), [0, 1, 2], "fixed keys must keep their times");
+  // A single leading value-only write may insert a new key or update a roving key.
+  assert.strictEqual(writePosition([{ time: 0.5, value: [50, 25, 0] }]).result.name, "Title");
+  assert.ok(position.some((k) => Math.abs(k.time - 0.5) <= 1e-4 && k.value[0] === 50), "single leading value write must insert the new key");
+  assert.strictEqual(writePosition([{ time: 1, value: [220, 50, 0] }]).result.name, "Title");
+  assert.ok(position.some((k) => Math.abs(k.time - 1) <= 1e-4 && k.value[0] === 220), "single value write must update the roving key");
+  // A value write after the first cannot target a roving or newly created key.
+  const beforeUnsafeValueBatch = JSON.stringify(position);
+  assert.strictEqual(writePosition([{ time: 2, value: [950, 50, 0] }, { time: 1, value: [220, 50, 0] }]).error.code, -32004);
+  assert.strictEqual(JSON.stringify(position), beforeUnsafeValueBatch, "batch with a new key after a value write must be rejected before any write");
+  // ThreeD scale accepts 3-element ease array and rejects wrong lengths / invalid interpolation / out-of-range influence.
+  assert.strictEqual(dispatch(ae, "ae_scale_ease", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }] }] }]).result.name, "Title");
+  assert.deepStrictEqual(dispatch(ae, "ae_get_scale_ease", "layer", "getKeyframes", [1, 11, "scale"]).result[1].inEase, [{ speed: 0, influence: 70 }, { speed: 5, influence: 80 }, { speed: 0, influence: 50 }]);
+  assert.strictEqual(dispatch(ae, "ae_bad_ease_len", "layer", "setKeyframes", [1, 11, { property: "scale", keyframes: [{ time: 1, value: [100, 100, 100], inEase: [{ speed: 0, influence: 50 }, { speed: 0, influence: 50 }] }] }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "ae_bad_interp", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, interpolation: "EASE_MAGIC" }] }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "ae_bad_inf", "layer", "setKeyframes", [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, inEase: { speed: 0, influence: 150 } }] }]).error.code, -32004);
+  // Updating one side's ease keeps the other side's interpolation even though the host resets both when ease is applied.
+  assert.strictEqual(dispatch(ae, "ae_rot_kf", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 0, value: 0 }, { time: 1, value: 50, inInterpolation: "LINEAR", outInterpolation: "HOLD" }, { time: 2, value: 100 }] }]).result.name, "Title");
+  assert.strictEqual(dispatch(ae, "ae_rot_in_ease", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 1, inInterpolation: "BEZIER", inEase: { speed: 0, influence: 65 } }] }]).result.name, "Title");
+  const rotReadback = dispatch(ae, "ae_get_rot_kf", "layer", "getKeyframes", [1, 11, "rotation"]).result;
+  assert.strictEqual(rotReadback.length, 3);
+  assert.strictEqual(rotReadback[1].inInterpolation, "BEZIER");
+  assert.strictEqual(rotReadback[1].outInterpolation, "HOLD");
+  assert.deepStrictEqual(rotReadback[1].inEase, [{ speed: 0, influence: 65 }]);
+  // A curve-only entry whose key is missing rejects the whole batch before any value is written.
+  assert.strictEqual(dispatch(ae, "ae_rot_missing", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 0, value: 55 }, { time: 1.5, outInterpolation: "HOLD" }] }]).error.code, -32004);
+  const rotAfterMissing = dispatch(ae, "ae_get_rot_missing", "layer", "getKeyframes", [1, 11, "rotation"]).result;
+  assert.strictEqual(rotAfterMissing.length, 3);
+  assert.strictEqual(rotAfterMissing[0].value, 0);
+  // A curve-only entry may target a key created earlier in the same batch.
+  assert.strictEqual(dispatch(ae, "ae_rot_same_batch", "layer", "setKeyframes", [1, 11, { property: "rotation", keyframes: [{ time: 3, value: 120 }, { time: 3, outInterpolation: "HOLD" }] }]).result.name, "Title");
+  const rotSameBatch = dispatch(ae, "ae_get_rot_same_batch", "layer", "getKeyframes", [1, 11, "rotation"]).result;
+  assert.strictEqual(rotSameBatch.length, 4);
+  assert.strictEqual(rotSameBatch[3].outInterpolation, "HOLD");
+  // Ease alone selects Bezier on its own side, including when creating a key.
+  const easeOnly = [
+    { time: 1, outEase: { speed: 0, influence: 65 } },
+    { time: 2, value: 0, inEase: { speed: 0, influence: 55 } },
+  ];
+  assert.strictEqual(dispatch(ae, "ae_ease_only", "layer", "setKeyframes",
+    [1, 11, { property: "opacity", keyframes: easeOnly }]).result.name, "Title");
+  const eased = dispatch(ae, "ae_get_ease_only", "layer", "getKeyframes", [1, 11, "opacity"]).result;
+  assert.strictEqual(eased.length, 3);
+  assert.strictEqual(eased[1].inInterpolation, "LINEAR");
+  assert.strictEqual(eased[1].outInterpolation, "BEZIER");
+  assert.strictEqual(eased[1].outEase[0].influence, 65);
+  assert.strictEqual(eased[2].inInterpolation, "BEZIER");
+  assert.strictEqual(eased[2].outInterpolation, "LINEAR");
+  assert.strictEqual(eased[2].inEase[0].influence, 55);
+  // A null camelCase curve field falls through to the snake_case alias.
+  assert.strictEqual(dispatch(ae, "ae_null_alias", "layer", "setKeyframesWithOptions",
+    [1, 11, { property: "opacity", keyframes: [{ time: 1, inInterpolation: null, in_interpolation: "HOLD" }] }]).result.name, "Title");
+  assert.strictEqual(dispatch(ae, "ae_get_null_alias", "layer", "getKeyframes", [1, 11, "opacity"]).result[1].inInterpolation, "HOLD");
+  // Ease-only edits still infer Bezier when KeyframeInterpolationType is unavailable.
+  const aeNoInterpType = loadDispatcher(afterEffectsDispatcherPath, {
+    app: aeApp,
+    File: function File(filePath) { return { fsName: filePath, fullName: filePath, name: String(filePath).split(/[\\/]/).pop() }; },
+    ImportOptions: function ImportOptions(file) { this.file = file; },
+    TextDocument: function TextDocument(text) { this.text = text; },
+    GetSettingsFormat: { STRING: "STRING", STRING_SETTABLE: "STRING_SETTABLE", NUMBER: "NUMBER", NUMBER_SETTABLE: "NUMBER_SETTABLE" },
+    PropertyValueType: { OneD: "OneD", TwoD: "TwoD", ThreeD: "ThreeD", TwoD_SPATIAL: "TwoD_SPATIAL", ThreeD_SPATIAL: "ThreeD_SPATIAL" },
+    KeyframeEase: function KeyframeEase(speed, influence) { this.speed = speed; this.influence = influence; },
+  });
+  assert.strictEqual(dispatch(aeNoInterpType, "ae_no_interp_type", "layer", "setKeyframes",
+    [1, 11, { property: "opacity", keyframes: [{ time: 0, value: 0, outEase: { speed: 0, influence: 65 } }, { time: 1, value: 100 }] }]).result.name, "Title");
+  assert.strictEqual(aeTransformKeyframes["ADBE Opacity"][0].outInterpolation, "BEZIER");
   assert.strictEqual(dispatch(ae, "ae_render_queue", "renderQueue", "get").result.numItems, 1);
   assert.strictEqual(dispatch(ae, "ae_render_items", "renderQueue", "getItems").result[0].compName, "Main Comp");
   assert.strictEqual(dispatch(ae, "ae_render_item", "renderQueue", "getItemByIndex", [1]).result.status, "QUEUED");

@@ -1118,6 +1118,30 @@ class LayerProxy:
             timeout_ms=timeoutMs,
         )
 
+    def get_keyframes(
+        self,
+        property_name: str,
+        *,
+        timeout_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        payload = self._session.invoke(
+            "layer",
+            "getKeyframes",
+            self.comp_id,
+            self._layer_key,
+            property_name,
+            options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+        )
+        return list(payload) if isinstance(payload, list) else []
+
+    def getKeyframes(
+        self,
+        propertyName: str,
+        *,
+        timeoutMs: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return self.get_keyframes(propertyName, timeout_ms=timeoutMs)
+
     def set_keyframes(
         self,
         property_name: str,
@@ -1125,9 +1149,32 @@ class LayerProxy:
         *,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
+        # Only curve fields require the extended dispatcher method. Ignore
+        # compatibility metadata such as ``index`` for value-only writes.
+        curve_fields = (
+            "interpolation",
+            "inInterpolation",
+            "in_interpolation",
+            "outInterpolation",
+            "out_interpolation",
+            "inEase",
+            "in_ease",
+            "outEase",
+            "out_ease",
+        )
+        if any(
+            key.get(field) is not None
+            for key in keyframes
+            for field in curve_fields
+        ):
+            # An older dispatcher must reject the entire edit, even if the panel advertised curves.
+            method = "setKeyframesWithOptions"
+            self._session.require_method("layer", method)
+        else:
+            method = "setKeyframes"
         payload = self._session.invoke(
             "layer",
-            "setKeyframes",
+            method,
             self.comp_id,
             self._layer_key,
             {"property": property_name, "keyframes": keyframes},
