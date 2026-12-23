@@ -1949,7 +1949,7 @@ async function testPremiereBridge() {
   assert.ok(events.some((event) => event.kind === "encoder.encodeFile" && event.workArea === 0 && event.removeUponCompletion === false));
   assert.ok(events.some((event) => event.kind === "encoder.encodeProjectItem" && event.projectItem === "media-1"));
   assert.ok(events.some((event) => event.kind === "encoder.exportSequence" && event.exportType === "QUEUE_TO_AME"));
-  assert.ok(events.some((event) => event.kind === "export.frame" && event.filename === "C:/out/frame.png" && event.filepath === "C:/out/"));
+  assert.ok(events.some((event) => event.kind === "export.frame" && event.filename === "frame.png" && event.filepath === "C:\\out"));
 
   const unavailableEnv = await loadBundle("bridges/uxp/premiere/dist/main.js", {
     premierepro: { version: "25.6.0" }
@@ -2408,7 +2408,7 @@ function testManifestPermissions() {
       domains === "all" || domains.includes("ws://127.0.0.1:47391"),
       `${host} manifest must allow broker WebSocket`
     );
-    if (host === "photoshop") assert.strictEqual(manifest.requiredPermissions.localFileSystem, "fullAccess");
+    if (host === "photoshop" || host === "premiere") assert.strictEqual(manifest.requiredPermissions.localFileSystem, "fullAccess");
     if (host === "premiere") {
       assert.strictEqual(manifest.host.app, "premierepro");
       assert.strictEqual(manifest.host.data.apiVersion, 2);
@@ -2460,12 +2460,347 @@ async function main() {
   await testPhotoshopBridge();
   await testInDesignBridge();
   await testPremiereBridge();
+  await testPremiereExportFrameFixes();
   await testPremiereNativeReadQueries();
   await testPremiereAsyncNativeCollections();
   await testPremiereIdSerializationBoundaries();
   await testDomDispatchMemberBoundary();
   testRuntimeMemberBoundary();
   console.log("UXP bridge protocol test passed");
+}
+
+async function testPremiereExportFrameFixes() {
+  const files = new Map();
+  const calls = [];
+  const renames = [];
+  let hostMode = "doubled";
+  let hostReturn = true;
+  let delayedWrite = false;
+  let failRename = false;
+  let beforeRename = null;
+  let customWrite = null;
+  let rpcCounter = 0;
+  let seqSize = { width: 1280, height: 720 };
+
+  function normUrl(url) {
+    return String(url).replace(/^file:[/\\]+/i, "").replace(/\//g, "\\").replace(/\\+/g, "\\").replace(/\\$/, "").toLowerCase();
+  }
+  function keyFor(dir, name) {
+    const sep = String(dir).includes("\\") || /^[A-Za-z]:/.test(dir) ? "\\" : "/";
+    const base = String(dir).endsWith(sep) ? dir : `${dir}${sep}`;
+    return normUrl(`file:///${base}${name}`);
+  }
+  function rawDirOf(url) {
+    const stripped = String(url).replace(/^file:\/+/i, "");
+    return stripped.replace(/[\\/]+$/, "");
+  }
+  function makeEntry(fullUrl) {
+    const key = normUrl(fullUrl);
+    return {
+      key,
+      getMetadata: async () => {
+        const rec = files.get(key);
+        if (!rec) throw new Error("missing");
+        return { size: rec.data.length, dateModified: new Date(rec.mtime) };
+      },
+      delete: async () => {
+        files.delete(key);
+      },
+      renameEntry: async (sourceEntry, newName, options) => {
+        if (beforeRename) {
+          beforeRename({ dirKey: rawDirOf(fullUrl), newName, options, keyFor, files });
+        }
+        if (failRename) {
+          throw new Error("Simulated locked source file");
+        }
+        const dirKey = rawDirOf(fullUrl);
+        const dstKey = keyFor(dirKey, newName);
+        if (files.has(dstKey) && !(options && options.overwrite)) {
+          throw new Error("destination exists");
+        }
+        const rec = files.get(sourceEntry.key);
+        if (!rec) throw new Error("source missing");
+        files.set(dstKey, rec);
+        files.delete(sourceEntry.key);
+        renames.push({ from: sourceEntry.key, to: dstKey, newName, options: options ?? null });
+      }
+    };
+  }
+  const localFileSystem = {
+    getEntryWithUrl: async (url) => {
+      const key = normUrl(url);
+      if (files.has(key)) return makeEntry(url);
+      // Treat directories as resolvable entries for renameEntry.
+      if (!/\.[a-z0-9]+$/i.test(url)) return makeEntry(url);
+      throw new Error(`Not found: ${url}`);
+    }
+  };
+  const sequence = {
+    id: "seq-1",
+    name: "Main",
+    getFrameSize: async () => seqSize
+  };
+  const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
+    premierepro: {
+      Project: {
+        getActiveProject: async () => ({
+          id: "p1",
+          getSequences: async () => [sequence],
+          getActiveSequence: async () => sequence
+        })
+      },
+      Exporter: {
+        exportSequenceFrame: async (_seq, _time, filename, filepath, width, height) => {
+          calls.push({ filename, filepath, width, height });
+          if (!hostReturn) return false;
+          if (customWrite) {
+            customWrite({ filename, filepath, width, height, keyFor, files });
+            return true;
+          }
+          const dot = filename.lastIndexOf(".");
+          const ext = dot > 0 ? filename.slice(dot) : "";
+          const write = () => {
+            if (hostMode === "doubled") {
+              files.set(keyFor(filepath, `${filename}${ext}`), { data: "FRAME_BYTES", mtime: Date.now() });
+            } else if (hostMode === "direct") {
+              files.set(keyFor(filepath, filename), { data: "DIRECT_BYTES", mtime: Date.now() });
+            }
+          };
+          if (delayedWrite) {
+            setTimeout(write, 20);
+          } else {
+            write();
+          }
+          return true;
+        }
+      },
+      TickTime: { createWithSeconds: (seconds) => ({ seconds }) }
+    },
+    uxp: { host: { version: "25.6.3" }, storage: { localFileSystem } }
+  });
+
+  async function rpcWait(targetEnv, host, namespace, method, args = [], options = {}, timeoutMs = 2000) {
+    const id = `${host}_${namespace}_${method}_${++rpcCounter}`;
+    targetEnv.socket.emit("message", {
+      data: JSON.stringify({ type: "request", request: { jsonrpc: "2.0", id, host, namespace, method, args, options } })
+    });
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const hit = targetEnv.sent.find((msg) =>
+        (msg.type === "response" && msg.response?.id === id) || (msg.type === "error" && (msg.error?.id === id || msg.id === id))
+      );
+      if (hit) return hit;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for RPC ${id}`);
+  }
+
+  function assertTempCall(call, expectedDir, expectedExt, expectedW, expectedH) {
+    assert.strictEqual(call.filepath, expectedDir);
+    assert.strictEqual(call.width, expectedW);
+    assert.strictEqual(call.height, expectedH);
+    assert.ok(call.filename.startsWith("adobepy_frame_"), `expected temp name, got ${call.filename}`);
+    assert.ok(call.filename.endsWith(expectedExt), `expected ${expectedExt}, got ${call.filename}`);
+  }
+
+  // 1. Default sequence dimensions + Windows forward-slash input + doubled .png.png rename (with async write delay)
+  delayedWrite = true;
+  const r1 = result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:/out/frame.png", time: 1.5 }
+  ]));
+  delayedWrite = false;
+  assert.strictEqual(r1.status, "exported");
+  assert.strictEqual(r1.outputPath, "C:/out/frame.png");
+  assertTempCall(calls.pop(), "C:\\out", ".png", 1280, 720);
+  assert.ok(files.has(keyFor("C:\\out", "frame.png")));
+  assert.ok(!files.has(keyFor("C:\\out", "frame.png.png")));
+
+  // 2. Partial dimension (only width given) fills missing height from getFrameSize() + Chinese/space path
+  result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "E:/测试 导出/单帧 测试.png", time: 0, width: 640 }
+  ]));
+  assertTempCall(calls.pop(), "E:\\测试 导出", ".png", 640, 720);
+  assert.ok(files.has(keyFor("E:\\测试 导出", "单帧 测试.png")));
+  assert.ok(!files.has(keyFor("E:\\测试 导出", "单帧 测试.png.png")));
+
+  // 3. Uppercase .PNG / .jpeg / .tiff normalized for Premiere temp export and renamed back to requested filename
+  for (const [reqName, expExt] of [
+    ["upper.PNG", ".png"],
+    ["photo.jpeg", ".jpg"],
+    ["still.tiff", ".tif"],
+    ["thumb.jpg", ".jpg"],
+    ["plate.tif", ".tif"]
+  ]) {
+    result(await rpcWait(env, "premiere", "export", "exportFrame", [
+      { sequence: "seq-1", outputPath: `D:\\renders\\${reqName}`, time: 0, width: 320, height: 180 }
+    ]));
+    assertTempCall(calls.pop(), "D:\\renders", expExt, 320, 180);
+    assert.ok(files.has(keyFor("D:\\renders", reqName)), `expected ${reqName} after rename`);
+  }
+
+  // 4. POSIX path keeps forward slashes; UNC path keeps backslashes
+  result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "/Users/editor/out/shot.png", time: 0 }
+  ]));
+  assertTempCall(calls.pop(), "/Users/editor/out", ".png", 1280, 720);
+  result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "//server/share/dir/unc.png", time: 0 }
+  ]));
+  assertTempCall(calls.pop(), "\\\\server\\share\\dir", ".png", 1280, 720);
+
+  // 5. Pre-existing unrelated double-extension file is preserved
+  const preExistingDoubledKey = keyFor("C:\\keep", "frame.png.png");
+  const preExistingTargetKey = keyFor("C:\\keep", "frame.png");
+  files.set(preExistingDoubledKey, { data: "KEEP_ME_UNTOUCHED", mtime: 1000 });
+  files.set(preExistingTargetKey, { data: "OLD_TARGET", mtime: 1000 });
+  result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\keep\\frame.png", time: 0 }
+  ]));
+  assertTempCall(calls.pop(), "C:\\keep", ".png", 1280, 720);
+  assert.strictEqual(files.get(preExistingDoubledKey)?.data, "KEEP_ME_UNTOUCHED");
+  assert.strictEqual(files.get(preExistingTargetKey)?.data, "FRAME_BYTES");
+
+  // 6. Direct write with pre-existing unrelated double-extension file leaves it untouched
+  hostMode = "direct";
+  const directKeepKey = keyFor("C:\\direct", "ok.png.png");
+  files.set(directKeepKey, { data: "UNRELATED", mtime: 1000 });
+  result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\direct\\ok.png", time: 0 }
+  ]));
+  assert.strictEqual(files.get(directKeepKey)?.data, "UNRELATED");
+  assert.strictEqual(files.get(keyFor("C:\\direct", "ok.png"))?.data, "DIRECT_BYTES");
+
+  // 7. Host returning false performs no rename and leaves no temp file
+  hostMode = "doubled";
+  hostReturn = false;
+  const falseBeforeRenames = renames.length;
+  const failed = result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\fail\\no.png", time: 0 }
+  ]));
+  assert.strictEqual(failed.status, "failed");
+  assert.strictEqual(renames.length, falseBeforeRenames);
+  hostReturn = true;
+
+  // 8. Reject leading/trailing whitespace in filename without mutating an existing target
+  const wsTargetKey = keyFor("C:\\ws", "frame.png");
+  files.set(wsTargetKey, { data: "OLD_FRAME", mtime: 1000 });
+  const wsCallsBefore = calls.length;
+  assert.strictEqual(error(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\ws\\ frame.png", time: 0 }
+  ])).code, -32004);
+  assert.strictEqual(error(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\ws\\frame.png ", time: 0 }
+  ])).code, -32004);
+  assert.strictEqual(calls.length, wsCallsBefore);
+  assert.strictEqual(files.get(wsTargetKey)?.data, "OLD_FRAME");
+
+  // 9. Rename failure must NOT delete the existing target file, and cleans up temp file
+  const lockTargetKey = keyFor("C:\\lock", "frame.png");
+  files.set(lockTargetKey, { data: "OLD_KEEP", mtime: 1000 });
+  failRename = true;
+  const lockErr = error(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\lock\\frame.png", time: 0 }
+  ]));
+  failRename = false;
+  assert.strictEqual(lockErr.code, -32004);
+  assert.strictEqual(files.get(lockTargetKey)?.data, "OLD_KEEP");
+  assert.ok(![...files.keys()].some((k) => k.includes("c:\\lock\\adobepy_frame_")), "temp file should be cleaned up");
+
+  // 10. Concurrent frame.jpg and frame.jpeg in the same directory keep independent outputs
+  customWrite = ({ filename, filepath, width, keyFor: kf, files: f }) => {
+    const payload = width === 640 ? "JPG_640" : "JPEG_320";
+    setTimeout(() => f.set(kf(filepath, `${filename}.jpg`), { data: payload, mtime: Date.now() }), 25);
+  };
+  const [cJpg, cJpeg] = await Promise.all([
+    rpcWait(env, "premiere", "export", "exportFrame", [
+      { sequence: "seq-1", outputPath: "C:\\conc\\frame.jpg", time: 0, width: 640, height: 360 }
+    ]),
+    rpcWait(env, "premiere", "export", "exportFrame", [
+      { sequence: "seq-1", outputPath: "C:\\conc\\frame.jpeg", time: 0, width: 320, height: 180 }
+    ])
+  ]);
+  customWrite = null;
+  assert.strictEqual(result(cJpg).status, "exported");
+  assert.strictEqual(result(cJpeg).status, "exported");
+  assert.strictEqual(files.get(keyFor("C:\\conc", "frame.jpg"))?.data, "JPG_640");
+  assert.strictEqual(files.get(keyFor("C:\\conc", "frame.jpeg"))?.data, "JPEG_320");
+  assert.ok(![...files.keys()].some((k) => k.includes("c:\\conc\\adobepy_frame_")));
+
+  // 11. Target created/changed during wait refuses to overwrite and cleans up temp file
+  const raceTargetKey = keyFor("C:\\race", "frame.png");
+  customWrite = ({ filename, filepath, keyFor: kf, files: f }) => {
+    setTimeout(() => {
+      f.set(raceTargetKey, { data: "EXTERNAL_NEW", mtime: Date.now() + 10 });
+      f.set(kf(filepath, `${filename}.png`), { data: "TEMP_EXPORT", mtime: Date.now() });
+    }, 20);
+  };
+  const raceErr = error(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\race\\frame.png", time: 0 }
+  ]));
+  customWrite = null;
+  assert.strictEqual(raceErr.code, -32004);
+  assert.strictEqual(files.get(raceTargetKey)?.data, "EXTERNAL_NEW");
+  assert.ok(![...files.keys()].some((k) => k.includes("c:\\race\\adobepy_frame_")));
+
+  // 12. Direct chunked write waits until stable (does not return on first partial chunk)
+  customWrite = ({ filename, filepath, keyFor: kf, files: f }) => {
+    const outKey = kf(filepath, filename);
+    setTimeout(() => f.set(outKey, { data: "PART1", mtime: 100 }), 10);
+    setTimeout(() => f.set(outKey, { data: "PART1_COMPLETE", mtime: 200 }), 80);
+  };
+  const chunkRes = result(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\chunk\\frame.png", time: 0 }
+  ]));
+  customWrite = null;
+  assert.strictEqual(chunkRes.status, "exported");
+  assert.strictEqual(files.get(keyFor("C:\\chunk", "frame.png"))?.data, "PART1_COMPLETE");
+
+  // 13. No output written within timeout must fail explicitly (not report exported)
+  customWrite = () => {};
+  const timeoutErr = error(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\timeout\\never.png", time: 0 }
+  ], {}, 7000));
+  customWrite = null;
+  assert.strictEqual(timeoutErr.code, -32004);
+  assert.ok(/timed out/i.test(timeoutErr.message), timeoutErr.message);
+
+  // 14. TOCTOU: target created right before renameEntry must NOT be overwritten when targetBefore was absent
+  const toctouTargetKey = keyFor("C:\\toctou", "frame.png");
+  let toctouOptions = null;
+  beforeRename = ({ dirKey, newName, options, keyFor: kf, files: f }) => {
+    toctouOptions = options;
+    f.set(kf(dirKey, newName), { data: "EXTERNAL_TOCTOU", mtime: 5000 });
+  };
+  const toctouErr = error(await rpcWait(env, "premiere", "export", "exportFrame", [
+    { sequence: "seq-1", outputPath: "C:\\toctou\\frame.png", time: 0 }
+  ]));
+  beforeRename = null;
+  assert.strictEqual(toctouOptions?.overwrite, false);
+  assert.strictEqual(toctouErr.code, -32004);
+  assert.strictEqual(files.get(toctouTargetKey)?.data, "EXTERNAL_TOCTOU");
+  assert.ok(![...files.keys()].some((k) => k.includes("c:\\toctou\\adobepy_frame_")));
+
+  // 15. Two concurrent exports to the SAME absent frame.jpg: exactly one succeeds and is not overwritten
+  customWrite = ({ filename, filepath, width, keyFor: kf, files: f }) => {
+    const payload = width === 640 ? "FIRST_640" : "SECOND_320";
+    setTimeout(() => f.set(kf(filepath, `${filename}.jpg`), { data: payload, mtime: Date.now() }), width === 640 ? 15 : 30);
+  };
+  const [sameA, sameB] = await Promise.all([
+    rpcWait(env, "premiere", "export", "exportFrame", [
+      { sequence: "seq-1", outputPath: "C:\\same\\frame.jpg", time: 0, width: 640, height: 360 }
+    ]),
+    rpcWait(env, "premiere", "export", "exportFrame", [
+      { sequence: "seq-1", outputPath: "C:\\same\\frame.jpg", time: 0, width: 320, height: 180 }
+    ])
+  ]);
+  customWrite = null;
+  const sameResponses = [sameA, sameB];
+  const okCount = sameResponses.filter((m) => m.type === "response").length;
+  const errCount = sameResponses.filter((m) => m.type === "error").length;
+  assert.strictEqual(okCount, 1, `expected 1 success, got ${okCount}`);
+  assert.strictEqual(errCount, 1, `expected 1 error, got ${errCount}`);
+  assert.strictEqual(files.get(keyFor("C:\\same", "frame.jpg"))?.data, "FIRST_640");
+  assert.ok(![...files.keys()].some((k) => k.includes("c:\\same\\adobepy_frame_")));
 }
 
 async function testNativeReviewRegressions() {
