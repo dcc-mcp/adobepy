@@ -125,6 +125,80 @@ at those times. A batch targeting a roving key after a value write is
 rejected before editing. Curves require a bridge with `layer.setKeyframesWithOptions`;
 plain time/value writes still work with older bridges.
 
+Create null, camera, light, and empty shape layers through the composition facade.
+Camera and light center points default to the composition center; names are
+optional for null and shape layers. Returned layers include read-back fields such
+as `type_name`, `layer_type`, `three_d_layer`, `null_layer`, `parent_id`,
+`parent_name`, `in_point`, `out_point`, and `start_time`.
+
+```python
+controller = intro.add_null_layer(name="Controller", duration=6)
+shape = intro.add_shape_layer(name="Vector")
+camera = intro.add_camera_layer(name="Camera", center_point=[960, 540])
+light = intro.add_light_layer(name="Key Light", center_point=[100, 200])
+
+shape.update_layer(
+    three_d_layer=True,
+    parent=controller,
+    in_point=0,
+    out_point=5,
+    start_time=0,
+    enabled=True,
+    locked=False,
+)
+copy = shape.duplicate()
+copy.remove()
+```
+
+Before calling `add_null_layer`, `add_shape_layer`, `add_camera_layer`,
+`add_light_layer`, or `duplicate()`, record the existing stable `layer.id`
+values in the composition. `createNull` (`add_null_layer`) and `createShape`
+(`add_shape_layer`) first add the layer to the composition, then set and verify
+its name, so a naming or verification failure can leave the new layer in place
+without returning a proxy. Likewise, if a create or `duplicate()` call times
+out, the broker stops waiting without cancelling work already dispatched to
+After Effects. After any such failure or timeout, do not blindly retry:
+re-enumerate `comp.layers` and compare the actual stable `layer.id` values
+against the pre-call set before deciding whether to retry or clean up. Do not
+rely on matching names/properties alone, and do not rely on
+`comp.get_layer_by_id(...)` alone for strict recovery: the legacy lookup keeps
+its name/index fallback when a stable id is missing and can return a proxy for
+a different layer.
+
+`update_layer` validates every supplied property and the parent target before
+writing. Use snake_case keywords with `update_layer` (`three_d_layer`, `parent`,
+`in_point`, `out_point`, `start_time`, `enabled`, `locked`, `timeout_ms`) and
+camelCase keywords with `updateLayer` (`threeDLayer`, `parent`, `inPoint`,
+`outPoint`, `startTime`, `enabled`, `locked`, `timeoutMs`). Unknown or read-only
+fields are rejected. Supplied times must be finite numbers within
+`[-10800, 10800]`, and `in_point` must remain less than `out_point`. Timing
+updates are preflighted against the layer endpoints projected after the
+requested `start_time` delta; stored host endpoints must themselves be finite
+numbers, but After Effects may extend them outside `[-10800, 10800]` as a side
+effect. When both endpoints are supplied, the bridge writes `in_point` before
+`out_point` (the order that keeps After Effects automatic in-point extension from
+leaving a stale out point) and verifies both on read-back. `parent=None` unparents;
+a `LayerProxy` parent must belong to the same session and composition, and
+self-parenting or cycles are rejected. Camera and light layers are always 3D. If the
+layer is already locked, changing any other property requires `locked=False` in
+the same call; the bridge writes an unlock first and a new lock last. These
+mutations and parent resolution address layers by stable id only: in Python a valid
+stable id from the proxy snapshot is required before any request (missing, boolean,
+or otherwise invalid ids raise locally), and a stale or missing id is rejected by
+the bridge instead of falling back to an index or name. Legacy read/transform
+helpers keep their existing fallback behavior.
+
+The bridge verifies each written value on read-back. Boolean and `parent`
+values must match directly; timing values (`in_point`/`out_point`/`start_time`)
+allow a half-frame tolerance plus a small epsilon
+(`max(1e-4, 0.5 / frame_rate + 1e-4)`) rather than requiring exact equality
+(for example, at 30 fps a requested `start_time=0.01` passes when read back as
+`0`), and fail when the read-back value is non-numeric or outside that
+tolerance. All validation and preflight checks finish before the first write; an
+unpredictable host setter exception during the write sequence can still leave
+earlier properties applied (the error lists them), so this facade does not
+promise unconditional full rollback. `add_shape_layer` creates an empty shape
+layer; adding vector contents is outside this facade.
 Use `adobe.raw.RawSession("after-effects").eval_extendscript(...)` for APIs
 outside the typed composition, layer, transform, keyframe, and render-queue facade.
 

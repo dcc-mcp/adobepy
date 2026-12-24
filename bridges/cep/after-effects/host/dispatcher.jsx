@@ -68,6 +68,27 @@ function adobepyDispatch(payload) {
     if (request.namespace === "layer" && request.method === "createFootage") {
       return adobepyResult(request.id, adobepyAfterEffectsCreateFootageLayer(app.project, (request.args || [])[0], (request.args || [])[1] || {}));
     }
+    if (request.namespace === "layer" && request.method === "createNull") {
+      return adobepyResult(request.id, adobepyAfterEffectsCreateNullLayer(app.project, (request.args || [])[0], adobepyAfterEffectsLayerOptionsArg(request)));
+    }
+    if (request.namespace === "layer" && request.method === "createCamera") {
+      return adobepyResult(request.id, adobepyAfterEffectsCreateCameraLayer(app.project, (request.args || [])[0], adobepyAfterEffectsLayerOptionsArg(request)));
+    }
+    if (request.namespace === "layer" && request.method === "createLight") {
+      return adobepyResult(request.id, adobepyAfterEffectsCreateLightLayer(app.project, (request.args || [])[0], adobepyAfterEffectsLayerOptionsArg(request)));
+    }
+    if (request.namespace === "layer" && request.method === "createShape") {
+      return adobepyResult(request.id, adobepyAfterEffectsCreateShapeLayer(app.project, (request.args || [])[0], adobepyAfterEffectsLayerOptionsArg(request)));
+    }
+    if (request.namespace === "layer" && request.method === "updateLayer") {
+      return adobepyResult(request.id, adobepyAfterEffectsUpdateLayer(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2]));
+    }
+    if (request.namespace === "layer" && request.method === "duplicate") {
+      return adobepyResult(request.id, adobepyAfterEffectsDuplicateLayer(app.project, (request.args || [])[0], (request.args || [])[1]));
+    }
+    if (request.namespace === "layer" && request.method === "remove") {
+      return adobepyResult(request.id, adobepyAfterEffectsRemoveLayer(app.project, (request.args || [])[0], (request.args || [])[1]));
+    }
     if (request.namespace === "layer" && request.method === "setTransform") {
       return adobepyResult(request.id, adobepyAfterEffectsSetTransform(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2] || {}));
     }
@@ -300,6 +321,378 @@ function adobepyAfterEffectsCreateFootageLayer(project, compKey, options) {
   if (!item) throw new Error("After Effects footage item unavailable");
   var layer = typeof options.duration === "number" ? comp.layers.add(item, options.duration) : comp.layers.add(item);
   return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsLayerOptionsArg(request) {
+  var args = (request && request.args) || [];
+  var options = args[1];
+  return typeof options === "undefined" || options === null ? {} : options;
+}
+
+function adobepyAfterEffectsLayerOptions(options, label) {
+  if (!options || typeof options !== "object" || adobepyAfterEffectsIsArray(options)) {
+    throw new Error("After Effects " + label + " options must be an object");
+  }
+  return options;
+}
+
+function adobepyAfterEffectsOptionalLayerName(options) {
+  var candidate = adobepySafeValue(options, "name");
+  if (typeof candidate === "undefined" || candidate === null) return undefined;
+  if (typeof candidate !== "string" || !candidate) {
+    throw new Error("Invalid layer name: expected a non-empty string");
+  }
+  return candidate;
+}
+
+function adobepyAfterEffectsAssignLayerName(layer, name) {
+  if (typeof name === "undefined") return;
+  try {
+    layer.name = name;
+  } catch (error) {
+    throw new Error("Failed to set After Effects layer name: " + (error && error.message ? error.message : String(error)));
+  }
+  if (String(adobepySafeValue(layer, "name") || "") !== name) {
+    throw new Error("After Effects layer name readback mismatch: expected " + name);
+  }
+}
+
+function adobepyAfterEffectsCenterPoint(comp, options) {
+  var raw = adobepySafeValue(options, "centerPoint");
+  if (typeof raw === "undefined" || raw === null) {
+    return [Number(comp.width) / 2, Number(comp.height) / 2];
+  }
+  if (!adobepyAfterEffectsIsArray(raw) || raw.length !== 2) {
+    throw new Error("Invalid centerPoint: expected [x, y]");
+  }
+  return [
+    adobepyAfterEffectsFiniteNumber(raw[0], "centerPoint[0]"),
+    adobepyAfterEffectsFiniteNumber(raw[1], "centerPoint[1]")
+  ];
+}
+
+function adobepyAfterEffectsCreateNullLayer(project, compKey, options) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  options = adobepyAfterEffectsLayerOptions(options, "createNull");
+  var name = adobepyAfterEffectsOptionalLayerName(options);
+  var duration = adobepySafeValue(options, "duration");
+  if (typeof duration !== "undefined" && duration !== null) {
+    duration = adobepyAfterEffectsFiniteNumber(duration, "duration");
+    if (duration <= 0) throw new Error("Invalid duration for After Effects null layer: " + duration);
+  } else {
+    duration = undefined;
+  }
+  if (!comp.layers || typeof comp.layers.addNull !== "function") {
+    throw new Error("After Effects LayerCollection.addNull unavailable");
+  }
+  var layer = typeof duration === "undefined" ? comp.layers.addNull() : comp.layers.addNull(duration);
+  if (!layer) throw new Error("After Effects LayerCollection.addNull returned no layer");
+  adobepyAfterEffectsAssignLayerName(layer, name);
+  return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsCreateCameraLayer(project, compKey, options) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  options = adobepyAfterEffectsLayerOptions(options, "createCamera");
+  var name = adobepyAfterEffectsOptionalLayerName(options);
+  if (typeof name === "undefined") name = "Camera";
+  var centerPoint = adobepyAfterEffectsCenterPoint(comp, options);
+  if (!comp.layers || typeof comp.layers.addCamera !== "function") {
+    throw new Error("After Effects LayerCollection.addCamera unavailable");
+  }
+  var layer = comp.layers.addCamera(name, centerPoint);
+  if (!layer) throw new Error("After Effects LayerCollection.addCamera returned no layer");
+  return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsCreateLightLayer(project, compKey, options) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  options = adobepyAfterEffectsLayerOptions(options, "createLight");
+  var name = adobepyAfterEffectsOptionalLayerName(options);
+  if (typeof name === "undefined") name = "Light";
+  var centerPoint = adobepyAfterEffectsCenterPoint(comp, options);
+  if (!comp.layers || typeof comp.layers.addLight !== "function") {
+    throw new Error("After Effects LayerCollection.addLight unavailable");
+  }
+  var layer = comp.layers.addLight(name, centerPoint);
+  if (!layer) throw new Error("After Effects LayerCollection.addLight returned no layer");
+  return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsCreateShapeLayer(project, compKey, options) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  options = adobepyAfterEffectsLayerOptions(options, "createShape");
+  var name = adobepyAfterEffectsOptionalLayerName(options);
+  if (!comp.layers || typeof comp.layers.addShape !== "function") {
+    throw new Error("After Effects LayerCollection.addShape unavailable");
+  }
+  var layer = comp.layers.addShape();
+  if (!layer) throw new Error("After Effects LayerCollection.addShape returned no layer");
+  adobepyAfterEffectsAssignLayerName(layer, name);
+  return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsSameLayer(first, second) {
+  if (first === second) return true;
+  var firstId = adobepySafeValue(first, "id");
+  var secondId = adobepySafeValue(second, "id");
+  return typeof firstId !== "undefined" && firstId !== null && String(firstId) === String(secondId);
+}
+
+function adobepyAfterEffectsSetLayerProperty(layer, name, value, applied) {
+  try {
+    layer[name] = value;
+  } catch (error) {
+    var message = "Failed to set After Effects layer property " + name + ": " + (error && error.message ? error.message : String(error));
+    if (applied && applied.length) message += " (already applied: " + applied.join(", ") + ")";
+    throw new Error(message);
+  }
+  if (applied) applied.push(name);
+}
+
+function adobepyAfterEffectsLayerWriteVerificationError(detail, applied) {
+  var names = applied && applied.length ? applied.join(", ") : "none";
+  return new Error(
+    detail +
+    " (already applied: " + names + "). Some properties may already have taken effect; re-query the layer by its stable id to inspect its current state before retrying."
+  );
+}
+
+function adobepyAfterEffectsUpdateLayer(project, compKey, layerKey, values) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  var layer = adobepyAfterEffectsRequireLayerById(comp, layerKey);
+  if (!values || typeof values !== "object" || adobepyAfterEffectsIsArray(values)) {
+    throw new Error("After Effects layer property updates must be an object");
+  }
+  var aliases = {
+    threeDLayer: "threeDLayer",
+    three_d_layer: "threeDLayer",
+    parent: "parent",
+    inPoint: "inPoint",
+    in_point: "inPoint",
+    outPoint: "outPoint",
+    out_point: "outPoint",
+    startTime: "startTime",
+    start_time: "startTime",
+    enabled: "enabled",
+    locked: "locked"
+  };
+  var updates = {};
+  var has = {};
+  for (var rawName in values) {
+    if (!Object.prototype.hasOwnProperty.call(values, rawName)) continue;
+    if (!Object.prototype.hasOwnProperty.call(aliases, rawName)) {
+      throw new Error("Unsupported or read-only After Effects layer property: " + rawName);
+    }
+    var canonical = aliases[rawName];
+    if (Object.prototype.hasOwnProperty.call(has, canonical)) {
+      throw new Error("Duplicate After Effects layer property: " + canonical);
+    }
+    has[canonical] = true;
+    updates[canonical] = values[rawName];
+  }
+  var planned = {};
+  var index;
+  var boolNames = ["threeDLayer", "enabled", "locked"];
+  for (index = 0; index < boolNames.length; index += 1) {
+    var boolName = boolNames[index];
+    if (!has[boolName]) continue;
+    if (typeof updates[boolName] !== "boolean") {
+      throw new Error("Invalid boolean value for After Effects layer property " + boolName);
+    }
+    if (boolName === "threeDLayer") {
+      var layerType = adobepyAfterEffectsLayerType(layer);
+      if (layerType === "camera" || layerType === "light") {
+        throw new Error("After Effects camera and light layers are always 3D; threeDLayer cannot be changed");
+      }
+      if (typeof adobepySafeValue(layer, "threeDLayer") === "undefined") {
+        throw new Error("After Effects layer does not support threeDLayer");
+      }
+    }
+    planned[boolName] = updates[boolName];
+  }
+  var timeNames = ["startTime", "inPoint", "outPoint"];
+  for (index = 0; index < timeNames.length; index += 1) {
+    var timeName = timeNames[index];
+    if (!has[timeName]) continue;
+    var timeValue = adobepyAfterEffectsFiniteNumber(updates[timeName], timeName);
+    if (timeValue < -10800 || timeValue > 10800) {
+      throw new Error("After Effects layer " + timeName + " out of range [-10800, 10800]: " + timeValue);
+    }
+    planned[timeName] = timeValue;
+  }
+  if (has.startTime || has.inPoint || has.outPoint) {
+    // startTime moves the layer endpoints by the same delta in After Effects, so
+    // project them before checking one-sided endpoint updates. This keeps the
+    // whole request rejectable before the first host write.
+    // Host values must already be finite numbers: never coerce null/strings.
+    var rawStartTime = adobepySafeValue(layer, "startTime");
+    var rawInPoint = adobepySafeValue(layer, "inPoint");
+    var rawOutPoint = adobepySafeValue(layer, "outPoint");
+    if (typeof rawStartTime !== "number" || !isFinite(rawStartTime) ||
+        typeof rawInPoint !== "number" || !isFinite(rawInPoint) ||
+        typeof rawOutPoint !== "number" || !isFinite(rawOutPoint)) {
+      throw new Error("After Effects layer timing values are not finite numbers; cannot preflight update");
+    }
+    var currentStartTime = rawStartTime;
+    var currentInPoint = rawInPoint;
+    var currentOutPoint = rawOutPoint;
+    var delta = has.startTime ? planned.startTime - currentStartTime : 0;
+    var projectedInPoint = currentInPoint + delta;
+    var projectedOutPoint = currentOutPoint + delta;
+    if (!isFinite(projectedInPoint) || !isFinite(projectedOutPoint)) {
+      throw new Error("After Effects projected layer endpoints are not finite; cannot preflight update");
+    }
+    var plannedInPoint = has.inPoint ? planned.inPoint : projectedInPoint;
+    var plannedOutPoint = has.outPoint ? planned.outPoint : projectedOutPoint;
+    if (has.inPoint && !(planned.inPoint < plannedOutPoint)) {
+      throw new Error("After Effects layer inPoint must be less than outPoint (" + planned.inPoint + " >= " + plannedOutPoint + ")");
+    }
+    if (has.outPoint && !(plannedInPoint < planned.outPoint)) {
+      throw new Error("After Effects layer outPoint must be greater than inPoint (" + planned.outPoint + " <= " + plannedInPoint + ")");
+    }
+    if (!has.inPoint && !has.outPoint && !(plannedInPoint < plannedOutPoint)) {
+      throw new Error("After Effects layer inPoint must be less than outPoint (" + plannedInPoint + " >= " + plannedOutPoint + ")");
+    }
+  }
+  if (has.parent) {
+    var parentRaw = updates.parent;
+    if (parentRaw === null) {
+      planned.parent = null;
+    } else {
+      if (typeof parentRaw !== "number" && typeof parentRaw !== "string") {
+        throw new Error("Invalid parent for After Effects layer: expected a layer key or null");
+      }
+      var parentCandidate = adobepyAfterEffectsFindLayerById(comp, parentRaw);
+      if (!parentCandidate) throw new Error("After Effects parent layer unavailable for stable id: " + String(parentRaw));
+      if (adobepyAfterEffectsSameLayer(parentCandidate, layer)) {
+        throw new Error("After Effects layer cannot be parented to itself");
+      }
+      var cursor = parentCandidate;
+      var depth = 0;
+      var maxDepth = Number(adobepySafeValue(comp, "numLayers") || 0) + 1;
+      while (cursor) {
+        if (adobepyAfterEffectsSameLayer(cursor, layer)) {
+          throw new Error("After Effects parent assignment would create a cycle");
+        }
+        cursor = adobepySafeValue(cursor, "parent");
+        depth += 1;
+        if (depth > maxDepth) throw new Error("After Effects layer parent hierarchy is too deep");
+      }
+      planned.parent = parentCandidate;
+    }
+  }
+  var currentLocked = adobepySafeValue(layer, "locked") === true;
+  if (currentLocked) {
+    var changesOtherThanLocked = false;
+    for (var updateName in has) {
+      if (Object.prototype.hasOwnProperty.call(has, updateName) && updateName !== "locked") {
+        changesOtherThanLocked = true;
+        break;
+      }
+    }
+    if (changesOtherThanLocked && !(has.locked && planned.locked === false)) {
+      throw new Error("After Effects layer is locked; pass locked: false in the same update to change other properties");
+    }
+  }
+  // Every value and target has been validated above. Apply writes only now so a
+  // rejected request cannot leave a partially updated layer behind.
+  var applied = [];
+  function applyLayerProperty(name, value) {
+    adobepyAfterEffectsSetLayerProperty(layer, name, value, applied);
+  }
+  if (has.locked && planned.locked === false) applyLayerProperty("locked", false);
+  if (has.startTime) applyLayerProperty("startTime", planned.startTime);
+  // After Effects extends outPoint when inPoint moves; write inPoint first, then the
+  // requested outPoint, so the final pair matches the request (also on large offsets).
+  if (has.inPoint && has.outPoint) {
+    applyLayerProperty("inPoint", planned.inPoint);
+    applyLayerProperty("outPoint", planned.outPoint);
+  } else if (has.inPoint) {
+    applyLayerProperty("inPoint", planned.inPoint);
+  } else if (has.outPoint) {
+    applyLayerProperty("outPoint", planned.outPoint);
+  }
+  if (has.parent) applyLayerProperty("parent", planned.parent);
+  if (has.threeDLayer) applyLayerProperty("threeDLayer", planned.threeDLayer);
+  if (has.enabled) applyLayerProperty("enabled", planned.enabled);
+  if (has.locked && planned.locked === true) applyLayerProperty("locked", true);
+  if (has.startTime || has.inPoint || has.outPoint) {
+    var rawFinalInPoint = adobepySafeValue(layer, "inPoint");
+    var rawFinalOutPoint = adobepySafeValue(layer, "outPoint");
+    if (typeof rawFinalInPoint !== "number" || !isFinite(rawFinalInPoint) ||
+        typeof rawFinalOutPoint !== "number" || !isFinite(rawFinalOutPoint) ||
+        rawFinalInPoint >= rawFinalOutPoint) {
+      throw adobepyAfterEffectsLayerWriteVerificationError("After Effects layer inPoint must be less than outPoint (" + String(rawFinalInPoint) + " >= " + String(rawFinalOutPoint) + ")", applied);
+    }
+  }
+  var tolerance = 1e-4;
+  var frameRate = Number(adobepySafeValue(comp, "frameRate"));
+  if (isFinite(frameRate) && frameRate > 0) tolerance = Math.max(tolerance, 0.5 / frameRate + 1e-4);
+  for (index = 0; index < timeNames.length; index += 1) {
+    var checkName = timeNames[index];
+    if (!has[checkName]) continue;
+    var rawActualTime = adobepySafeValue(layer, checkName);
+    if (typeof rawActualTime !== "number" || !isFinite(rawActualTime) || Math.abs(rawActualTime - planned[checkName]) > tolerance) {
+      throw adobepyAfterEffectsLayerWriteVerificationError("After Effects layer " + checkName + " readback mismatch: expected " + planned[checkName] + ", got " + String(rawActualTime), applied);
+    }
+  }
+  for (index = 0; index < boolNames.length; index += 1) {
+    var checkBool = boolNames[index];
+    if (!has[checkBool]) continue;
+    var actualBool = adobepySafeValue(layer, checkBool);
+    if (actualBool !== planned[checkBool]) {
+      throw adobepyAfterEffectsLayerWriteVerificationError("After Effects layer " + checkBool + " readback mismatch: expected " + planned[checkBool] + ", got " + actualBool, applied);
+    }
+  }
+  if (has.parent) {
+    var actualParent;
+    try {
+      actualParent = layer.parent;
+    } catch (parentReadError) {
+      throw adobepyAfterEffectsLayerWriteVerificationError(
+        "After Effects layer parent readback failed: " + (parentReadError && parentReadError.message ? parentReadError.message : String(parentReadError)),
+        applied
+      );
+    }
+    if (planned.parent === null) {
+      if (actualParent !== null && typeof actualParent !== "undefined") {
+        throw adobepyAfterEffectsLayerWriteVerificationError("After Effects layer parent readback mismatch: expected null", applied);
+      }
+    } else if (!adobepyAfterEffectsSameLayer(actualParent, planned.parent)) {
+      throw adobepyAfterEffectsLayerWriteVerificationError("After Effects layer parent readback mismatch", applied);
+    }
+  }
+  return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsDuplicateLayer(project, compKey, layerKey) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  var layer = adobepyAfterEffectsRequireLayerById(comp, layerKey);
+  if (typeof layer.duplicate !== "function") {
+    throw new Error("After Effects Layer.duplicate unavailable");
+  }
+  var copy = layer.duplicate();
+  if (!copy) throw new Error("After Effects Layer.duplicate returned no layer");
+  if (adobepyAfterEffectsSameLayer(copy, layer)) {
+    throw new Error("After Effects Layer.duplicate did not create a new layer");
+  }
+  return adobepyAfterEffectsLayer(copy, comp);
+}
+
+function adobepyAfterEffectsRemoveLayer(project, compKey, layerKey) {
+  var comp = adobepyAfterEffectsRequireComp(project, compKey);
+  var layer = adobepyAfterEffectsRequireLayerById(comp, layerKey);
+  if (typeof layer.remove !== "function") {
+    throw new Error("After Effects Layer.remove unavailable");
+  }
+  var before = Number(adobepySafeValue(comp, "numLayers"));
+  layer.remove();
+  var after = Number(adobepySafeValue(comp, "numLayers"));
+  if (!isFinite(before) || !isFinite(after) || after !== before - 1) {
+    throw new Error("After Effects layer removal did not take effect");
+  }
+  return true;
 }
 
 function adobepyAfterEffectsSetTransform(project, compKey, layerKey, values) {
@@ -726,15 +1119,41 @@ function adobepyAfterEffectsRequireLayer(comp, idOrName) {
   return layer;
 }
 
+function adobepyAfterEffectsFindLayerById(comp, layerId) {
+  if (!comp || layerId === null || typeof layerId === "undefined") return null;
+  if (typeof layerId !== "number" && typeof layerId !== "string") return null;
+  if (String(layerId) === "") return null;
+  var count = Number(adobepySafeValue(comp, "numLayers") || 0);
+  for (var index = 1; index <= count; index += 1) {
+    var candidate = comp.layer(index);
+    var candidateId = adobepySafeValue(candidate, "id");
+    if (candidateId !== null && typeof candidateId !== "undefined" && String(candidateId) === String(layerId)) return candidate;
+  }
+  return null;
+}
+
+function adobepyAfterEffectsRequireLayerById(comp, layerId) {
+  if (layerId === null || typeof layerId === "undefined" || String(layerId) === "") {
+    throw new Error("After Effects stable layer id required");
+  }
+  var layer = adobepyAfterEffectsFindLayerById(comp, layerId);
+  if (!layer) throw new Error("After Effects layer unavailable for stable id: " + String(layerId));
+  return layer;
+}
+
 function adobepyAfterEffectsLayer(layer, comp) {
   if (!layer) return null;
   var source = adobepySafeValue(layer, "source");
+  var parent = adobepySafeValue(layer, "parent");
   var layerType = adobepyAfterEffectsLayerType(layer);
+  var typeName = adobepyAfterEffectsLayerClassName(layer);
+  var threeDLayer = adobepySafeValue(layer, "threeDLayer");
+  if (typeof threeDLayer === "undefined" && (layerType === "camera" || layerType === "light")) threeDLayer = true;
   return {
     id: adobepySafeValue(layer, "id"),
     index: adobepyNumberOrNull(adobepySafeValue(layer, "index")),
     name: String(adobepySafeValue(layer, "name") || ""),
-    typeName: String(adobepySafeValue(layer, "typeName") || ""),
+    typeName: typeName,
     layerType: layerType,
     compId: adobepySafeValue(comp, "id"),
     sourceId: source ? adobepySafeValue(source, "id") : null,
@@ -745,6 +1164,10 @@ function adobepyAfterEffectsLayer(layer, comp) {
     locked: adobepyBooleanOrNull(adobepySafeValue(layer, "locked")),
     shy: adobepyBooleanOrNull(adobepySafeValue(layer, "shy")),
     isText: layerType === "text",
+    threeDLayer: adobepyBooleanOrNull(threeDLayer),
+    nullLayer: adobepyBooleanOrNull(adobepySafeValue(layer, "nullLayer")),
+    parentId: parent ? adobepySafeValue(parent, "id") : null,
+    parentName: parent ? String(adobepySafeValue(parent, "name") || "") : null,
     startTime: adobepyNumberOrNull(adobepySafeValue(layer, "startTime")),
     inPoint: adobepyNumberOrNull(adobepySafeValue(layer, "inPoint")),
     outPoint: adobepyNumberOrNull(adobepySafeValue(layer, "outPoint")),
@@ -753,12 +1176,29 @@ function adobepyAfterEffectsLayer(layer, comp) {
     height: adobepyNumberOrNull(adobepySafeValue(layer, "height")),
     hasVideo: adobepyBooleanOrNull(adobepySafeValue(layer, "hasVideo")),
     hasAudio: adobepyBooleanOrNull(adobepySafeValue(layer, "hasAudio")),
-    typename: layerType === "text" ? "TextLayer" : "Layer"
+    typename: layerType === "text" ? "TextLayer" : layerType === "camera" ? "CameraLayer" : layerType === "light" ? "LightLayer" : layerType === "shapelayer" ? "ShapeLayer" : "Layer"
   };
 }
 
+function adobepyAfterEffectsLayerClassName(layer) {
+  var declared = adobepySafeValue(layer, "typeName");
+  if (typeof declared === "string" && declared) return declared;
+  // ExtendScript Layer objects in After Effects 25.6 do not expose a usable
+  // typeName/typename string; their native constructor identifies the kind.
+  try {
+    if (typeof TextLayer !== "undefined" && layer instanceof TextLayer) return "TextLayer";
+    if (typeof CameraLayer !== "undefined" && layer instanceof CameraLayer) return "CameraLayer";
+    if (typeof LightLayer !== "undefined" && layer instanceof LightLayer) return "LightLayer";
+    if (typeof ShapeLayer !== "undefined" && layer instanceof ShapeLayer) return "ShapeLayer";
+    if (typeof AVLayer !== "undefined" && layer instanceof AVLayer) return "AVLayer";
+  } catch (error) {
+    // Fall through to the empty type; old mock objects may not provide constructors.
+  }
+  return "";
+}
+
 function adobepyAfterEffectsLayerType(layer) {
-  var typeName = String(adobepySafeValue(layer, "typeName") || "").toLowerCase();
+  var typeName = adobepyAfterEffectsLayerClassName(layer).toLowerCase();
   if (typeName.indexOf("text") >= 0 || adobepyAfterEffectsTextProperty(layer)) return "text";
   if (typeName.indexOf("camera") >= 0) return "camera";
   if (typeName.indexOf("light") >= 0) return "light";

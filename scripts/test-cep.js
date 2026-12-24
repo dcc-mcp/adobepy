@@ -420,6 +420,11 @@ function testExtendScriptDispatchers() {
     "ADBE Scale": { valueType: "ThreeD" },
   };
   const aeLayerMoves = [];
+  const aeCameraCalls = [];
+  const aeLightCalls = [];
+  let aeNextLayerId = 40;
+  let aeNullCount = 0;
+  let aeShapeCount = 0;
   function easeDimsFor(valueType) {
     if (valueType === "TwoD") return 2;
     if (valueType === "ThreeD") return 3;
@@ -502,6 +507,9 @@ function testExtendScriptDispatchers() {
     solo: false,
     locked: false,
     shy: false,
+    threeDLayer: false,
+    nullLayer: false,
+    parent: null,
     startTime: 0,
     inPoint: 0,
     outPoint: 12.5,
@@ -514,6 +522,8 @@ function testExtendScriptDispatchers() {
     moveToEnd() { aeLayerMoves.push(["moveToEnd", this.id]); },
     moveBefore(target) { aeLayerMoves.push(["moveBefore", this.id, target.id]); },
     moveAfter(target) { aeLayerMoves.push(["moveAfter", this.id, target.id]); },
+    duplicate() { return duplicateAeLayer(this); },
+    remove() { removeAeLayer(this); },
     property(name) {
       return {
         "ADBE Text Properties": aeTextGroup,
@@ -551,19 +561,74 @@ function testExtendScriptDispatchers() {
   };
   const aeItems = [aeComp, aeFootage, aeFolder];
   const aeLayers = [aeTextLayer, aePlateLayer];
-  function addAeLayer(layer) {
+  function duplicateAeLayer(layer) {
+    const copy = { ...layer, id: aeNextLayerId++, name: `${layer.name} 2` };
+    return addAeLayer(copy, true);
+  }
+  function removeAeLayer(layer) {
+    const position = aeLayers.indexOf(layer);
+    if (position < 0) throw new Error("After Effects layer unavailable");
+    aeLayers.splice(position, 1);
+    for (let index = 0; index < aeLayers.length; index += 1) aeLayers[index].index = index + 1;
+    aeComp.numLayers = aeLayers.length;
+  }
+  function defineAeLayerTiming(layer) {
+    let startTime = Number(layer.startTime) || 0;
+    let inPoint = Number(layer.inPoint) || 0;
+    let outPoint = typeof layer.outPoint === "number" ? layer.outPoint : aeComp.duration;
+    Object.defineProperty(layer, "startTime", {
+      enumerable: true,
+      configurable: true,
+      get() { return startTime; },
+      set(value) {
+        // After Effects shifts both endpoints by the startTime delta.
+        const delta = Number(value) - startTime;
+        startTime = Number(value);
+        inPoint += delta;
+        outPoint += delta;
+      },
+    });
+    Object.defineProperty(layer, "inPoint", {
+      enumerable: true,
+      configurable: true,
+      get() { return inPoint; },
+      set(value) {
+        const nextInPoint = Number(value);
+        const delta = nextInPoint - inPoint;
+        inPoint = nextInPoint;
+        // Native AE auto-extends outPoint when inPoint advances; the observed
+        // transition (1, 3, 3.5) --inPoint=4--> (1, 4, 5.5) is modeled here.
+        outPoint += 2 * delta;
+      },
+    });
+    Object.defineProperty(layer, "outPoint", {
+      enumerable: true,
+      configurable: true,
+      get() { return outPoint; },
+      set(value) { outPoint = Number(value); },
+    });
+  }
+  function addAeLayer(layer, preserveState = false) {
     layer.id ||= 10 + aeLayers.length + 1;
     layer.index = aeLayers.length + 1;
-    layer.selected = false;
-    layer.enabled = true;
-    layer.solo = false;
-    layer.locked = false;
-    layer.shy = false;
-    layer.startTime = 0;
-    layer.inPoint = 0;
-    layer.outPoint ||= aeComp.duration;
-    layer.stretch = 100;
-    layer.property ||= aeTextLayer.property;
+    if (!preserveState) {
+      layer.selected = false;
+      layer.enabled = true;
+      layer.solo = false;
+      layer.locked = false;
+      layer.shy = false;
+      layer.startTime = 0;
+      layer.inPoint = 0;
+      layer.outPoint ||= aeComp.duration;
+      layer.stretch = 100;
+    }
+    if (typeof layer.threeDLayer === "undefined") layer.threeDLayer = false;
+    if (typeof layer.nullLayer === "undefined") layer.nullLayer = false;
+    if (typeof layer.parent === "undefined") layer.parent = null;
+    layer.property ||= layer.typeName === "TextLayer" ? aeTextLayer.property : () => null;
+    layer.duplicate ||= aeTextLayer.duplicate;
+    layer.remove ||= aeTextLayer.remove;
+    defineAeLayerTiming(layer);
     aeLayers.push(layer);
     aeComp.numLayers = aeLayers.length;
     return layer;
@@ -664,6 +729,20 @@ function testExtendScriptDispatchers() {
     },
     add(item, duration) {
       return addAeLayer({ name: item.name, typeName: "AVLayer", source: item, duration, width: item.width, height: item.height, hasVideo: item.hasVideo, hasAudio: item.hasAudio });
+    },
+    addNull(duration) {
+      return addAeLayer({ name: `Null ${++aeNullCount}`, typeName: "AVLayer", nullLayer: true, width: 1920, height: 1080, hasVideo: true, hasAudio: false, outPoint: duration === undefined ? aeComp.duration : duration });
+    },
+    addCamera(name, centerPoint) {
+      aeCameraCalls.push({ name, centerPoint });
+      return addAeLayer({ name, typeName: "CameraLayer", threeDLayer: true, width: 1920, height: 1080, hasVideo: false, hasAudio: false, centerPoint });
+    },
+    addLight(name, centerPoint) {
+      aeLightCalls.push({ name, centerPoint });
+      return addAeLayer({ name, typeName: "LightLayer", threeDLayer: true, width: 1920, height: 1080, hasVideo: false, hasAudio: false, centerPoint });
+    },
+    addShape() {
+      return addAeLayer({ name: `Shape Layer ${++aeShapeCount}`, typeName: "ShapeLayer", hasVideo: true, hasAudio: false });
     },
   };
   const aeProject = {
@@ -963,6 +1042,610 @@ function testExtendScriptDispatchers() {
   assert.strictEqual(dispatch(ae, "ae_queue_notify", "renderQueue", "setQueueNotify", [true]).result.queueNotify, true);
   assert.strictEqual(dispatch(ae, "ae_raw", "raw", "evalExtendScript", ["app.version"]).result, "24.4.1");
   assert.strictEqual(dispatch(ae, "ae_missing", "layer", "getActive").error.code, -32601);
+  // B1 layer creation primitives return readback data for type and key fields.
+  const aeNull = dispatch(ae, "ae_create_null", "layer", "createNull", [1, { name: "Controller", duration: 5 }]).result;
+  assert.strictEqual(aeNull.name, "Controller");
+  assert.strictEqual(aeNull.typeName, "AVLayer");
+  assert.strictEqual(aeNull.typename, "Layer");
+  assert.strictEqual(aeNull.nullLayer, true);
+  assert.strictEqual(aeNull.threeDLayer, false);
+  assert.strictEqual(aeNull.outPoint, 5);
+  assert.strictEqual(aeNull.enabled, true);
+  assert.strictEqual(aeNull.locked, false);
+  assert.strictEqual(aeNull.parentId, null);
+  assert.strictEqual(aeNull.parentName, null);
+  const aeNullDefault = dispatch(ae, "ae_create_null_default", "layer", "createNull", [1]).result;
+  assert.strictEqual(aeNullDefault.name, "Null 2");
+  assert.strictEqual(aeNullDefault.nullLayer, true);
+  assert.strictEqual(aeNullDefault.outPoint, 12.5);
+  const aeCamera = dispatch(ae, "ae_create_camera", "layer", "createCamera", [1]).result;
+  assert.strictEqual(aeCamera.name, "Camera");
+  assert.strictEqual(aeCamera.typeName, "CameraLayer");
+  assert.strictEqual(aeCamera.typename, "CameraLayer");
+  assert.strictEqual(aeCamera.layerType, "camera");
+  assert.strictEqual(aeCamera.threeDLayer, true);
+  assert.deepStrictEqual(normalizeVmValue(aeCameraCalls[0]), { name: "Camera", centerPoint: [960, 540] });
+  const aeLight = dispatch(ae, "ae_create_light", "layer", "createLight", [1, { name: "Key", centerPoint: [100, 200] }]).result;
+  assert.strictEqual(aeLight.name, "Key");
+  assert.strictEqual(aeLight.typeName, "LightLayer");
+  assert.strictEqual(aeLight.typename, "LightLayer");
+  assert.strictEqual(aeLight.layerType, "light");
+  assert.strictEqual(aeLight.threeDLayer, true);
+  assert.deepStrictEqual(normalizeVmValue(aeLightCalls[0]), { name: "Key", centerPoint: [100, 200] });
+  const aeShape = dispatch(ae, "ae_create_shape", "layer", "createShape", [1, { name: "FX Shape" }]).result;
+  assert.strictEqual(aeShape.name, "FX Shape");
+  assert.strictEqual(aeShape.typeName, "ShapeLayer");
+  assert.strictEqual(aeShape.typename, "ShapeLayer");
+  assert.strictEqual(aeShape.layerType, "shapelayer");
+  assert.strictEqual(aeShape.threeDLayer, false);
+  const aeShapeDefault = dispatch(ae, "ae_create_shape_default", "layer", "createShape", [1]).result;
+  assert.strictEqual(aeShapeDefault.name, "Shape Layer 2");
+  assert.strictEqual(aeShapeDefault.typeName, "ShapeLayer");
+  // Real After Effects 25.6 layers have no usable typeName/typename strings; the
+  // host classes are still distinguishable through their native prototypes.
+  const aeHostClasses = loadDispatcher(afterEffectsDispatcherPath, {
+    AVLayer: function AVLayer() {},
+    CameraLayer: function CameraLayer() {},
+    LightLayer: function LightLayer() {},
+    ShapeLayer: function ShapeLayer() {},
+    TextLayer: function TextLayer() {},
+  });
+  for (const [className, layerType, threeD] of [
+    ["AVLayer", "avlayer", undefined],
+    ["CameraLayer", "camera", true],
+    ["LightLayer", "light", true],
+    ["ShapeLayer", "shapelayer", false],
+    ["TextLayer", "text", undefined],
+  ]) {
+    const layer = new aeHostClasses[className]();
+    layer.id = 101;
+    layer.name = `Host ${className}`;
+    layer.typeName = undefined;
+    layer.typename = undefined;
+    if (threeD !== undefined) layer.threeDLayer = undefined;
+    const readback = JSON.parse(JSON.stringify(aeHostClasses.adobepyAfterEffectsLayer(layer, { id: 1 })));
+    assert.strictEqual(readback.typeName, className);
+    assert.strictEqual(readback.layerType, layerType);
+    if (layerType === "camera" || layerType === "light") assert.strictEqual(readback.threeDLayer, true);
+  }
+  const aeLayerCountBeforeInvalid = aeComp.numLayers;
+  assert.match(dispatch(ae, "ae_bad_null_duration", "layer", "createNull", [1, { duration: 0 }]).error.message, /duration/);
+  assert.match(dispatch(ae, "ae_bad_null_name", "layer", "createNull", [1, { name: "" }]).error.message, /name/);
+  assert.match(dispatch(ae, "ae_bad_camera_options", "layer", "createCamera", [1, "bad"]).error.message, /options/);
+  assert.match(dispatch(ae, "ae_bad_camera_point", "layer", "createCamera", [1, { centerPoint: [1, 2, 3] }]).error.message, /centerPoint/);
+  assert.strictEqual(aeCameraCalls.length, 1);
+  assert.match(dispatch(ae, "ae_bad_light_point", "layer", "createLight", [1, { centerPoint: [1, "x"] }]).error.message, /centerPoint/);
+  assert.strictEqual(aeLightCalls.length, 1);
+  assert.strictEqual(aeComp.numLayers, aeLayerCountBeforeInvalid);
+  // Missing host methods fail clearly before any layer is created.
+  const aeOriginalAddShape = aeComp.layers.addShape;
+  aeComp.layers.addShape = undefined;
+  assert.match(dispatch(ae, "ae_missing_add_shape", "layer", "createShape", [1]).error.message, /LayerCollection\.addShape unavailable/);
+  aeComp.layers.addShape = aeOriginalAddShape;
+  const aeOriginalAddCamera = aeComp.layers.addCamera;
+  aeComp.layers.addCamera = undefined;
+  assert.match(dispatch(ae, "ae_missing_add_camera", "layer", "createCamera", [1]).error.message, /LayerCollection\.addCamera unavailable/);
+  aeComp.layers.addCamera = aeOriginalAddCamera;
+  assert.match(dispatch(ae, "ae_bad_create_comp", "layer", "createNull", [999, {}]).error.message, /composition unavailable/);
+  assert.strictEqual(aeComp.numLayers, aeLayerCountBeforeInvalid);
+  // A multi-property update validates everything before writing and reads back.
+  const aeUpdatedNull = dispatch(ae, "ae_update_null", "layer", "updateLayer", [1, aeNull.id, {
+    threeDLayer: true, parent: aeShape.id, inPoint: 1, outPoint: 6, startTime: 0.5, enabled: false, locked: true,
+  }]).result;
+  assert.strictEqual(aeUpdatedNull.threeDLayer, true);
+  assert.strictEqual(aeUpdatedNull.parentId, aeShape.id);
+  assert.strictEqual(aeUpdatedNull.parentName, "FX Shape");
+  assert.strictEqual(aeUpdatedNull.inPoint, 1);
+  assert.strictEqual(aeUpdatedNull.outPoint, 6);
+  assert.strictEqual(aeUpdatedNull.startTime, 0.5);
+  assert.strictEqual(aeUpdatedNull.enabled, false);
+  assert.strictEqual(aeUpdatedNull.locked, true);
+  const aeReadNull = dispatch(ae, "ae_read_null", "layer", "getById", [1, aeNull.id]).result;
+  assert.strictEqual(aeReadNull.parentId, aeShape.id);
+  assert.strictEqual(aeReadNull.parentName, "FX Shape");
+  assert.strictEqual(aeReadNull.threeDLayer, true);
+  const aeUnboundNull = dispatch(ae, "ae_unbind_null", "layer", "updateLayer", [1, aeNull.id, { parent: null, locked: false }]).result;
+  assert.strictEqual(aeUnboundNull.parentId, null);
+  assert.strictEqual(aeUnboundNull.parentName, null);
+  assert.strictEqual(aeUnboundNull.locked, false);
+  const aeSnakeNull = dispatch(ae, "ae_snake_null", "layer", "updateLayer", [1, aeNull.id, {
+    three_d_layer: false, in_point: 2, out_point: 4, start_time: 1,
+  }]).result;
+  assert.strictEqual(aeSnakeNull.threeDLayer, false);
+  assert.strictEqual(aeSnakeNull.inPoint, 2);
+  assert.strictEqual(aeSnakeNull.outPoint, 4);
+  assert.strictEqual(aeSnakeNull.startTime, 1);
+  const aeNullStateBefore = JSON.stringify(dispatch(ae, "ae_read_null_before", "layer", "getById", [1, aeNull.id]).result);
+  const aeRejectedUpdates = [
+    ["ae_bad_bool", { enabled: false, locked: "yes" }, /boolean value for After Effects layer property locked/],
+    ["ae_bad_unknown", { enabled: false, id: 99 }, /Unsupported or read-only After Effects layer property: id/],
+    ["ae_bad_readonly", { enabled: false, typeName: "Other" }, /Unsupported or read-only After Effects layer property: typeName/],
+    ["ae_bad_constructor", { enabled: false, constructor: 123 }, /Unsupported or read-only After Effects layer property: constructor/],
+    ["ae_bad_to_string", { enabled: false, toString: "x" }, /Unsupported or read-only After Effects layer property: toString/],
+    ["ae_bad_has_own_property", { enabled: false, hasOwnProperty: 1 }, /Unsupported or read-only After Effects layer property: hasOwnProperty/],
+    ["ae_bad_value_of", { enabled: false, valueOf: 1 }, /Unsupported or read-only After Effects layer property: valueOf/],
+    ["ae_bad_index", { enabled: false, index: 1 }, /Unsupported or read-only After Effects layer property: index/],
+    ["ae_bad_duplicate_key", { enabled: false, startTime: 1, start_time: 2 }, /Duplicate After Effects layer property: startTime/],
+    ["ae_bad_parent", { enabled: false, parent: 99999 }, /parent layer unavailable/],
+    ["ae_bad_parent_type", { enabled: false, parent: true }, /Invalid parent for After Effects layer/],
+    ["ae_bad_self_parent", { enabled: false, parent: aeNull.id }, /cannot be parented to itself/],
+    ["ae_bad_time_range", { enabled: false, inPoint: 20000 }, /out of range/],
+    ["ae_bad_start_range", { enabled: false, startTime: 10801 }, /out of range/],
+    ["ae_bad_out_low", { enabled: false, outPoint: -10801 }, /out of range/],
+    ["ae_bad_time_type", { enabled: false, startTime: "x" }, /Invalid numeric value/],
+    ["ae_bad_time_order", { enabled: false, inPoint: 7, outPoint: 6 }, /inPoint must be less than outPoint/],
+    ["ae_bad_in_point", { enabled: false, inPoint: 5 }, /inPoint must be less than outPoint/],
+    ["ae_bad_out_point", { enabled: false, outPoint: 2 }, /outPoint must be greater than inPoint/],
+  ];
+  for (const [id, values, pattern] of aeRejectedUpdates) {
+    const rejected = dispatch(ae, id, "layer", "updateLayer", [1, aeNull.id, values]);
+    assert.strictEqual(rejected.error && rejected.error.code, -32004, `${id} must fail`);
+    assert.match(rejected.error.message, pattern);
+  }
+  assert.match(dispatch(ae, "ae_bad_update_values", "layer", "updateLayer", [1, aeNull.id, "bad"]).error.message, /must be an object/);
+  assert.match(dispatch(ae, "ae_bad_update_missing", "layer", "updateLayer", [1, aeNull.id]).error.message, /must be an object/);
+  assert.match(dispatch(ae, "ae_bad_update_layer", "layer", "updateLayer", [1, 99999, { enabled: false }]).error.message, /layer unavailable/);
+  const aeProtoPayload = JSON.parse('{"__proto__": 123, "enabled": false}');
+  let aeProtoError = null;
+  try {
+    ae.adobepyAfterEffectsUpdateLayer(aeProject, 1, aeNull.id, aeProtoPayload);
+  } catch (error) {
+    aeProtoError = error;
+  }
+  assert.ok(aeProtoError, "own __proto__ property must be rejected");
+  assert.match(String(aeProtoError.message || aeProtoError), /Unsupported or read-only After Effects layer property: __proto__/);
+  assert.strictEqual(JSON.stringify(dispatch(ae, "ae_read_null_after", "layer", "getById", [1, aeNull.id]).result), aeNullStateBefore, "rejected updates must not change any layer field");
+  // Parent cycles and camera/light 3D switches are rejected without writes.
+  const aeCycleA = aeNullDefault;
+  const aeCycleB = dispatch(ae, "ae_cycle_b", "layer", "createNull", [1, { name: "Cycle B" }]).result;
+  assert.strictEqual(dispatch(ae, "ae_cycle_parent", "layer", "updateLayer", [1, aeCycleA.id, { parent: aeCycleB.id }]).result.parentId, aeCycleB.id);
+  const aeCycleRejected = dispatch(ae, "ae_cycle_reject", "layer", "updateLayer", [1, aeCycleB.id, { parent: aeCycleA.id }]);
+  assert.strictEqual(aeCycleRejected.error.code, -32004);
+  assert.match(aeCycleRejected.error.message, /cycle/i);
+  assert.strictEqual(dispatch(ae, "ae_cycle_read", "layer", "getById", [1, aeCycleB.id]).result.parentId, null);
+  const aeCameraBefore = JSON.stringify(dispatch(ae, "ae_read_camera", "layer", "getById", [1, aeCamera.id]).result);
+  const aeCamera3d = dispatch(ae, "ae_camera_3d", "layer", "updateLayer", [1, aeCamera.id, { threeDLayer: false }]);
+  assert.strictEqual(aeCamera3d.error.code, -32004);
+  assert.match(aeCamera3d.error.message, /always 3D/);
+  assert.strictEqual(JSON.stringify(dispatch(ae, "ae_read_camera_after", "layer", "getById", [1, aeCamera.id]).result), aeCameraBefore);
+  const aeLight3d = dispatch(ae, "ae_light_3d", "layer", "updateLayer", [1, aeLight.id, { threeDLayer: false }]);
+  assert.match(aeLight3d.error.message, /always 3D/);
+  // Host write failures and silently ignored writes must be reported as errors.
+  const aeRejectLayer = dispatch(ae, "ae_create_reject_layer", "layer", "createNull", [1, { name: "Reject Write" }]).result;
+  const aeRejectHostLayer = aeLayers.find((layer) => layer.id === aeRejectLayer.id);
+  Object.defineProperty(aeRejectHostLayer, "locked", {
+    configurable: true,
+    get() { return false; },
+    set() { throw new Error("simulated host rejection"); },
+  });
+  const aeRejectResult = dispatch(ae, "ae_reject_write", "layer", "updateLayer", [1, aeRejectLayer.id, { locked: true }]);
+  assert.strictEqual(aeRejectResult.error.code, -32004);
+  assert.match(aeRejectResult.error.message, /Failed to set After Effects layer property locked: simulated host rejection/);
+  delete aeRejectHostLayer.locked;
+  aeRejectHostLayer.locked = false;
+  const aePartialLayer = dispatch(ae, "ae_create_partial_layer", "layer", "createNull", [1, { name: "Partial Write" }]).result;
+  const aePartialHostLayer = aeLayers.find((layer) => layer.id === aePartialLayer.id);
+  Object.defineProperty(aePartialHostLayer, "locked", {
+    configurable: true,
+    get() { return false; },
+    set() { throw new Error("simulated late failure"); },
+  });
+  const aePartialResult = dispatch(ae, "ae_partial_write", "layer", "updateLayer", [1, aePartialLayer.id, { enabled: false, locked: true }]);
+  assert.strictEqual(aePartialResult.error.code, -32004);
+  assert.match(aePartialResult.error.message, /simulated late failure/);
+  assert.match(aePartialResult.error.message, /already applied: enabled/);
+  assert.strictEqual(aePartialHostLayer.enabled, false);
+  delete aePartialHostLayer.locked;
+  aePartialHostLayer.locked = false;
+  const aeSilentLayer = dispatch(ae, "ae_create_silent_layer", "layer", "createNull", [1, { name: "Silent Ignore" }]).result;
+  const aeSilentHostLayer = aeLayers.find((layer) => layer.id === aeSilentLayer.id);
+  Object.defineProperty(aeSilentHostLayer, "enabled", {
+    configurable: true,
+    get() { return true; },
+    set() { /* Simulate a host that silently ignores the write. */ },
+  });
+  const aeSilentResult = dispatch(ae, "ae_silent_write", "layer", "updateLayer", [1, aeSilentLayer.id, { enabled: false }]);
+  assert.strictEqual(aeSilentResult.error.code, -32004);
+  assert.match(aeSilentResult.error.message, /enabled readback mismatch/);
+  assert.match(aeSilentResult.error.message, /\(already applied: enabled\)/);
+  assert.match(aeSilentResult.error.message, /Some properties may already have taken effect/);
+  assert.match(aeSilentResult.error.message, /re-query the layer by its stable id to inspect its current state before retrying/);
+  delete aeSilentHostLayer.enabled;
+  aeSilentHostLayer.enabled = true;
+  // A batch that writes a real property before a later verification failure reports both.
+  const aeBatchLayer = dispatch(ae, "ae_create_batch_layer", "layer", "createNull", [1, { name: "Batch Verify" }]).result;
+  const aeBatchHostLayer = aeLayers.find((layer) => layer.id === aeBatchLayer.id);
+  Object.defineProperty(aeBatchHostLayer, "enabled", {
+    configurable: true,
+    get() { return true; },
+    set() { /* Simulate a host that silently ignores the write. */ },
+  });
+  const aeBatchResult = dispatch(ae, "ae_batch_readback_failure", "layer", "updateLayer", [1, aeBatchLayer.id, { threeDLayer: true, enabled: false }]);
+  assert.strictEqual(aeBatchResult.error.code, -32004);
+  assert.strictEqual(aeBatchHostLayer.threeDLayer, true);
+  assert.match(aeBatchResult.error.message, /enabled readback mismatch: expected false, got true/);
+  assert.match(aeBatchResult.error.message, /\(already applied: threeDLayer, enabled\)/);
+  assert.match(aeBatchResult.error.message, /Some properties may already have taken effect/);
+  assert.match(aeBatchResult.error.message, /re-query the layer by its stable id to inspect its current state before retrying/);
+  // Time readback failures use the same applied-properties guidance.
+  const aeTimeSilentLayer = dispatch(ae, "ae_create_time_silent", "layer", "createNull", [1, { name: "Time Silent" }]).result;
+  const aeTimeSilentHostLayer = aeLayers.find((layer) => layer.id === aeTimeSilentLayer.id);
+  Object.defineProperty(aeTimeSilentHostLayer, "startTime", {
+    configurable: true,
+    enumerable: true,
+    get() { return 0; },
+    set() { /* Simulate a host that silently ignores the write. */ },
+  });
+  const aeTimeSilentResult = dispatch(ae, "ae_time_readback_failure", "layer", "updateLayer", [1, aeTimeSilentLayer.id, { startTime: 1 }]);
+  assert.strictEqual(aeTimeSilentResult.error.code, -32004);
+  assert.match(aeTimeSilentResult.error.message, /startTime readback mismatch: expected 1, got 0/);
+  assert.match(aeTimeSilentResult.error.message, /\(already applied: startTime\)/);
+  assert.match(aeTimeSilentResult.error.message, /Some properties may already have taken effect/);
+  assert.match(aeTimeSilentResult.error.message, /re-query the layer by its stable id to inspect its current state before retrying/);
+  // Both parent verification branches name the parent property and report applied writes.
+  const aeParentSilentLayer = dispatch(ae, "ae_create_parent_silent", "layer", "createNull", [1, { name: "Parent Silent" }]).result;
+  const aeParentSilentHostLayer = aeLayers.find((layer) => layer.id === aeParentSilentLayer.id);
+  const aeShapeHostLayer = aeLayers.find((layer) => layer.id === aeShape.id);
+  Object.defineProperty(aeParentSilentHostLayer, "parent", {
+    configurable: true,
+    enumerable: true,
+    get() { return aeShapeHostLayer; },
+    set() { /* Simulate a host that silently ignores the write. */ },
+  });
+  const aeParentNullResult = dispatch(ae, "ae_parent_null_readback_failure", "layer", "updateLayer", [1, aeParentSilentLayer.id, { parent: null }]);
+  assert.strictEqual(aeParentNullResult.error.code, -32004);
+  assert.match(aeParentNullResult.error.message, /parent readback mismatch: expected null/);
+  assert.match(aeParentNullResult.error.message, /\(already applied: parent\)/);
+  assert.match(aeParentNullResult.error.message, /Some properties may already have taken effect/);
+  const aeParentMismatchResult = dispatch(ae, "ae_parent_readback_failure", "layer", "updateLayer", [1, aeParentSilentLayer.id, { parent: aeLight.id }]);
+  assert.strictEqual(aeParentMismatchResult.error.code, -32004);
+  assert.match(aeParentMismatchResult.error.message, /After Effects layer parent readback mismatch \(already applied: parent\)/);
+  assert.match(aeParentMismatchResult.error.message, /re-query the layer by its stable id to inspect its current state before retrying/);
+  // Duplicate and remove return the new layer or confirm the layer count changed.
+  const aeCopiedNull = dispatch(ae, "ae_duplicate_null", "layer", "duplicate", [1, aeNull.id]).result;
+  assert.notStrictEqual(aeCopiedNull.id, aeNull.id);
+  assert.strictEqual(aeCopiedNull.name, "Controller 2");
+  assert.strictEqual(aeCopiedNull.threeDLayer, false);
+  assert.strictEqual(aeCopiedNull.inPoint, 2);
+  assert.strictEqual(aeCopiedNull.outPoint, 4);
+  assert.ok(aeLayers.some((layer) => layer.id === aeCopiedNull.id));
+  const aeCountBeforeRemove = aeComp.numLayers;
+  assert.strictEqual(dispatch(ae, "ae_remove_copy", "layer", "remove", [1, aeCopiedNull.id]).result, true);
+  assert.strictEqual(aeComp.numLayers, aeCountBeforeRemove - 1);
+  assert.ok(!aeLayers.some((layer) => layer.id === aeCopiedNull.id));
+  assert.match(dispatch(ae, "ae_remove_copy_again", "layer", "remove", [1, aeCopiedNull.id]).error.message, /layer unavailable/);
+  assert.match(dispatch(ae, "ae_duplicate_missing_layer", "layer", "duplicate", [1, 99999]).error.message, /layer unavailable/);
+  const aeStuckLayer = dispatch(ae, "ae_create_stuck_layer", "layer", "createNull", [1, { name: "Stuck" }]).result;
+  const aeStuckHostLayer = aeLayers.find((layer) => layer.id === aeStuckLayer.id);
+  const aeOriginalRemove = aeStuckHostLayer.remove;
+  aeStuckHostLayer.remove = undefined;
+  assert.match(dispatch(ae, "ae_remove_missing", "layer", "remove", [1, aeStuckLayer.id]).error.message, /Layer\.remove unavailable/);
+  aeStuckHostLayer.remove = function () {};
+  assert.match(dispatch(ae, "ae_remove_stuck", "layer", "remove", [1, aeStuckLayer.id]).error.message, /removal did not take effect/);
+  aeStuckHostLayer.remove = aeOriginalRemove;
+  const aeCameraHostLayer = aeLayers.find((layer) => layer.id === aeCamera.id);
+  const aeSavedDuplicate = aeCameraHostLayer.duplicate;
+  aeCameraHostLayer.duplicate = undefined;
+  assert.match(dispatch(ae, "ae_duplicate_missing", "layer", "duplicate", [1, aeCamera.id]).error.message, /Layer\.duplicate unavailable/);
+  aeCameraHostLayer.duplicate = aeSavedDuplicate;
+  assert.strictEqual(aeComp.numLayers, aeLayers.length);
+
+  // B1 review follow-up: create options only default for undefined/null.
+  const aeLayerCountBeforeBadOptions = aeComp.numLayers;
+  const aeCameraCallsBeforeBadOptions = aeCameraCalls.length;
+  const aeLightCallsBeforeBadOptions = aeLightCalls.length;
+  for (const method of ["createNull", "createCamera", "createLight", "createShape"]) {
+    for (const badOptions of [false, 0, ""]) {
+      const bad = dispatch(ae, `ae_bad_${method}_options`, "layer", method, [1, badOptions]);
+      assert.strictEqual(bad.error && bad.error.code, -32004, `${method} must reject ${JSON.stringify(badOptions)} options`);
+      assert.match(bad.error.message, /options must be an object/);
+    }
+  }
+  assert.strictEqual(aeComp.numLayers, aeLayerCountBeforeBadOptions);
+  assert.strictEqual(aeCameraCalls.length, aeCameraCallsBeforeBadOptions);
+  assert.strictEqual(aeLightCalls.length, aeLightCallsBeforeBadOptions);
+  assert.strictEqual(dispatch(ae, "ae_null_options_create", "layer", "createNull", [1, null]).result.nullLayer, true);
+  // B1 review follow-up: projected endpoints make startTime + one-sided bounds atomic.
+  const aeProjected = dispatch(ae, "ae_create_projected", "layer", "createNull", [1, { name: "Projected Timing", duration: 5 }]).result;
+  const aeReadProjected = () => dispatch(ae, "ae_read_projected", "layer", "getById", [1, aeProjected.id]).result;
+  const aeProjectedBefore = JSON.stringify(aeReadProjected());
+  const aeProjectedInvalidTiming = [
+    ["ae_projected_late_in", { startTime: 1, inPoint: 7 }, /inPoint must be less than outPoint/],
+    ["ae_projected_early_out", { startTime: 1, outPoint: 0.5 }, /outPoint must be greater than inPoint/],
+    ["ae_projected_in_boundary", { startTime: 1, inPoint: 6 }, /inPoint must be less than outPoint/],
+    ["ae_projected_out_boundary", { startTime: 1, outPoint: 1 }, /outPoint must be greater than inPoint/],
+    ["ae_projected_negative_in", { startTime: -1, inPoint: 5 }, /inPoint must be less than outPoint/],
+    ["ae_projected_negative_out", { startTime: -1, outPoint: -1.5 }, /outPoint must be greater than inPoint/],
+    ["ae_projected_null_in", { startTime: 1, inPoint: null }, /Invalid numeric value/],
+    ["ae_projected_null_out", { startTime: 1, outPoint: null }, /Invalid numeric value/],
+  ];
+  for (const [id, values, pattern] of aeProjectedInvalidTiming) {
+    const rejected = dispatch(ae, id, "layer", "updateLayer", [1, aeProjected.id, values]);
+    assert.strictEqual(rejected.error && rejected.error.code, -32004, `${id} must fail`);
+    assert.match(rejected.error.message, pattern);
+  }
+  const aeDirectUpdateError = (values) => {
+    try {
+      ae.adobepyAfterEffectsUpdateLayer(aeProject, 1, aeProjected.id, values);
+      return null;
+    } catch (error) {
+      return error;
+    }
+  };
+  for (const [field, value] of [["startTime", Infinity], ["inPoint", NaN], ["outPoint", -Infinity]]) {
+    const directError = aeDirectUpdateError({ [field]: value });
+    assert.ok(directError, `${field} non-finite input must throw`);
+    assert.match(String(directError.message || directError), new RegExp(`Invalid numeric value for ${field}`));
+  }
+  assert.strictEqual(JSON.stringify(aeReadProjected()), aeProjectedBefore, "invalid projected timing must not write anything");
+  const aeProjectedOut = dispatch(ae, "ae_projected_valid_out", "layer", "updateLayer", [1, aeProjected.id, { startTime: 1, outPoint: 4 }]).result;
+  assert.strictEqual(aeProjectedOut.startTime, 1);
+  assert.strictEqual(aeProjectedOut.inPoint, 1);
+  assert.strictEqual(aeProjectedOut.outPoint, 4);
+  const aeProjectedIn = dispatch(ae, "ae_projected_valid_in", "layer", "updateLayer", [1, aeProjected.id, { startTime: 0, inPoint: 0.5 }]).result;
+  assert.strictEqual(aeProjectedIn.startTime, 0);
+  assert.strictEqual(aeProjectedIn.inPoint, 0.5);
+  // Setting inPoint auto-extends outPoint in native AE; only the requested side is asserted.
+  assert.strictEqual(aeProjectedIn.outPoint, 4);
+  const aeProjectedBoth = dispatch(ae, "ae_projected_valid_both", "layer", "updateLayer", [1, aeProjected.id, { startTime: 0.25, inPoint: 1.5, outPoint: 2.5 }]).result;
+  assert.strictEqual(aeProjectedBoth.startTime, 0.25);
+  assert.strictEqual(aeProjectedBoth.inPoint, 1.5);
+  assert.strictEqual(aeProjectedBoth.outPoint, 2.5);
+  assert.strictEqual(JSON.stringify(aeReadProjected()), JSON.stringify(aeProjectedBoth));
+  const aeMalformedLayer = dispatch(ae, "ae_create_malformed_timing", "layer", "createNull", [1, { name: "Malformed Timing" }]).result;
+  const aeMalformedHost = aeLayers.find((layer) => layer.id === aeMalformedLayer.id);
+  Object.defineProperty(aeMalformedHost, "inPoint", { configurable: true, enumerable: true, get() { return Number.NaN; }, set() {} });
+  const aeMalformedStartBefore = aeMalformedHost.startTime;
+  const aeMalformedResult = dispatch(ae, "ae_projected_unreadable", "layer", "updateLayer", [1, aeMalformedLayer.id, { startTime: 1, enabled: false }]);
+  assert.strictEqual(aeMalformedResult.error.code, -32004);
+  assert.match(aeMalformedResult.error.message, /not finite/);
+  assert.strictEqual(aeMalformedHost.startTime, aeMalformedStartBefore);
+  assert.strictEqual(aeMalformedHost.enabled, true);
+  Object.defineProperty(aeMalformedHost, "inPoint", { configurable: true, enumerable: true, get() { return 0; }, set() {} });
+  Object.defineProperty(aeMalformedHost, "outPoint", { configurable: true, enumerable: true, get() { throw new Error("outPoint read failed"); }, set() {} });
+  const aeMalformedThrowing = dispatch(ae, "ae_projected_throwing", "layer", "updateLayer", [1, aeMalformedLayer.id, { outPoint: 2, enabled: false }]);
+  assert.strictEqual(aeMalformedThrowing.error.code, -32004);
+  assert.match(aeMalformedThrowing.error.message, /not finite/);
+  assert.strictEqual(aeMalformedHost.enabled, true);
+  // B1 follow-up: host timing reads are strict numbers (no null/string coercion).
+  const aeRawHostCases = [
+    ["null_in", "inPoint", null],
+    ["string_out", "outPoint", "4"],
+    ["undefined_start", "startTime", undefined],
+    ["boolean_in", "inPoint", true],
+    ["nan_out", "outPoint", Number.NaN],
+  ];
+  for (const [label, property, brokenValue] of aeRawHostCases) {
+    const brokenLayer = dispatch(ae, `ae_create_raw_${label}`, "layer", "createNull", [1, { name: `Raw ${label}` }]).result;
+    const brokenHost = aeLayers.find((layer) => layer.id === brokenLayer.id);
+    Object.defineProperty(brokenHost, "inPoint", { configurable: true, enumerable: true, get() { return 1; }, set() {} });
+    Object.defineProperty(brokenHost, "outPoint", { configurable: true, enumerable: true, get() { return 5; }, set() {} });
+    Object.defineProperty(brokenHost, "startTime", { configurable: true, enumerable: true, get() { return 0; }, set() {} });
+    Object.defineProperty(brokenHost, property, { configurable: true, enumerable: true, get() { return brokenValue; }, set() {} });
+    const brokenEnabledBefore = brokenHost.enabled;
+    const brokenOutBefore = brokenHost.outPoint;
+    const rejectedRaw = dispatch(ae, `ae_raw_${label}`, "layer", "updateLayer", [1, brokenLayer.id, { outPoint: 4, enabled: false }]);
+    assert.strictEqual(rejectedRaw.error && rejectedRaw.error.code, -32004, `${label} must be rejected`);
+    assert.match(rejectedRaw.error.message, /not finite numbers/);
+    assert.strictEqual(brokenHost.enabled, brokenEnabledBefore, `${label} must not change enabled`);
+    assert.strictEqual(brokenHost.outPoint, brokenOutBefore, `${label} must not change outPoint`);
+  }
+  // PR #144 CodeRabbit followup (mock-only): reject null post-write timing readback instead of coercing Number(null) to 0, while keeping numeric 0 valid.
+  for (const [label, timingKey] of [["post_null_start", "startTime"], ["post_null_in", "inPoint"]]) {
+    const nullPostLayer = dispatch(ae, `ae_create_${label}`, "layer", "createNull", [1, { name: `NullPost ${label}` }]).result;
+    const nullPostHost = aeLayers.find((layer) => layer.id === nullPostLayer.id);
+    let postState = { startTime: 1, inPoint: 1, outPoint: 5 };
+    for (const k of ["startTime", "inPoint", "outPoint"]) {
+      Object.defineProperty(nullPostHost, k, {
+        configurable: true,
+        enumerable: true,
+        get() { return postState[k]; },
+        set(value) { postState[k] = k === timingKey ? null : value; },
+      });
+    }
+    const nullPostRes = dispatch(ae, `ae_${label}`, "layer", "updateLayer", [1, nullPostLayer.id, { [timingKey]: 0 }]);
+    assert.strictEqual(nullPostRes.error && nullPostRes.error.code, -32004, `${label} must reject null readback`);
+    assert.match(nullPostRes.error.message, new RegExp(`already applied: ${timingKey}`));
+  }
+  const zeroPostLayer = dispatch(ae, "ae_create_zero_post", "layer", "createNull", [1, { name: "ZeroPost" }]).result;
+  const zeroPostRes = dispatch(ae, "ae_zero_post", "layer", "updateLayer", [1, zeroPostLayer.id, { startTime: 0, inPoint: 0 }]);
+  assert.strictEqual(zeroPostRes.result.startTime, 0);
+  assert.strictEqual(zeroPostRes.result.inPoint, 0);
+  // PR #144 CodeRabbit followup (mock-only): do not swallow a throwing parent getter on post-write verification; keep null/undefined valid.
+  const parentTargetLayer = dispatch(ae, "ae_create_parent_target", "layer", "createNull", [1, { name: "ParentTarget" }]).result;
+  const parentTargetHost = aeLayers.find((layer) => layer.id === parentTargetLayer.id);
+  for (const [label, requestedParent] of [["unparent_throw", null], ["parent_throw", parentTargetLayer.id]]) {
+    const childLayer = dispatch(ae, `ae_create_${label}`, "layer", "createNull", [1, { name: `Child ${label}` }]).result;
+    const childHost = aeLayers.find((layer) => layer.id === childLayer.id);
+    let throwParent = false;
+    Object.defineProperty(childHost, "parent", {
+      configurable: true,
+      enumerable: true,
+      get() { if (throwParent) throw new Error("parent getter failed"); return requestedParent === null ? parentTargetHost : null; },
+      set() { throwParent = true; },
+    });
+    const parentErrRes = dispatch(ae, `ae_${label}`, "layer", "updateLayer", [1, childLayer.id, { parent: requestedParent }]);
+    assert.strictEqual(parentErrRes.error && parentErrRes.error.code, -32004, `${label} must reject throwing parent getter`);
+    assert.match(parentErrRes.error.message, /parent readback failed: parent getter failed/);
+    assert.match(parentErrRes.error.message, /already applied: parent/);
+  }
+  for (const [label, emptyParent] of [["unparent_null", null], ["unparent_undefined", undefined]]) {
+    const emptyLayer = dispatch(ae, `ae_create_${label}`, "layer", "createNull", [1, { name: `Empty ${label}` }]).result;
+    const emptyHost = aeLayers.find((layer) => layer.id === emptyLayer.id);
+    let currentParent = parentTargetHost;
+    Object.defineProperty(emptyHost, "parent", {
+      configurable: true,
+      enumerable: true,
+      get() { return currentParent; },
+      set() { currentParent = emptyParent; },
+    });
+    const emptyRes = dispatch(ae, `ae_${label}`, "layer", "updateLayer", [1, emptyLayer.id, { parent: null }]);
+    assert.strictEqual(emptyRes.result.parentId, null);
+  }
+  // B1 follow-up: dual endpoints write inPoint before outPoint, matching native AE auto-extension.
+  const aeTransferHost = addAeLayer({
+    name: "Dual Response Transfer", typeName: "AVLayer", id: 980, nullLayer: true,
+    startTime: 1, inPoint: 3, outPoint: 3.5, enabled: true, locked: false,
+  }, true);
+  const aeTransferWrites = [];
+  for (const timingKey of ["inPoint", "outPoint"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(aeTransferHost, timingKey);
+    Object.defineProperty(aeTransferHost, timingKey, {
+      configurable: true,
+      enumerable: true,
+      get: descriptor.get,
+      set(value) { aeTransferWrites.push([timingKey, value]); descriptor.set.call(this, value); },
+    });
+  }
+  const aeTransferResult = dispatch(ae, "ae_dual_endpoint_in_then_out", "layer", "updateLayer", [1, 980, { inPoint: 4, outPoint: 6 }]).result;
+  assert.strictEqual(aeTransferResult.startTime, 1);
+  assert.strictEqual(aeTransferResult.inPoint, 4);
+  assert.strictEqual(aeTransferResult.outPoint, 6);
+  assert.deepStrictEqual(aeTransferWrites, [["inPoint", 4], ["outPoint", 6]]);
+  const aeTransferLockedHost = addAeLayer({
+    name: "Dual Locked Transfer", typeName: "AVLayer", id: 981, nullLayer: true,
+    startTime: 1, inPoint: 3, outPoint: 3.5, enabled: true, locked: true,
+  }, true);
+  let aeTransferLockedState = true;
+  const aeTransferLockedWrites = [];
+  Object.defineProperty(aeTransferLockedHost, "locked", {
+    configurable: true,
+    enumerable: true,
+    get() { return aeTransferLockedState; },
+    set(value) { aeTransferLockedWrites.push(["locked", value]); aeTransferLockedState = value; },
+  });
+  for (const timingKey of ["inPoint", "outPoint"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(aeTransferLockedHost, timingKey);
+    Object.defineProperty(aeTransferLockedHost, timingKey, {
+      configurable: true,
+      enumerable: true,
+      get: descriptor.get,
+      set(value) { aeTransferLockedWrites.push([timingKey, value]); descriptor.set.call(this, value); },
+    });
+  }
+  const aeTransferLockedResult = dispatch(ae, "ae_dual_endpoint_locked", "layer", "updateLayer", [1, 981, { locked: false, inPoint: 4, outPoint: 6 }]).result;
+  assert.strictEqual(aeTransferLockedResult.locked, false);
+  assert.strictEqual(aeTransferLockedResult.inPoint, 4);
+  assert.strictEqual(aeTransferLockedResult.outPoint, 6);
+  assert.deepStrictEqual(aeTransferLockedWrites, [["locked", false], ["inPoint", 4], ["outPoint", 6]]);
+  // Host endpoints may exceed the raw input range when AE extends them natively.
+  const aeHighStart = dispatch(ae, "ae_create_high_start", "layer", "createNull", [1, { name: "High Start", duration: 5 }]).result;
+  const aeHighStartResult = dispatch(ae, "ae_high_start_10800", "layer", "updateLayer", [1, aeHighStart.id, { startTime: 10800 }]).result;
+  assert.strictEqual(aeHighStartResult.startTime, 10800);
+  assert.strictEqual(aeHighStartResult.inPoint, 10800);
+  assert.strictEqual(aeHighStartResult.outPoint, 10805);
+  const aeHighCombo = dispatch(ae, "ae_create_high_combo", "layer", "createNull", [1, { name: "High Combo", duration: 5 }]).result;
+  const aeHighComboResult = dispatch(ae, "ae_high_combo", "layer", "updateLayer", [1, aeHighCombo.id, { startTime: 10799, inPoint: 10799.5, outPoint: 10800 }]).result;
+  assert.strictEqual(aeHighComboResult.startTime, 10799);
+  assert.strictEqual(aeHighComboResult.inPoint, 10799.5);
+  assert.strictEqual(aeHighComboResult.outPoint, 10800);
+  const aeLowBoundary = dispatch(ae, "ae_create_low_boundary", "layer", "createNull", [1, { name: "Low Boundary", duration: 5 }]).result;
+  const aeLowBoundaryResult = dispatch(ae, "ae_low_boundary", "layer", "updateLayer", [1, aeLowBoundary.id, { inPoint: -10800, outPoint: -10799 }]).result;
+  assert.strictEqual(aeLowBoundaryResult.inPoint, -10800);
+  assert.strictEqual(aeLowBoundaryResult.outPoint, -10799);
+  // B1 review follow-up: locked layers need an explicit unlock and ordered writes.
+  const aeLockLayer = dispatch(ae, "ae_create_lock_layer", "layer", "createNull", [1, { name: "Lock Order" }]).result;
+  const aeLockHost = aeLayers.find((layer) => layer.id === aeLockLayer.id);
+  let aeLockState = false;
+  let aeLockEnabled = true;
+  const aeLockWrites = [];
+  Object.defineProperty(aeLockHost, "locked", {
+    configurable: true,
+    enumerable: true,
+    get() { return aeLockState; },
+    set(value) { aeLockWrites.push(["locked", value]); aeLockState = value; },
+  });
+  Object.defineProperty(aeLockHost, "enabled", {
+    configurable: true,
+    enumerable: true,
+    get() { return aeLockEnabled; },
+    set(value) { aeLockWrites.push(["enabled", value]); aeLockEnabled = value; },
+  });
+  const aeLockedResult = dispatch(ae, "ae_lock_with_enabled", "layer", "updateLayer", [1, aeLockLayer.id, { enabled: false, locked: true }]).result;
+  assert.strictEqual(aeLockedResult.locked, true);
+  assert.strictEqual(aeLockedResult.enabled, false);
+  assert.deepStrictEqual(aeLockWrites, [["enabled", false], ["locked", true]]);
+  aeLockWrites.length = 0;
+  const aeLockRejected = dispatch(ae, "ae_locked_without_unlock", "layer", "updateLayer", [1, aeLockLayer.id, { enabled: true, threeDLayer: true }]);
+  assert.strictEqual(aeLockRejected.error.code, -32004);
+  assert.match(aeLockRejected.error.message, /layer is locked/);
+  assert.match(aeLockRejected.error.message, /locked: false/);
+  assert.deepStrictEqual(aeLockWrites, []);
+  assert.strictEqual(aeLockEnabled, false);
+  assert.strictEqual(aeLockState, true);
+  const aeLockExplicitTrueRejected = dispatch(ae, "ae_locked_explicit_true", "layer", "updateLayer", [1, aeLockLayer.id, { enabled: true, locked: true }]);
+  assert.strictEqual(aeLockExplicitTrueRejected.error.code, -32004);
+  assert.match(aeLockExplicitTrueRejected.error.message, /layer is locked/);
+  assert.deepStrictEqual(aeLockWrites, []);
+  const aeUnlockedResult = dispatch(ae, "ae_unlock_with_enabled", "layer", "updateLayer", [1, aeLockLayer.id, { locked: false, enabled: true }]).result;
+  assert.strictEqual(aeUnlockedResult.locked, false);
+  assert.strictEqual(aeUnlockedResult.enabled, true);
+  assert.deepStrictEqual(aeLockWrites, [["locked", false], ["enabled", true]]);
+  aeLockState = true;
+  aeLockEnabled = true;
+  aeLockWrites.length = 0;
+  const aeLockBadTiming = dispatch(ae, "ae_unlock_invalid_timing", "layer", "updateLayer", [1, aeLockLayer.id, { locked: false, startTime: 1, outPoint: 0.5 }]);
+  assert.strictEqual(aeLockBadTiming.error.code, -32004);
+  assert.match(aeLockBadTiming.error.message, /outPoint must be greater than inPoint/);
+  assert.deepStrictEqual(aeLockWrites, []);
+  assert.strictEqual(aeLockState, true);
+  aeLockWrites.length = 0;
+  const aeLockRangeRejected = dispatch(ae, "ae_unlock_out_of_range", "layer", "updateLayer", [1, aeLockLayer.id, { locked: false, outPoint: 10801 }]);
+  assert.strictEqual(aeLockRangeRejected.error.code, -32004);
+  assert.match(aeLockRangeRejected.error.message, /out of range/);
+  assert.deepStrictEqual(aeLockWrites, []);
+  assert.strictEqual(aeLockState, true);
+  // B1 review follow-up: stale stable IDs, index/name collisions, and expired parents.
+  const aeSnapshotLayers = () => JSON.stringify(dispatch(ae, "ae_snapshot_layers", "layer", "getLayers", [1]).result);
+  let aeStaleId = aeLayers.length + 5;
+  while (aeLayers.some((layer) => String(layer.id) === String(aeStaleId))) aeStaleId += 1;
+  addAeLayer({ name: "Stale Victim", typeName: "AVLayer", id: aeStaleId, nullLayer: true });
+  const aeIndexTrap = addAeLayer({ name: "Index Trap", typeName: "AVLayer", id: 900, nullLayer: true });
+  while (aeLayers.length < aeStaleId + 1) {
+    addAeLayer({ name: `Collision Filler ${aeLayers.length}`, typeName: "AVLayer", id: 1000 + aeLayers.length, nullLayer: true });
+  }
+  const aeTrapPosition = aeLayers.indexOf(aeIndexTrap);
+  aeLayers.splice(aeTrapPosition, 1);
+  aeLayers.splice(aeStaleId, 0, aeIndexTrap);
+  aeLayers.forEach((layer, index) => { layer.index = index + 1; });
+  aeComp.numLayers = aeLayers.length;
+  assert.strictEqual(aeIndexTrap.index, aeStaleId + 1);
+  assert.strictEqual(dispatch(ae, "ae_remove_stale_victim", "layer", "remove", [1, aeStaleId]).result, true);
+  assert.ok(!aeLayers.some((layer) => layer.id === aeStaleId));
+  assert.strictEqual(aeIndexTrap.index, aeStaleId);
+  addAeLayer({ name: "Old Parent", typeName: "AVLayer", id: 950, nullLayer: true });
+  addAeLayer({ name: "Old Child", typeName: "AVLayer", id: 951, nullLayer: true });
+  assert.strictEqual(dispatch(ae, "ae_remove_stale_parent", "layer", "remove", [1, 950]).result, true);
+  const aeAfterStaleRemoval = aeSnapshotLayers();
+  const aeStaleChecks = [
+    ["remove", [1, aeStaleId], /layer unavailable/],
+    ["remove", [1, String(aeStaleId)], /layer unavailable/],
+    ["updateLayer", [1, aeStaleId, { enabled: false, locked: false }], /layer unavailable/],
+    ["duplicate", [1, aeStaleId], /layer unavailable/],
+    ["updateLayer", [1, 951, { parent: aeStaleId, enabled: false, locked: false }], /parent layer unavailable/],
+    ["updateLayer", [1, 951, { parent: 950, enabled: false, locked: false }], /parent layer unavailable/],
+  ];
+  for (const [method, args, pattern] of aeStaleChecks) {
+    const rejected = dispatch(ae, `ae_stale_${method}`, "layer", method, args);
+    assert.strictEqual(rejected.error && rejected.error.code, -32004, `stale ${method} must fail`);
+    assert.match(rejected.error.message, pattern);
+    assert.strictEqual(aeSnapshotLayers(), aeAfterStaleRemoval, `stale ${method} must not change any layer`);
+  }
+  const aeNameStaleId = 970;
+  addAeLayer({ name: "Name Victim", typeName: "AVLayer", id: aeNameStaleId, nullLayer: true });
+  addAeLayer({ name: String(aeNameStaleId), typeName: "AVLayer", id: 971, nullLayer: true });
+  assert.strictEqual(dispatch(ae, "ae_remove_name_victim", "layer", "remove", [1, aeNameStaleId]).result, true);
+  const aeAfterNameRemoval = aeSnapshotLayers();
+  const aeNameStale = dispatch(ae, "ae_stale_name_update", "layer", "updateLayer", [1, aeNameStaleId, { enabled: false }]);
+  assert.strictEqual(aeNameStale.error.code, -32004);
+  assert.match(aeNameStale.error.message, /layer unavailable/);
+  assert.strictEqual(aeSnapshotLayers(), aeAfterNameRemoval);
+  const aeTrapUpdate = dispatch(ae, "ae_update_index_trap_by_id", "layer", "updateLayer", [1, 900, { enabled: false }]);
+  assert.strictEqual(aeTrapUpdate.result.id, 900);
+  assert.strictEqual(aeTrapUpdate.result.index, aeStaleId);
+  assert.strictEqual(aeTrapUpdate.result.enabled, false);
+  assert.strictEqual(dispatch(ae, "ae_get_by_name_fallback", "layer", "getById", [1, "Index Trap"]).result.id, 900);
+  assert.strictEqual(aeComp.numLayers, aeLayers.length);
 
   const aeAppRef = dispatch(ae, "ae_dom_app", "dom", "root", ["app"]).result;
   const aeProjectRef = dispatch(ae, "ae_dom_project", "dom", "root", ["project"]).result;
