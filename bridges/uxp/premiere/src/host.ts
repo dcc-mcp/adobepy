@@ -84,7 +84,7 @@ export const premiereAdapter: HostAdapter = {
           "overwriteProjectItemWithOptions"
         ],
         track: ["getClips"],
-        clip: ["getSelected"],
+        clip: ["getSelected", "setRange", "move", "clone", "remove"],
         projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath"],
         bin: ["create"],
         marker: ["getMarkers", "create"],
@@ -121,6 +121,10 @@ export const premiereAdapter: HostAdapter = {
     }
     if (request.namespace === "track" && request.method === "getClips") return trackClips(request);
     if (request.namespace === "clip" && request.method === "getSelected") return selectedClips(await requireSequence(request.args?.[0]));
+    if (request.namespace === "clip" && request.method === "setRange") return setClipRange(request);
+    if (request.namespace === "clip" && request.method === "move") return moveClip(request);
+    if (request.namespace === "clip" && request.method === "clone") return cloneClip(request);
+    if (request.namespace === "clip" && request.method === "remove") return removeClip(request);
     if (request.namespace === "projectItem" && request.method === "getChildren") return projectItemChildren(request);
     if (request.namespace === "projectItem" && request.method === "getSelected") return selectedProjectItems();
     if (request.namespace === "projectItem" && request.method === "findByMediaPath") return projectItemsByMediaPath(request);
@@ -171,13 +175,17 @@ async function projectSequences(project: unknown): Promise<unknown[]> {
   return await collectionItems(sequences, true);
 }
 
-async function checkSaveTarget(project: unknown) {
+async function checkActiveProjectIdentity(project: unknown, action: string) {
   const before = await readProjectIdentity(project);
   const current = await activeProject();
   if (!current || (current !== project && (await readProjectIdentity(current)).key !== before.key)) {
-    throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Active Premiere project changed before save");
+    throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, `Active Premiere project changed before ${action}`);
   }
   return before;
+}
+
+async function checkSaveTarget(project: unknown) {
+  return await checkActiveProjectIdentity(project, "save");
 }
 
 async function saveProject(request: RpcRequest) {
@@ -433,6 +441,1531 @@ async function editProjectItem(request: RpcRequest, overwrite: boolean) {
       marksRestored: ranged,
       ...readback
     };
+  });
+}
+
+// ---- Single-clip timeline edits: setRange / move / clone / remove ----
+
+type ClipMediaType = "video" | "audio";
+
+interface DerivedClipLocator {
+  sequenceId: string;
+  mediaType: ClipMediaType;
+  trackIndex: number;
+  clipIndex: number;
+}
+
+interface ClipReferenceClaims {
+  id?: string | number;
+  idSource?: "native" | "derived";
+  projectItemId?: string;
+  sequenceId?: string;
+  mediaType?: ClipMediaType;
+  trackIndex?: number;
+  clipIndex?: number;
+  name?: string;
+  mediaPath?: string;
+  timeClaims: Array<[string, unknown]>;
+}
+
+interface ClipTarget {
+  clip: unknown;
+  track: unknown;
+  mediaType: ClipMediaType;
+  trackIndex: number;
+  clipIndex: number;
+}
+
+type ClipSnapshot = Awaited<ReturnType<typeof serializeClip>>;
+
+function clipIdentityMismatch(message: string): never {
+  throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, message);
+}
+
+function clipIdentityStale(message: string): never {
+  throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_STALE, message);
+}
+
+function clipIdentityAmbiguous(message: string): never {
+  throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_AMBIGUOUS, message);
+}
+
+function clipIdentityUnavailable(message: string): never {
+  throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_UNAVAILABLE, message);
+}
+
+interface AliasEntry {
+  name: string;
+  value: unknown;
+}
+
+function aliasEntries(payload: unknown, names: readonly string[]): AliasEntry[] {
+  const entries: AliasEntry[] = [];
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    const value = property(payload, name);
+    if (value !== undefined && value !== null) entries.push({ name, value });
+  }
+  return entries;
+}
+
+function sameScalarAlias(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (isObject(a) && isObject(b)) {
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
+  }
+  if (a === undefined || a === null || b === undefined || b === null) return false;
+  return String(a) === String(b);
+}
+
+function sameCaseInsensitiveStringAlias(a: unknown, b: unknown): boolean {
+  return typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+}
+
+function sameTimeAlias(a: unknown, b: unknown): boolean {
+  const left = clipTickCount(a);
+  const right = clipTickCount(b);
+  return left !== undefined && right !== undefined && left === right;
+}
+
+function sameIntegerAlias(a: unknown, b: unknown): boolean {
+  const left = asNumber(a);
+  const right = asNumber(b);
+  return left !== undefined && right !== undefined && left === right;
+}
+
+function sameBooleanAlias(a: unknown, b: unknown): boolean {
+  const left = booleanValue(a);
+  return left !== undefined && left === booleanValue(b);
+}
+
+function agreeAliases(
+  payload: unknown,
+  names: readonly string[],
+  label: string,
+  same: (a: unknown, b: unknown) => boolean
+): unknown {
+  const entries = aliasEntries(payload, names);
+  if (!entries.length) return undefined;
+  for (let index = 1; index < entries.length; index += 1) {
+    if (!same(entries[0].value, entries[index].value)) {
+      unavailable(`Premiere ${label}: conflicting values for ${entries[0].name} and ${entries[index].name}`);
+    }
+  }
+  return entries[0].value;
+}
+
+function clipScalarClaim(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && value.length > 0) return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  unavailable(label);
+}
+
+function clipNonNegativeIntegerClaim(value: unknown, label: string): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = asNumber(value);
+  if (parsed === undefined || !Number.isInteger(parsed) || parsed < 0) unavailable(label);
+  return parsed;
+}
+
+function clipInteger(value: unknown, label: string, fallback?: number): number {
+  if (value === undefined) {
+    if (fallback !== undefined) return fallback;
+    unavailable(label);
+  }
+  const parsed = asNumber(value);
+  if (parsed === undefined || !Number.isInteger(parsed)) unavailable(label);
+  return parsed;
+}
+
+function clipMediaTypeClaim(value: unknown): ClipMediaType | undefined {
+  if (value === undefined) return undefined;
+  const text = asString(value)?.toLowerCase();
+  if (text !== "video" && text !== "audio") unavailable("Premiere clip reference media type (video or audio)");
+  return text;
+}
+
+function optionalBooleanField(payload: unknown, names: string[], fallback: boolean, label: string): boolean {
+  const value = agreeAliases(payload, names, label, sameBooleanAlias);
+  if (value === undefined) return fallback;
+  const parsed = booleanValue(value);
+  if (parsed === undefined) unavailable(label);
+  return parsed;
+}
+
+function parseClipReference(ref: unknown): ClipReferenceClaims {
+  if (typeof ref === "string" || (typeof ref === "number" && Number.isFinite(ref))) {
+    if (typeof ref === "string" && ref.length === 0) unavailable("Premiere clip id");
+    return { id: ref, timeClaims: [] };
+  }
+  if (!isObject(ref) || Array.isArray(ref)) unavailable("Premiere clip reference");
+  const idValue = firstDefined(ref, "id");
+  let id: string | number | undefined;
+  if (idValue !== undefined) {
+    if (typeof idValue === "string" && idValue.length > 0) id = idValue;
+    else if (typeof idValue === "number" && Number.isFinite(idValue)) id = idValue;
+    else unavailable("Premiere clip id");
+  }
+  let idSource: "native" | "derived" | undefined;
+  const idSourceValue = agreeAliases(ref, ["idSource", "id_source"], "clip reference idSource", sameCaseInsensitiveStringAlias);
+  if (idSourceValue !== undefined) {
+    const parsed = asString(idSourceValue)?.toLowerCase();
+    if (parsed !== "native" && parsed !== "derived") unavailable("Premiere clip idSource (native or derived)");
+    idSource = parsed;
+  }
+  if (idSource !== undefined && id === undefined) unavailable("Premiere clip idSource without a clip id");
+  const nameValue = firstDefined(ref, "name");
+  if (nameValue !== undefined && typeof nameValue !== "string") unavailable("Premiere clip reference name");
+  const mediaPathValue = agreeAliases(ref, ["mediaPath", "media_path"], "clip reference mediaPath", sameScalarAlias);
+  if (mediaPathValue !== undefined && typeof mediaPathValue !== "string") unavailable("Premiere clip reference mediaPath");
+  const timeClaims: Array<[string, unknown]> = [];
+  for (const [key, snake] of [
+    ["start", "start"],
+    ["end", "end"],
+    ["inPoint", "in_point"],
+    ["outPoint", "out_point"],
+    ["duration", "duration"]
+  ] as const) {
+    const value = agreeAliases(ref, [key, snake], `clip reference ${key}`, sameTimeAlias);
+    if (value !== undefined) timeClaims.push([key, value]);
+  }
+  return {
+    id,
+    idSource,
+    projectItemId: clipScalarClaim(agreeAliases(ref, ["projectItemId", "project_item_id"], "clip reference projectItemId", sameScalarAlias), "Premiere clip projectItemId"),
+    sequenceId: clipScalarClaim(agreeAliases(ref, ["sequenceId", "sequence_id", "parentSequenceId", "parent_sequence_id"], "clip reference sequenceId", sameScalarAlias), "Premiere clip sequenceId"),
+    mediaType: clipMediaTypeClaim(agreeAliases(ref, ["mediaType", "media_type"], "clip reference mediaType", sameCaseInsensitiveStringAlias)),
+    trackIndex: clipNonNegativeIntegerClaim(agreeAliases(ref, ["track", "trackIndex", "track_index"], "clip reference track", sameIntegerAlias), "Premiere clip reference track (non-negative integer)"),
+    clipIndex: clipNonNegativeIntegerClaim(agreeAliases(ref, ["index", "clipIndex", "clip_index"], "clip reference index", sameIntegerAlias), "Premiere clip reference index (non-negative integer)"),
+    name: nameValue as string | undefined,
+    mediaPath: mediaPathValue as string | undefined,
+    timeClaims
+  };
+}
+
+function sequenceIdentityStrings(sequence: unknown): string[] {
+  const values = [
+    property(sequence, "id"),
+    property(sequence, "guid"),
+    property(sequence, "sequenceId"),
+    property(sequence, "sequenceID")
+  ];
+  const result: string[] = [];
+  for (const value of values) {
+    const serialized = serializeId(value);
+    if (serialized !== undefined && String(serialized).length > 0) result.push(String(serialized));
+  }
+  return result;
+}
+
+function parseDerivedClipLocator(id: string): DerivedClipLocator | undefined {
+  const parts = id.split("/");
+  if (parts.length < 4) return undefined;
+  const mediaText = parts[parts.length - 3].toLowerCase();
+  if (mediaText !== "video" && mediaText !== "audio") return undefined;
+  const trackText = parts[parts.length - 2];
+  const clipText = parts[parts.length - 1];
+  if (!/^\d+$/.test(trackText) || !/^\d+$/.test(clipText)) return undefined;
+  const trackIndex = Number(trackText);
+  const clipIndex = Number(clipText);
+  if (!Number.isSafeInteger(trackIndex) || !Number.isSafeInteger(clipIndex)) return undefined;
+  const sequenceId = parts.slice(0, parts.length - 3).join("/");
+  if (!sequenceId) return undefined;
+  return { sequenceId, mediaType: mediaText, trackIndex, clipIndex };
+}
+
+function clipTickCount(value: unknown): bigint | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? BigInt(Math.round(value * TICKS_PER_SECOND)) : undefined;
+  }
+  if (typeof value === "string") return /^-?\d+$/.test(value) ? BigInt(value) : undefined;
+  if (!isObject(value)) return undefined;
+  const ticks = asString(property(value, "ticks"));
+  if (ticks !== undefined && /^-?\d+$/.test(ticks)) return BigInt(ticks);
+  const seconds = asNumber(property(value, "seconds"));
+  if (seconds !== undefined && Number.isFinite(seconds)) return BigInt(Math.round(seconds * TICKS_PER_SECOND));
+  return undefined;
+}
+
+function clipTimeTicks(value: unknown, label: string, allowNegative: boolean): bigint {
+  const ticks = clipTickCount(value);
+  if (ticks === undefined) unavailable(`${label} (seconds or {ticks})`);
+  if (!allowNegative && ticks < BigInt(0)) unavailable(`${label} (must not be negative)`);
+  return ticks;
+}
+
+async function clipAtPosition(sequence: unknown, mediaType: ClipMediaType, trackIndex: number, clipIndex: number): Promise<ClipTarget> {
+  const tracks = await sequenceTracks(sequence, mediaType);
+  const track = tracks[trackIndex];
+  if (!track) {
+    clipIdentityStale(`Premiere clip track ${trackIndex} (${mediaType}) is not present in the parent sequence; the clip reference may be stale`);
+  }
+  const clips = await trackClipObjects(track);
+  const clip = clips[clipIndex];
+  if (!clip) {
+    clipIdentityStale(`Premiere clip ${mediaType}/${trackIndex}/${clipIndex} is not present in the parent sequence; the clip reference may be stale`);
+  }
+  return { clip, track, mediaType, trackIndex, clipIndex };
+}
+
+async function findClipByNativeId(sequence: unknown, nativeId: string): Promise<ClipTarget> {
+  let found: ClipTarget | undefined;
+  for (const mediaType of ["video", "audio"] as const) {
+    const tracks = await sequenceTracks(sequence, mediaType);
+    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex += 1) {
+      const clips = await trackClipObjects(tracks[trackIndex]);
+      for (let clipIndex = 0; clipIndex < clips.length; clipIndex += 1) {
+        const clip = clips[clipIndex];
+        const candidate = serializeId(property(clip, "id") ?? property(clip, "nodeId") ?? property(clip, "nodeID"));
+        if (candidate === undefined || String(candidate) !== nativeId) continue;
+        if (found) clipIdentityAmbiguous(`Premiere clip id ${nativeId} matches more than one clip in the parent sequence`);
+        found = { clip, track: tracks[trackIndex], mediaType, trackIndex, clipIndex };
+      }
+    }
+  }
+  if (!found) clipIdentityMismatch(`Premiere clip ${nativeId} was not found in the parent sequence`);
+  return found;
+}
+
+async function resolveClipTarget(sequence: unknown, ref: unknown) {
+  const claims = parseClipReference(ref);
+  const sequenceIds = sequenceIdentityStrings(sequence);
+  if (claims.sequenceId !== undefined && !sequenceIds.includes(claims.sequenceId)) {
+    clipIdentityMismatch(`Premiere clip reference belongs to sequence ${claims.sequenceId}, not the parent sequence`);
+  }
+  const idText = claims.id === undefined ? undefined : String(claims.id);
+  let derived: DerivedClipLocator | undefined;
+  if (idText !== undefined && claims.idSource !== "native") derived = parseDerivedClipLocator(idText);
+  if (claims.idSource === "derived" && !derived) {
+    unavailable("Premiere clip reference id is not a derived clip locator");
+  }
+  const nativeReference = idText !== undefined && !derived;
+  if (!nativeReference) {
+    // Derived ids and locators only name a position. A write must carry a full range fingerprint:
+    // the media identity, the media inPoint/outPoint range and the sequence start/end range, all
+    // convertible to comparable ticks. A same-media clip can share the start but use a different
+    // in/out range, so neither duration nor a single boundary is sufficient.
+    // The UXP host (25.6.3) exposes no stable clip id for derived clips; a rebuilt clip with the
+    // exact same media id, in/out range, timeline range and other fields is inherently
+    // indistinguishable. This contract does not claim persistent unique identity for such clips.
+    const requiredClaims = ["start", "end", "inPoint", "outPoint"] as const;
+    const hasComparableRange = requiredClaims.every((key) => {
+      const entry = claims.timeClaims.find(([name]) => name === key);
+      return entry !== undefined && clipTickCount(entry[1]) !== undefined;
+    });
+    const hasVerifiableFingerprint = claims.projectItemId !== undefined && hasComparableRange;
+    if (!hasVerifiableFingerprint) {
+      clipIdentityUnavailable(
+        "Premiere clip reference has no verifiable identity: a derived id or track/index locator is positional only; pass a serialized clip snapshot with projectItemId and comparable media inPoint/outPoint plus sequence start/end (or a native clip id)"
+      );
+    }
+  }
+  let target: ClipTarget | undefined;
+  if (derived) {
+    if (!sequenceIds.includes(derived.sequenceId)) {
+      clipIdentityMismatch(`Premiere clip ${idText} belongs to sequence ${derived.sequenceId}, not the parent sequence`);
+    }
+    target = await clipAtPosition(sequence, derived.mediaType, derived.trackIndex, derived.clipIndex);
+  } else if (idText !== undefined) {
+    target = await findClipByNativeId(sequence, idText);
+  } else {
+    if (claims.mediaType === undefined || claims.trackIndex === undefined || claims.clipIndex === undefined) {
+      unavailable("Premiere clip reference (give a clip id or mediaType, track and index)");
+    }
+    target = await clipAtPosition(sequence, claims.mediaType, claims.trackIndex, claims.clipIndex);
+  }
+  if (claims.mediaType !== undefined && claims.mediaType !== target.mediaType) {
+    clipIdentityMismatch(`Premiere clip media type ${claims.mediaType} does not match the referenced clip`);
+  }
+  if (claims.trackIndex !== undefined && claims.trackIndex !== target.trackIndex) {
+    clipIdentityMismatch(`Premiere clip track ${claims.trackIndex} does not match the referenced clip`);
+  }
+  if (claims.clipIndex !== undefined && claims.clipIndex !== target.clipIndex) {
+    clipIdentityMismatch(`Premiere clip index ${claims.clipIndex} does not match the referenced clip`);
+  }
+  const snapshot = await serializeClip(target.clip, sequence, target.mediaType, target.trackIndex, target.clipIndex);
+  if (claims.idSource === "native" && (snapshot.idSource !== "native" || String(snapshot.id) !== String(claims.id))) {
+    clipIdentityMismatch("Premiere clip id does not match the referenced clip");
+  }
+  if (
+    claims.projectItemId !== undefined &&
+    (snapshot.projectItemId === undefined || snapshot.projectItemId === null || String(snapshot.projectItemId) !== claims.projectItemId)
+  ) {
+    clipIdentityMismatch("Premiere clip projectItemId does not match the referenced clip; re-read the clip and retry");
+  }
+  if (claims.name !== undefined && snapshot.name !== claims.name) {
+    clipIdentityMismatch("Premiere clip name does not match the referenced clip; re-read the clip and retry");
+  }
+  if (claims.mediaPath !== undefined && snapshot.mediaPath !== claims.mediaPath) {
+    clipIdentityMismatch("Premiere clip mediaPath does not match the referenced clip; re-read the clip and retry");
+  }
+  for (const [key, claimed] of claims.timeClaims) {
+    const actual = property(snapshot, key);
+    const left = clipTickCount(claimed);
+    const right = clipTickCount(actual);
+    if (left === undefined || right === undefined) {
+      clipIdentityStale(`Premiere clip ${key} identity cannot be compared; re-read the clip and retry`);
+    }
+    if (left !== right) {
+      clipIdentityStale(`Premiere clip ${key} changed since the clip reference was read; re-read the clip and retry`);
+    }
+  }
+  return { target, claims, snapshot, nativeReference };
+}
+
+
+// ---- Final identity checks around the host project edit lock ----
+// Adobe documents Project.lockedAccess(callback: () => void): void, so the callback runs synchronously and cannot
+// await. An isolated Premiere Pro 25.6.3 probe confirmed that inside the callback project.path (string) and
+// sequence.guid (Guid) are synchronous, while Project.getActiveProject(), sequence.getVideoTrackCount()/getVideoTrack(),
+// track.getTrackItems(), clip.getStartTime() and clip.getProjectItem() return Promises; clip.name/start are undefined.
+// Therefore the final asynchronous revalidation runs immediately before lockedAccess(), and the callback only
+// re-checks the synchronously readable fields (captured project path/guid and sequence guid) without awaiting or
+// passing an async callback to the host. Promise-returning getters are never awaited inside lockedAccess. A narrow
+// window remains between the last awaited pre-lock check and the synchronous lockedAccess callback; on 25.6.3 the
+// active project, track enumeration and clip getters return Promises, so they cannot be re-read inside that callback.
+
+type SyncFailureKind = "promise" | "unavailable" | "error";
+type SyncReadResult = { ok: true; value: unknown } | { ok: false; kind: SyncFailureKind; reason: string };
+
+function syncReadValue(receiver: unknown, ...names: string[]): SyncReadResult {
+  for (const name of names) {
+    const raw = property(receiver, name);
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw === "function") {
+      let value: unknown;
+      try {
+        value = raw.call(receiver);
+      } catch (error) {
+        return { ok: false, kind: "error", reason: `${name} threw: ${errorMessage(error)}` };
+      }
+      if (isThenable(value)) {
+        Promise.resolve(value).catch(() => undefined);
+        return { ok: false, kind: "promise", reason: `${name} returned a Promise` };
+      }
+      return { ok: true, value };
+    }
+    if (isThenable(raw)) {
+      Promise.resolve(raw).catch(() => undefined);
+      return { ok: false, kind: "promise", reason: `${name} is a Promise` };
+    }
+    return { ok: true, value: raw };
+  }
+  return { ok: true, value: undefined };
+}
+
+function syncActiveProject(): SyncReadResult {
+  const premiere = premiereModule();
+  const projectApi = property(premiere, "Project");
+  const getActive = property<Callable>(projectApi, "getActiveProject") ?? property<Callable>(projectApi, "getActive");
+  if (getActive) {
+    let value: unknown;
+    try {
+      value = getActive.call(projectApi);
+    } catch (error) {
+      return { ok: false, kind: "error", reason: `Project.getActiveProject threw: ${errorMessage(error)}` };
+    }
+    if (isThenable(value)) {
+      Promise.resolve(value).catch(() => undefined);
+      return { ok: false, kind: "promise", reason: "Project.getActiveProject returned a Promise" };
+    }
+    if (value !== undefined && value !== null) return { ok: true, value };
+  }
+  const fallback = property(premiere, "project") ?? property(property(premiere, "app"), "project");
+  if (fallback !== undefined && fallback !== null) {
+    if (isThenable(fallback)) {
+      Promise.resolve(fallback).catch(() => undefined);
+      return { ok: false, kind: "promise", reason: "Premiere project is a Promise" };
+    }
+    return { ok: true, value: fallback };
+  }
+  return { ok: false, kind: "unavailable", reason: "active Premiere project is unavailable" };
+}
+
+function syncProjectIdentityCompare(project: unknown, expected: ProjectIdentity): "matched" | "mismatch" | "unknown" {
+  let compared = false;
+  const guidRead = syncReadValue(project, "getGuid", "guid", "id");
+  if (!guidRead.ok) {
+    if (guidRead.kind === "error") clipIdentityUnavailable(`Premiere project guid cannot be read synchronously inside project.lockedAccess: ${guidRead.reason}; nothing was written`);
+  } else if (guidRead.value !== undefined) {
+    const actual = serializeId(guidRead.value);
+    if (actual === undefined) clipIdentityUnavailable("Premiere project guid is not a scalar ID; nothing was written");
+    if (expected.guid !== undefined) {
+      compared = true;
+      if (String(actual) !== expected.guid) return "mismatch";
+    }
+  }
+  const pathRead = syncReadValue(project, "getPath", "path");
+  if (!pathRead.ok) {
+    if (pathRead.kind === "error") clipIdentityUnavailable(`Premiere project path cannot be read synchronously inside project.lockedAccess: ${pathRead.reason}; nothing was written`);
+  } else if (pathRead.value !== undefined) {
+    const normPath = normalizeProjectPath(asString(pathRead.value));
+    if (expected.path !== undefined) {
+      compared = true;
+      if (normPath !== expected.path) return "mismatch";
+    }
+  }
+  return compared ? "matched" : "unknown";
+}
+
+function syncSequenceIdentityStrings(sequence: unknown): { ok: true; value: string[] } | { ok: false; kind: SyncFailureKind; reason: string } {
+  try {
+    return { ok: true, value: sequenceIdentityStrings(sequence) };
+  } catch (error) {
+    return { ok: false, kind: "error", reason: `sequence identity threw: ${errorMessage(error)}` };
+  }
+}
+
+function syncCollectionItems(value: unknown): { ok: true; items: unknown[] } | { ok: false; kind: SyncFailureKind; reason: string } {
+  if (Array.isArray(value)) return { ok: true, items: value };
+  if (!isObject(value)) return { ok: false, kind: "unavailable", reason: "not a synchronous collection" };
+  try {
+    const iterator = (value as unknown as Record<symbol, unknown>)[Symbol.iterator];
+    if (typeof iterator === "function") {
+      const items: unknown[] = [];
+      for (const item of value as unknown as Iterable<unknown>) {
+        items.push(item);
+        validateCollectionCount(items.length);
+      }
+      return { ok: true, items };
+    }
+    const countNames = ["numItems", "numTracks", "numMarkers", "length"];
+    let count: number | undefined;
+    for (const name of countNames) {
+      const raw = property(value, name);
+      if (raw === undefined || raw === null) continue;
+      if (isThenable(raw)) {
+        Promise.resolve(raw).catch(() => undefined);
+        return { ok: false, kind: "promise", reason: `collection ${name} is a Promise` };
+      }
+      let resolved: unknown = raw;
+      if (typeof raw === "function") {
+        try {
+          resolved = raw.call(value);
+        } catch (error) {
+          return { ok: false, kind: "error", reason: `collection ${name} threw: ${errorMessage(error)}` };
+        }
+        if (isThenable(resolved)) {
+          Promise.resolve(resolved).catch(() => undefined);
+          return { ok: false, kind: "promise", reason: `collection ${name} returned a Promise` };
+        }
+      }
+      count = asNumber(resolved);
+      if (count !== undefined) break;
+    }
+    if (count === undefined) return { ok: false, kind: "unavailable", reason: "collection count unavailable synchronously" };
+    validateCollectionCount(count);
+    const at = property<Callable>(value, "at") ?? property<Callable>(value, "getAt") ?? property<Callable>(value, "item");
+    const items: unknown[] = [];
+    for (let index = 0; index < count; index += 1) {
+      let item: unknown;
+      if (at) {
+        item = at.call(value, index);
+        if (isThenable(item)) {
+          Promise.resolve(item).catch(() => undefined);
+          return { ok: false, kind: "promise", reason: "collection item access returned a Promise" };
+        }
+      } else {
+        item = property(value, String(index));
+        if (isThenable(item)) {
+          Promise.resolve(item).catch(() => undefined);
+          return { ok: false, kind: "promise", reason: "collection item is a Promise" };
+        }
+      }
+      if (item !== undefined && item !== null) items.push(item);
+    }
+    return { ok: true, items };
+  } catch (error) {
+    return { ok: false, kind: "error", reason: errorMessage(error) };
+  }
+}
+
+function syncProjectSequences(project: unknown): { ok: true; items: unknown[] } | { ok: false; kind: SyncFailureKind; reason: string } {
+  const getSequences = property<Callable>(project, "getSequences");
+  if (getSequences) {
+    let raw: unknown;
+    try {
+      raw = getSequences.call(project);
+    } catch (error) {
+      return { ok: false, kind: "error", reason: `project.getSequences threw: ${errorMessage(error)}` };
+    }
+    if (isThenable(raw)) {
+      Promise.resolve(raw).catch(() => undefined);
+      return { ok: false, kind: "promise", reason: "project.getSequences returned a Promise" };
+    }
+    const list = syncCollectionItems(raw);
+    if (!list.ok) return list;
+    return { ok: true, items: list.items };
+  }
+  const raw = property(project, "sequences") ?? property(project, "sequenceCollection");
+  if (isThenable(raw)) {
+    Promise.resolve(raw).catch(() => undefined);
+    return { ok: false, kind: "promise", reason: "project.sequences is a Promise" };
+  }
+  const list = syncCollectionItems(raw);
+  if (!list.ok) return list;
+  return { ok: true, items: list.items };
+}
+
+function syncSequenceTracks(sequence: unknown, mediaType: ClipMediaType): { ok: true; tracks: unknown[] } | { ok: false; kind: SyncFailureKind; reason: string } {
+  const prefix = mediaType === "video" ? "Video" : "Audio";
+  const getCount = property<Callable>(sequence, `get${prefix}TrackCount`);
+  const getTrack = property<Callable>(sequence, `get${prefix}Track`);
+  if (getCount || getTrack) {
+    if (!getCount || !getTrack) return { ok: false, kind: "unavailable", reason: `${mediaType} track access unavailable synchronously` };
+    let rawCount: unknown;
+    try {
+      rawCount = getCount.call(sequence);
+    } catch (error) {
+      return { ok: false, kind: "error", reason: `get${prefix}TrackCount threw: ${errorMessage(error)}` };
+    }
+    if (isThenable(rawCount)) {
+      Promise.resolve(rawCount).catch(() => undefined);
+      return { ok: false, kind: "promise", reason: `sequence.get${prefix}TrackCount returned a Promise` };
+    }
+    const count = asNumber(rawCount);
+    if (count === undefined || !Number.isInteger(count) || count < 0 || count > COLLECTION_LIMIT) {
+      return { ok: false, kind: "unavailable", reason: `sequence.get${prefix}TrackCount unavailable synchronously` };
+    }
+    const tracks: unknown[] = [];
+    for (let index = 0; index < count; index += 1) {
+      let track: unknown;
+      try {
+        track = getTrack.call(sequence, index);
+      } catch (error) {
+        return { ok: false, kind: "error", reason: `get${prefix}Track threw: ${errorMessage(error)}` };
+      }
+      if (isThenable(track)) {
+        Promise.resolve(track).catch(() => undefined);
+        return { ok: false, kind: "promise", reason: `sequence.get${prefix}Track returned a Promise` };
+      }
+      if (!isObject(track)) return { ok: false, kind: "unavailable", reason: `sequence.get${prefix}Track unavailable synchronously` };
+      tracks.push(track);
+    }
+    return { ok: true, tracks };
+  }
+  const propertyName = mediaType === "video" ? "videoTracks" : "audioTracks";
+  const raw = property(sequence, propertyName);
+  if (isThenable(raw)) {
+    Promise.resolve(raw).catch(() => undefined);
+    return { ok: false, kind: "promise", reason: `sequence.${propertyName} is a Promise` };
+  }
+  const list = syncCollectionItems(raw);
+  if (!list.ok) return list;
+  return { ok: true, tracks: list.items };
+}
+
+function syncTrackClips(track: unknown): { ok: true; clips: unknown[] } | { ok: false; kind: SyncFailureKind; reason: string } {
+  const getTrackItems = property<Callable>(track, "getTrackItems");
+  if (getTrackItems) {
+    const constants = property(premiereModule(), "Constants") ?? property(premiereModule(), "constants");
+    const clipType = property(property(constants, "TrackItemType"), "CLIP");
+    if (clipType === undefined) return { ok: false, kind: "unavailable", reason: "TrackItemType.CLIP unavailable synchronously" };
+    let raw: unknown;
+    try {
+      raw = getTrackItems.call(track, clipType, false);
+    } catch (error) {
+      return { ok: false, kind: "error", reason: `track.getTrackItems threw: ${errorMessage(error)}` };
+    }
+    if (isThenable(raw)) {
+      Promise.resolve(raw).catch(() => undefined);
+      return { ok: false, kind: "promise", reason: "track.getTrackItems returned a Promise" };
+    }
+    const list = syncCollectionItems(raw);
+    if (!list.ok) return list;
+    return { ok: true, clips: list.items };
+  }
+  const raw = property(track, "clips");
+  if (isThenable(raw)) {
+    Promise.resolve(raw).catch(() => undefined);
+    return { ok: false, kind: "promise", reason: "track.clips is a Promise" };
+  }
+  const list = syncCollectionItems(raw);
+  if (!list.ok) return list;
+  return { ok: true, clips: list.items };
+}
+
+function clipNativeId(clip: unknown): string | undefined {
+  const id = serializeId(property(clip, "id") ?? property(clip, "nodeId") ?? property(clip, "nodeID"));
+  return id === undefined ? undefined : String(id);
+}
+
+function syncFindNativeClip(sequence: unknown, nativeId: string): { available: false } | { available: true; target?: ClipTarget; ambiguous?: boolean } {
+  const matches: ClipTarget[] = [];
+  for (const mediaType of ["video", "audio"] as const) {
+    const tracksResult = syncSequenceTracks(sequence, mediaType);
+    if (!tracksResult.ok) return { available: false };
+    for (let trackIndex = 0; trackIndex < tracksResult.tracks.length; trackIndex += 1) {
+      const clipsResult = syncTrackClips(tracksResult.tracks[trackIndex]);
+      if (!clipsResult.ok) return { available: false };
+      for (let clipIndex = 0; clipIndex < clipsResult.clips.length; clipIndex += 1) {
+        const clip = clipsResult.clips[clipIndex];
+        if (clipNativeId(clip) !== nativeId) continue;
+        matches.push({ clip, track: tracksResult.tracks[trackIndex], mediaType, trackIndex, clipIndex });
+      }
+    }
+  }
+  if (!matches.length) return { available: true };
+  if (matches.length > 1) return { available: true, ambiguous: true };
+  return { available: true, target: matches[0] };
+}
+
+function syncClipAtPosition(sequence: unknown, mediaType: ClipMediaType, trackIndex: number, clipIndex: number): { available: false } | { available: true; clip?: unknown } {
+  const tracksResult = syncSequenceTracks(sequence, mediaType);
+  if (!tracksResult.ok) return { available: false };
+  const track = tracksResult.tracks[trackIndex];
+  if (!track) return { available: true };
+  const clipsResult = syncTrackClips(track);
+  if (!clipsResult.ok) return { available: false };
+  return { available: true, clip: clipsResult.clips[clipIndex] };
+}
+
+function clipTimeKey(value: unknown): string {
+  const ticks = clipTickCount(value);
+  return ticks === undefined ? "?" : ticks.toString();
+}
+
+function clipRecognitionKey(snapshot: Awaited<ReturnType<typeof serializeClip>>): string {
+  return JSON.stringify([
+    snapshot.idSource === "native" ? String(snapshot.id) : "",
+    snapshot.projectItemId === undefined || snapshot.projectItemId === null ? "" : String(snapshot.projectItemId),
+    snapshot.name ?? "",
+    snapshot.mediaPath ?? "",
+    clipTimeKey(snapshot.start),
+    clipTimeKey(snapshot.end),
+    clipTimeKey(snapshot.inPoint),
+    clipTimeKey(snapshot.outPoint),
+    clipTimeKey(snapshot.duration)
+  ]);
+}
+
+async function clipSnapTolerance(sequence: unknown): Promise<bigint> {
+  try {
+    const raw = await readValue(sequence, "getTimebase", "timebase", "videoDisplayFormat");
+    let perFrame: number | undefined;
+    if (typeof raw === "number") perFrame = raw;
+    else if (typeof raw === "string") {
+      const text = raw.trim();
+      const fraction = /^(\d+)\s*\/\s*(\d+)$/.exec(text);
+      if (fraction) {
+        const numerator = Number(fraction[1]);
+        const denominator = Number(fraction[2]);
+        if (numerator > 0 && denominator > 0) return BigInt(Math.round((TICKS_PER_SECOND * denominator) / numerator));
+      } else if (/^\d+(\.\d+)?$/.test(text)) perFrame = Number(text);
+    }
+    if (perFrame === undefined || !Number.isFinite(perFrame) || perFrame <= 0) return BigInt(0);
+    // Premiere exposes either frames per second (e.g. 25) or ticks per frame (e.g. 10160640000).
+    if (perFrame >= 1_000_000) return BigInt(Math.round(perFrame));
+    return BigInt(Math.round(TICKS_PER_SECOND / perFrame));
+  } catch {
+    return BigInt(0);
+  }
+}
+
+function ticksWithin(actual: bigint | undefined, expected: bigint, tolerance: bigint): boolean {
+  if (actual === undefined) return false;
+  const diff = actual >= expected ? actual - expected : expected - actual;
+  return diff <= tolerance;
+}
+
+function clipMaterialMatches(expected: ClipSnapshot, actual: ClipSnapshot): boolean {
+  if (expected.projectItemId !== undefined && expected.projectItemId !== null) {
+    if (actual.projectItemId === undefined || actual.projectItemId === null || String(actual.projectItemId) !== String(expected.projectItemId)) return false;
+  }
+  if (expected.name !== undefined && expected.name !== null && actual.name !== expected.name) return false;
+  if (expected.mediaPath !== undefined && expected.mediaPath !== null && actual.mediaPath !== expected.mediaPath) return false;
+  return true;
+}
+
+function clipSameClipStableMatches(expected: ClipSnapshot, actual: ClipSnapshot): boolean {
+  if (expected.idSource !== actual.idSource) return false;
+  if (expected.idSource === "native" && String(expected.id) !== String(actual.id)) return false;
+  return clipMaterialMatches(expected, actual);
+}
+
+interface ClipEditExpectation {
+  toleranceTicks: bigint;
+  requestedFields?: Array<{ key: string; ticks: bigint }>;
+  expectedStart?: bigint;
+  preserveMediaRange?: boolean;
+}
+
+function clipEditOutcomeMatches(candidate: ClipSnapshot, before: ClipSnapshot, expectation: ClipEditExpectation): boolean {
+  if (expectation.requestedFields) {
+    for (const item of expectation.requestedFields) {
+      const actual = clipTickCount(property(candidate, item.key));
+      if (!ticksWithin(actual, item.ticks, expectation.toleranceTicks)) return false;
+    }
+  }
+  if (expectation.expectedStart !== undefined) {
+    const start = clipTickCount(candidate.start);
+    if (!ticksWithin(start, expectation.expectedStart, expectation.toleranceTicks)) return false;
+    if (expectation.preserveMediaRange) {
+      for (const key of ["inPoint", "outPoint", "duration"]) {
+        const expected = clipTickCount(property(before, key));
+        const actual = clipTickCount(property(candidate, key));
+        if (expected !== undefined && (actual === undefined || actual !== expected)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function diffNewSnapshots(before: ClipSnapshot[], after: ClipSnapshot[]): ClipSnapshot[] {
+  const remaining = new Map<string, number>();
+  for (const item of before) {
+    const key = clipRecognitionKey(item);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  const added: ClipSnapshot[] = [];
+  for (const item of after) {
+    const key = clipRecognitionKey(item);
+    const left = remaining.get(key) ?? 0;
+    if (left > 0) remaining.set(key, left - 1);
+    else added.push(item);
+  }
+  return added;
+}
+
+async function collectNativeClipMatches(sequence: unknown, nativeId: string): Promise<Array<{ target: ClipTarget; snapshot: ClipSnapshot }>> {
+  const matches: Array<{ target: ClipTarget; snapshot: ClipSnapshot }> = [];
+  for (const mediaType of ["video", "audio"] as const) {
+    const tracks = await sequenceTracks(sequence, mediaType);
+    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex += 1) {
+      const clips = await trackClipObjects(tracks[trackIndex]);
+      for (let clipIndex = 0; clipIndex < clips.length; clipIndex += 1) {
+        if (clipNativeId(clips[clipIndex]) !== nativeId) continue;
+        const snapshot = await serializeClip(clips[clipIndex], sequence, mediaType, trackIndex, clipIndex);
+        matches.push({ target: { clip: clips[clipIndex], track: tracks[trackIndex], mediaType, trackIndex, clipIndex }, snapshot });
+      }
+    }
+  }
+  return matches;
+}
+
+const DERIVED_WRITABLE_TIME_KEYS = ["start", "end", "inPoint", "outPoint"] as const;
+
+function hasWritableDerivedFingerprint(snapshot: ClipSnapshot): boolean {
+  if (snapshot.projectItemId === undefined || snapshot.projectItemId === null) return false;
+  if (typeof snapshot.projectItemId === "string" && snapshot.projectItemId.length === 0) return false;
+  if (typeof snapshot.projectItemId === "number" && !Number.isFinite(snapshot.projectItemId)) return false;
+  return DERIVED_WRITABLE_TIME_KEYS.every((key) => clipTickCount(property(snapshot, key)) !== undefined);
+}
+
+async function readBackClipAfterEdit(
+  sequence: unknown,
+  before: ClipSnapshot,
+  beforeTrackClips: ClipSnapshot[],
+  target: ClipTarget,
+  expectation: ClipEditExpectation
+): Promise<{ snapshot: ClipSnapshot | null; warnings: string[] }> {
+  try {
+    if (before.idSource === "native") {
+      const matches = await collectNativeClipMatches(sequence, String(before.id));
+      if (matches.length === 0) {
+        return { snapshot: null, warnings: ["Premiere clip readback could not find the edited clip by its native id; the edit was committed but readback is unconfirmed"] };
+      }
+      if (matches.length > 1) {
+        return { snapshot: null, warnings: [`Premiere clip readback found ${matches.length} clips with native id ${String(before.id)}; the edit was committed but readback is unconfirmed`] };
+      }
+      const candidate = matches[0].snapshot;
+      if (!clipSameClipStableMatches(before, candidate) || !clipEditOutcomeMatches(candidate, before, expectation)) {
+        return { snapshot: null, warnings: ["Premiere clip readback located the native id but its material identity or requested time range does not match; the edit was committed but readback is unconfirmed"] };
+      }
+      return { snapshot: candidate, warnings: [] };
+    }
+    const afterClips = await targetTrackClipSnapshots(sequence, target.mediaType, target.trackIndex);
+    const added = diffNewSnapshots(beforeTrackClips, afterClips);
+    const qualifies = (candidate: ClipSnapshot) =>
+      clipSameClipStableMatches(before, candidate) && clipEditOutcomeMatches(candidate, before, expectation);
+    const incompleteFingerprintWarning =
+      "Premiere clip readback matched a derived clip without a complete writable fingerprint (projectItemId and comparable start/end/inPoint/outPoint); the edit was committed but readback is unconfirmed; re-enumerate the track before further edits";
+    const qualifiedAdded = added.filter(qualifies);
+    if (qualifiedAdded.length === 1) {
+      if (!hasWritableDerivedFingerprint(qualifiedAdded[0])) {
+        return { snapshot: null, warnings: [incompleteFingerprintWarning] };
+      }
+      return { snapshot: qualifiedAdded[0], warnings: [] };
+    }
+    if (qualifiedAdded.length > 1) {
+      return { snapshot: null, warnings: [`Premiere clip readback found ${qualifiedAdded.length} changed candidate clips for the edit; the edit was committed but readback is unconfirmed`] };
+    }
+    const beforeKey = clipRecognitionKey(before);
+    const unchanged = afterClips.filter((candidate) => clipRecognitionKey(candidate) === beforeKey && qualifies(candidate));
+    if (unchanged.length === 1) {
+      if (!hasWritableDerivedFingerprint(unchanged[0])) {
+        return { snapshot: null, warnings: [incompleteFingerprintWarning] };
+      }
+      return { snapshot: unchanged[0], warnings: [] };
+    }
+    if (added.length > 0) {
+      return { snapshot: null, warnings: ["Premiere clip readback found changed clips on the track but none matched the source material and requested edit; the edit was committed but readback is unconfirmed"] };
+    }
+    return { snapshot: null, warnings: ["Premiere clip readback could not uniquely identify the edited clip; the edit was committed but readback is unconfirmed"] };
+  } catch (error) {
+    return { snapshot: null, warnings: [`Premiere clip readback failed after the edit was committed: ${errorMessage(error)}`] };
+  }
+}
+
+async function revalidateClipBeforeLock(sequence: unknown, ref: unknown, expected: Awaited<ReturnType<typeof serializeClip>>) {
+  const rechecked = await resolveClipTarget(sequence, ref);
+  if (clipRecognitionKey(rechecked.snapshot) !== clipRecognitionKey(expected)) {
+    clipIdentityStale("Premiere clip changed before the edit could acquire the host project lock; re-read the clip and retry");
+  }
+  return rechecked;
+}
+
+interface ClipWriteGuard {
+  project: unknown;
+  projectIdentity: ProjectIdentity;
+  sequence: unknown;
+  sequenceIds: string[];
+  target: ClipTarget;
+  snapshot: Awaited<ReturnType<typeof serializeClip>>;
+  nativeReference: boolean;
+  targetSequence?: unknown;
+  targetSequenceIds?: string[];
+}
+
+function syncVerifyClipSnapshot(clip: unknown, snapshot: Awaited<ReturnType<typeof serializeClip>>): void {
+  const expectedNativeId = snapshot.idSource === "native" ? String(snapshot.id) : undefined;
+  const actualNativeId = clipNativeId(clip);
+  if (expectedNativeId !== undefined) {
+    if (actualNativeId === undefined || actualNativeId !== expectedNativeId) {
+      clipIdentityStale("Premiere clip id changed after the snapshot was read; re-read the clip and retry");
+    }
+  } else if (actualNativeId !== undefined) {
+    clipIdentityStale("Premiere clip id changed after the snapshot was read; re-read the clip and retry");
+  }
+
+  const itemRead = syncReadValue(clip, "getProjectItem", "projectItem");
+  let item: unknown;
+  let itemReadable = false;
+  if (!itemRead.ok) {
+    if (itemRead.kind === "error") clipIdentityUnavailable(`Premiere clip projectItem cannot be read synchronously inside project.lockedAccess: ${itemRead.reason}; nothing was written`);
+  } else {
+    item = itemRead.value;
+    itemReadable = true;
+  }
+  const expectedItemId = snapshot.projectItemId === undefined || snapshot.projectItemId === null ? undefined : String(snapshot.projectItemId);
+  if (itemReadable) {
+    if (expectedItemId !== undefined && (item === undefined || item === null)) {
+      clipIdentityStale("Premiere clip projectItem is missing after the snapshot was read; re-read the clip and retry");
+    }
+    let actualItemId: string | undefined;
+    let itemIdKnown = false;
+    if (item !== undefined && item !== null) {
+      const idRead = syncReadValue(item, "getId", "id", "guid", "nodeId", "nodeID");
+      if (!idRead.ok) {
+        if (idRead.kind === "error") clipIdentityUnavailable(`Premiere project item id cannot be read synchronously inside project.lockedAccess: ${idRead.reason}; nothing was written`);
+      } else {
+        itemIdKnown = true;
+        if (idRead.value !== undefined) {
+          const parsed = serializeId(idRead.value);
+          actualItemId = parsed === undefined ? undefined : String(parsed);
+        }
+      }
+    }
+    if (expectedItemId !== undefined && itemIdKnown && actualItemId !== expectedItemId) {
+      clipIdentityStale("Premiere clip projectItemId changed or is not readable after the snapshot was read; re-read the clip and retry");
+    }
+  }
+
+  const nameRead = syncReadValue(clip, "getName", "name");
+  let actualName: string | undefined;
+  let nameKnown = false;
+  if (!nameRead.ok) {
+    if (nameRead.kind === "error") clipIdentityUnavailable(`Premiere clip name cannot be read synchronously inside project.lockedAccess: ${nameRead.reason}; nothing was written`);
+  } else if (nameRead.value !== undefined) {
+    actualName = asString(nameRead.value);
+    nameKnown = true;
+  } else if (itemReadable && item !== undefined && item !== null) {
+    const itemName = property(item, "name");
+    if (itemName !== undefined && itemName !== null) {
+      actualName = asString(itemName);
+      nameKnown = true;
+    }
+  }
+  if (nameKnown && actualName !== snapshot.name) {
+    clipIdentityStale("Premiere clip name changed after the snapshot was read; re-read the clip and retry");
+  }
+
+  let mediaPathKnown = false;
+  let actualMediaPath: string | undefined;
+  const clipPathRead = syncReadValue(clip, "mediaPath");
+  if (!clipPathRead.ok) {
+    if (clipPathRead.kind === "error") clipIdentityUnavailable(`Premiere clip mediaPath cannot be read synchronously inside project.lockedAccess: ${clipPathRead.reason}; nothing was written`);
+  } else if (clipPathRead.value !== undefined) {
+    mediaPathKnown = true;
+    actualMediaPath = asString(clipPathRead.value);
+  } else if (itemReadable && item !== undefined && item !== null) {
+    const itemPathRead = syncReadValue(item, "getMediaFilePath", "mediaPath");
+    if (!itemPathRead.ok) {
+      if (itemPathRead.kind === "error") clipIdentityUnavailable(`Premiere clip media path cannot be read synchronously inside project.lockedAccess: ${itemPathRead.reason}; nothing was written`);
+    } else if (itemPathRead.value !== undefined) {
+      mediaPathKnown = true;
+      actualMediaPath = asString(itemPathRead.value);
+    }
+  }
+  if (mediaPathKnown && actualMediaPath !== snapshot.mediaPath) {
+    clipIdentityStale("Premiere clip mediaPath changed after the snapshot was read; re-read the clip and retry");
+  }
+
+  const timeReaders: Array<[string, string[]]> = [
+    ["start", ["getStartTime", "startTime", "start"]],
+    ["end", ["getEndTime", "endTime", "end"]],
+    ["inPoint", ["getInPoint", "inPoint"]],
+    ["outPoint", ["getOutPoint", "outPoint"]],
+    ["duration", ["getDuration", "duration"]]
+  ];
+  for (const [key, names] of timeReaders) {
+    const read = syncReadValue(clip, ...names);
+    if (!read.ok) {
+      if (read.kind === "error") clipIdentityUnavailable(`Premiere clip ${key} cannot be read synchronously inside project.lockedAccess: ${read.reason}; nothing was written`);
+      continue;
+    }
+    const expected = clipTickCount(property(snapshot, key));
+    const actual = clipTickCount(read.value);
+    const same = expected === undefined ? actual === undefined : actual !== undefined && expected === actual;
+    if (!same) {
+      clipIdentityStale(`Premiere clip ${key} changed after the snapshot was read; re-read the clip and retry`);
+    }
+  }
+}
+
+function verifyClipWriteUnderLock(guard: ClipWriteGuard, checkDeadline: () => void): void {
+  checkDeadline();
+  const capturedCheck = syncProjectIdentityCompare(guard.project, guard.projectIdentity);
+  if (capturedCheck === "mismatch") clipIdentityMismatch("Premiere project identity changed before clip edit");
+  const activeRead = syncActiveProject();
+  if (activeRead.ok) {
+    const active = activeRead.value;
+    if (active !== guard.project) {
+      const activeCheck = syncProjectIdentityCompare(active, guard.projectIdentity);
+      if (activeCheck === "mismatch") clipIdentityMismatch("Active Premiere project changed before clip edit");
+      if (activeCheck === "unknown") clipIdentityUnavailable("Active Premiere project identity cannot be verified synchronously inside project.lockedAccess; nothing was written");
+    }
+  } else if (activeRead.kind === "error") {
+    clipIdentityUnavailable(`Active Premiere project cannot be read synchronously inside project.lockedAccess: ${activeRead.reason}; nothing was written`);
+  }
+
+  const sequenceIdsNow = syncSequenceIdentityStrings(guard.sequence);
+  if (sequenceIdsNow.ok) {
+    if (!sequenceIdsNow.value.length || !guard.sequenceIds.every((id) => sequenceIdsNow.value.includes(id))) {
+      clipIdentityMismatch("Premiere parent sequence identity changed before clip edit");
+    }
+  } else if (sequenceIdsNow.kind === "error") {
+    clipIdentityUnavailable(`Premiere parent sequence identity cannot be read synchronously inside project.lockedAccess: ${sequenceIdsNow.reason}; nothing was written`);
+  }
+  const sequencesRead = syncProjectSequences(guard.project);
+  if (sequencesRead.ok) {
+    const stillPresent = sequencesRead.items.some((candidate) => candidate === guard.sequence || guard.sequenceIds.some((id) => sequenceIdentityMatches(candidate, id)));
+    if (!stillPresent) clipIdentityMismatch("Premiere parent sequence is no longer in the project");
+  }
+  if (guard.targetSequence !== undefined && guard.targetSequence !== guard.sequence) {
+    const targetIdsNow = syncSequenceIdentityStrings(guard.targetSequence);
+    if (targetIdsNow.ok) {
+      if (!targetIdsNow.value.length || !(guard.targetSequenceIds ?? []).every((id) => targetIdsNow.value.includes(id))) {
+        clipIdentityMismatch("Premiere target sequence identity changed before clip clone");
+      }
+    } else if (targetIdsNow.kind === "error") {
+      clipIdentityUnavailable(`Premiere target sequence identity cannot be read synchronously inside project.lockedAccess: ${targetIdsNow.reason}; nothing was written`);
+    }
+    if (sequencesRead.ok) {
+      const targetStillPresent = sequencesRead.items.some((candidate) => candidate === guard.targetSequence || (guard.targetSequenceIds ?? []).some((id) => sequenceIdentityMatches(candidate, id)));
+      if (!targetStillPresent) clipIdentityMismatch("Premiere clone target sequence is no longer in the project");
+    }
+  }
+
+  let clipToVerify = guard.target.clip;
+  if (guard.nativeReference) {
+    const found = syncFindNativeClip(guard.sequence, String(guard.snapshot.id));
+    if (found.available) {
+      if (found.ambiguous) clipIdentityAmbiguous(`Premiere clip id ${String(guard.snapshot.id)} matches more than one clip in the parent sequence`);
+      if (!found.target) clipIdentityStale("Premiere clip is no longer present in the parent sequence; re-read the clip and retry");
+      if (found.target.mediaType !== guard.target.mediaType || found.target.trackIndex !== guard.target.trackIndex || found.target.clipIndex !== guard.target.clipIndex) {
+        clipIdentityStale("Premiere clip position changed before clip edit; re-read the clip and retry");
+      }
+      clipToVerify = found.target.clip;
+    }
+  } else {
+    const atPosition = syncClipAtPosition(guard.sequence, guard.target.mediaType, guard.target.trackIndex, guard.target.clipIndex);
+    if (atPosition.available) {
+      if (!atPosition.clip) clipIdentityStale("Premiere clip at the referenced track/index is no longer present; re-read the clip and retry");
+      clipToVerify = atPosition.clip;
+    }
+  }
+  syncVerifyClipSnapshot(clipToVerify, guard.snapshot);
+  checkDeadline();
+}
+
+// Trim a clip already on the timeline: either inPoint/outPoint (media time) or start/end (sequence time), never both
+// spaces in one call, in one transaction. These are trims, not slips: in Premiere 25.6 a new inPoint moves the start
+// with it and a new end moves the outPoint, so media and timeline stay in sync. A reference may be a native clip id or
+// a serialized clip payload/locator carrying projectItemId and timeline start; bare derived ids and positional
+// locators are rejected for writes. Every identity field the caller supplies is verified against the live clip before
+// anything is written, and clipped/dependent state is rechecked immediately before and (where synchronously readable)
+// inside the host project edit lock.
+async function setClipRange(request: RpcRequest) {
+  return withProjectEditLock(request, async (project, checkDeadline) => {
+    const sequence = await requireSequence(request.args?.[0], project);
+    const { target, snapshot } = await resolveClipTarget(sequence, request.args?.[1]);
+    const payload = isObject(request.args?.[2]) ? request.args?.[2] : {};
+    const field = (key: string, snake: string) => agreeAliases(payload, [key, snake], `clip range ${key}`, sameTimeAlias);
+    const rawIn = field("inPoint", "in_point");
+    const rawOut = field("outPoint", "out_point");
+    const rawStart = field("start", "start");
+    const rawEnd = field("end", "end");
+    const mediaTime = rawIn !== undefined || rawOut !== undefined;
+    const sequenceTime = rawStart !== undefined || rawEnd !== undefined;
+    if (mediaTime && sequenceTime) {
+      // Media-relative and sequence-relative times can diverge under reverse/speed or frame mapping; refuse to guess.
+      unavailable("Premiere clip range (do not mix media time inPoint/outPoint with sequence time start/end)");
+    }
+    if (!mediaTime && !sequenceTime) unavailable("Premiere clip range (give at least one of inPoint, outPoint, start, end)");
+    const steps: Array<[string, string, string, unknown]> = [
+      ["inPoint", "in_point", "createSetInPointAction", rawIn],
+      ["outPoint", "out_point", "createSetOutPointAction", rawOut],
+      ["start", "start", "createSetStartAction", rawStart],
+      ["end", "end", "createSetEndAction", rawEnd]
+    ];
+    const ticks: Record<string, bigint> = {};
+    const plan: Array<{ methodName: string; value: unknown }> = [];
+    for (const [key, , methodName, raw] of steps) {
+      if (raw === undefined) continue;
+      ticks[key] = clipTimeTicks(raw, `Premiere clip range ${key}`, false);
+      if (!property<Callable>(target.clip, methodName)) unavailable(`Premiere clip.${methodName}`);
+      plan.push({ methodName, value: premiereTickTime(raw) });
+    }
+    if (!plan.length) unavailable("Premiere clip range (give at least one of inPoint, outPoint, start, end)");
+    const currentIn = clipTickCount(snapshot.inPoint);
+    const currentOut = clipTickCount(snapshot.outPoint);
+    const currentStart = clipTickCount(snapshot.start);
+    const currentEnd = clipTickCount(snapshot.end);
+    if (mediaTime) {
+      if (ticks.inPoint !== undefined && ticks.outPoint !== undefined && ticks.inPoint >= ticks.outPoint) {
+        unavailable("Premiere clip range (inPoint must be less than outPoint)");
+      }
+      if (ticks.inPoint !== undefined && ticks.outPoint === undefined && currentOut !== undefined && ticks.inPoint >= currentOut) {
+        unavailable("Premiere clip range (inPoint must be less than the current outPoint)");
+      }
+      if (ticks.outPoint !== undefined && ticks.inPoint === undefined && currentIn !== undefined && ticks.outPoint <= currentIn) {
+        unavailable("Premiere clip range (outPoint must be greater than the current inPoint)");
+      }
+    } else {
+      if (ticks.start !== undefined && ticks.end !== undefined && ticks.start >= ticks.end) {
+        unavailable("Premiere clip range (start must be less than end)");
+      }
+      if (ticks.start !== undefined && ticks.end === undefined && currentEnd !== undefined && ticks.start >= currentEnd) {
+        unavailable("Premiere clip range (start must be less than the current end)");
+      }
+      if (ticks.end !== undefined && ticks.start === undefined && currentStart !== undefined && ticks.end <= currentStart) {
+        unavailable("Premiere clip range (end must be greater than the current start)");
+      }
+    }
+    const commandName = asString(request.options?.commandName) ?? "Set clip range";
+    const rechecked = await revalidateClipBeforeLock(sequence, request.args?.[1], snapshot);
+    const beforeTrackClips = await targetTrackClipSnapshots(sequence, rechecked.target.mediaType, rechecked.target.trackIndex);
+    const beforeAtPosition = beforeTrackClips[rechecked.target.clipIndex];
+    if (!beforeAtPosition || clipRecognitionKey(beforeAtPosition) !== clipRecognitionKey(rechecked.snapshot)) {
+      clipIdentityStale("Premiere clip changed before the edit could acquire the host project lock; re-read the clip and retry");
+    }
+    const toleranceTicks = await clipSnapTolerance(sequence);
+    const projectIdentity = await checkActiveProjectIdentity(project, "clip edit");
+    const sequenceIds = sequenceIdentityStrings(sequence);
+    if (!sequenceIds.length) clipIdentityUnavailable("Premiere parent sequence identity is unavailable for a verifiable clip edit");
+    const actions: Array<() => unknown> = [];
+    for (const step of plan) {
+      const create = property<Callable>(rechecked.target.clip, step.methodName);
+      if (!create) unavailable(`Premiere clip.${step.methodName}`);
+      actions.push(() => create.call(rechecked.target.clip, step.value));
+    }
+    const guard: ClipWriteGuard = {
+      project,
+      projectIdentity,
+      sequence,
+      sequenceIds,
+      target: rechecked.target,
+      snapshot: rechecked.snapshot,
+      nativeReference: rechecked.nativeReference
+    };
+    checkDeadline();
+    await executeProjectActions(project, actions, commandName, () => verifyClipWriteUnderLock(guard, checkDeadline));
+    const readback = await readBackClipAfterEdit(sequence, rechecked.snapshot, beforeTrackClips, rechecked.target, {
+      toleranceTicks,
+      requestedFields: Object.entries(ticks).map(([key, value]) => ({ key, ticks: value }))
+    });
+    if (!readback.snapshot) {
+      return {
+        editCommitted: true,
+        readbackConfirmed: false,
+        readbackWarnings: readback.warnings.length ? readback.warnings : ["Premiere clip readback is unconfirmed after the edit was committed"]
+      };
+    }
+    return {
+      ...readback.snapshot,
+      editCommitted: true,
+      readbackConfirmed: true,
+      ...(readback.warnings.length ? { readbackWarnings: readback.warnings } : {})
+    };
+  });
+}
+
+// Move one clip in time on its own track by an offset or to a start time. Linked video/audio partners are separate
+// items and are not moved implicitly.
+async function moveClip(request: RpcRequest) {
+  return withProjectEditLock(request, async (project, checkDeadline) => {
+    const sequence = await requireSequence(request.args?.[0], project);
+    const { target, snapshot } = await resolveClipTarget(sequence, request.args?.[1]);
+    const payload = isObject(request.args?.[2]) ? request.args?.[2] : {};
+    const offsetRaw = agreeAliases(payload, ["offset", "timeOffset", "time_offset"], "clip move offset", sameTimeAlias);
+    const startRaw = agreeAliases(payload, ["start", "startTime", "start_time"], "clip move start", sameTimeAlias);
+    if ((offsetRaw === undefined) === (startRaw === undefined)) {
+      unavailable("Premiere clip move (give exactly one of offset or start)");
+    }
+    let currentStart = clipTickCount(snapshot.start);
+    if (currentStart === undefined) {
+      currentStart = clipTickCount(await readValue(target.clip, "getStartTime", "startTime", "start"));
+    }
+    if (currentStart === undefined) unavailable("Premiere clip start time (cannot verify the move boundary)");
+    let offsetTicks: bigint;
+    let offsetValue: unknown;
+    if (offsetRaw !== undefined) {
+      offsetTicks = clipTimeTicks(offsetRaw, "Premiere clip move offset", true);
+      offsetValue = premiereTickTime(offsetRaw);
+    } else {
+      const targetStart = clipTimeTicks(startRaw, "Premiere clip move start", false);
+      offsetTicks = targetStart - currentStart;
+      offsetValue = premiereTickTime({ ticks: offsetTicks.toString() });
+    }
+    const expectedStart = currentStart + offsetTicks;
+    if (expectedStart < BigInt(0)) unavailable("Premiere clip move (the clip would start before time zero)");
+    if (!property<Callable>(target.clip, "createMoveAction")) unavailable("Premiere clip.createMoveAction");
+    const commandName = asString(request.options?.commandName) ?? "Move clip";
+    const rechecked = await revalidateClipBeforeLock(sequence, request.args?.[1], snapshot);
+    const beforeTrackClips = await targetTrackClipSnapshots(sequence, rechecked.target.mediaType, rechecked.target.trackIndex);
+    const beforeAtPosition = beforeTrackClips[rechecked.target.clipIndex];
+    if (!beforeAtPosition || clipRecognitionKey(beforeAtPosition) !== clipRecognitionKey(rechecked.snapshot)) {
+      clipIdentityStale("Premiere clip changed before the edit could acquire the host project lock; re-read the clip and retry");
+    }
+    const toleranceTicks = await clipSnapTolerance(sequence);
+    const projectIdentity = await checkActiveProjectIdentity(project, "clip edit");
+    const sequenceIds = sequenceIdentityStrings(sequence);
+    if (!sequenceIds.length) clipIdentityUnavailable("Premiere parent sequence identity is unavailable for a verifiable clip edit");
+    const create = property<Callable>(rechecked.target.clip, "createMoveAction");
+    if (!create) unavailable("Premiere clip.createMoveAction");
+    const guard: ClipWriteGuard = {
+      project,
+      projectIdentity,
+      sequence,
+      sequenceIds,
+      target: rechecked.target,
+      snapshot: rechecked.snapshot,
+      nativeReference: rechecked.nativeReference
+    };
+    checkDeadline();
+    await executeProjectActions(project, [() => create.call(rechecked.target.clip, offsetValue)], commandName, () => verifyClipWriteUnderLock(guard, checkDeadline));
+    const readback = await readBackClipAfterEdit(sequence, rechecked.snapshot, beforeTrackClips, rechecked.target, {
+      toleranceTicks,
+      expectedStart,
+      preserveMediaRange: true
+    });
+    if (!readback.snapshot) {
+      return {
+        editCommitted: true,
+        readbackConfirmed: false,
+        readbackWarnings: readback.warnings.length ? readback.warnings : ["Premiere clip readback is unconfirmed after the edit was committed"]
+      };
+    }
+    return {
+      ...readback.snapshot,
+      editCommitted: true,
+      readbackConfirmed: true,
+      ...(readback.warnings.length ? { readbackWarnings: readback.warnings } : {})
+    };
+  });
+}
+
+function sequenceEditor(sequence: unknown) {
+  const editorType = property(premiereModule(), "SequenceEditor");
+  const getEditor = property<Callable>(editorType, "getEditor");
+  const editor = getEditor ? getEditor.call(editorType, sequence) : undefined;
+  if (!editor) unavailable("Premiere SequenceEditor");
+  return editor;
+}
+
+async function targetTrackClipSnapshots(
+  sequence: unknown,
+  mediaType: ClipMediaType,
+  trackIndex: number
+): Promise<Array<Awaited<ReturnType<typeof serializeClip>>>> {
+  const tracks = await sequenceTracks(sequence, mediaType);
+  const track = tracks[trackIndex];
+  if (!track) return [];
+  const clips = await trackClipObjects(track);
+  const snapshots: Array<Awaited<ReturnType<typeof serializeClip>>> = [];
+  for (let index = 0; index < clips.length; index += 1) {
+    snapshots.push(await serializeClip(clips[index], sequence, mediaType, trackIndex, index));
+  }
+  return snapshots;
+}
+
+// Copy one clip by a time offset and a track offset, optionally into another sequence in the same project. The clone
+// action keeps the clip speed, in/out and effects; a track offset past the last track adds a track. The new copy is
+// located by re-enumerating the whole target track and filtering by source material, media range and requested start,
+// so start is the host-reported value after frame snapping; requestedStart is only an estimate.
+async function cloneClip(request: RpcRequest) {
+  return withProjectEditLock(request, async (project, checkDeadline) => {
+    const sequence = await requireSequence(request.args?.[0], project);
+    const { snapshot } = await resolveClipTarget(sequence, request.args?.[1]);
+    const payload = isObject(request.args?.[2]) ? request.args?.[2] : {};
+    const targetRef = agreeAliases(payload, ["targetSequence", "target_sequence"], "clone targetSequence", sameScalarAlias);
+    const targetSequence = targetRef === undefined ? sequence : await requireSequence(targetRef, project);
+    const timeOffsetRaw = agreeAliases(payload, ["timeOffset", "time_offset", "offset"], "clone time offset", sameTimeAlias);
+    const timeOffsetTicks = timeOffsetRaw === undefined ? BigInt(0) : clipTimeTicks(timeOffsetRaw, "Premiere clone time offset", true);
+    const timeOffsetValue = premiereTickTime(timeOffsetRaw ?? 0);
+    const videoTrackOffset = clipInteger(
+      agreeAliases(payload, ["videoTrackOffset", "video_track_offset"], "clone videoTrackOffset", sameIntegerAlias),
+      "Premiere clone videoTrackOffset (integer)",
+      0
+    );
+    const audioTrackOffset = clipInteger(
+      agreeAliases(payload, ["audioTrackOffset", "audio_track_offset"], "clone audioTrackOffset", sameIntegerAlias),
+      "Premiere clone audioTrackOffset (integer)",
+      0
+    );
+    const alignToVideo = optionalBooleanField(payload, ["alignToVideo", "align_to_video"], false, "Premiere clone alignToVideo (boolean)");
+    const insert = optionalBooleanField(payload, ["insert", "isInsert", "is_insert"], false, "Premiere clone insert (boolean)");
+    const editor = sequenceEditor(targetSequence);
+    if (!property<Callable>(editor, "createCloneTrackItemAction")) unavailable("Premiere SequenceEditor.createCloneTrackItemAction");
+    const commandName = asString(request.options?.commandName) ?? "Clone clip";
+    const rechecked = await revalidateClipBeforeLock(sequence, request.args?.[1], snapshot);
+    const finalTarget = rechecked.target;
+    // R4: target track and boundary come from the final rechecked source position/media type.
+    const trackIndex = finalTarget.trackIndex + (finalTarget.mediaType === "video" ? videoTrackOffset : audioTrackOffset);
+    if (trackIndex < 0) unavailable("Premiere clone target track (offset goes below the first track)");
+    let sourceStart = clipTickCount(rechecked.snapshot.start);
+    if (sourceStart === undefined) sourceStart = clipTickCount(await readValue(finalTarget.clip, "getStartTime", "startTime", "start"));
+    if (sourceStart === undefined) unavailable("Premiere clip start time (cannot verify the clone boundary)");
+    if (sourceStart + timeOffsetTicks < BigInt(0)) unavailable("Premiere clone (the copy would start before time zero)");
+    const beforeClips = await targetTrackClipSnapshots(targetSequence, finalTarget.mediaType, trackIndex);
+    const toleranceTicks = await clipSnapTolerance(targetSequence);
+    const projectIdentity = await checkActiveProjectIdentity(project, "clip edit");
+    const sequenceIds = sequenceIdentityStrings(sequence);
+    if (!sequenceIds.length) clipIdentityUnavailable("Premiere parent sequence identity is unavailable for a verifiable clip edit");
+    const targetSequenceIds = targetSequence === sequence ? sequenceIds : sequenceIdentityStrings(targetSequence);
+    if (!targetSequenceIds.length) clipIdentityUnavailable("Premiere clone target sequence identity is unavailable");
+    const create = property<Callable>(editor, "createCloneTrackItemAction");
+    if (!create) unavailable("Premiere SequenceEditor.createCloneTrackItemAction");
+    const guard: ClipWriteGuard = {
+      project,
+      projectIdentity,
+      sequence,
+      sequenceIds,
+      target: rechecked.target,
+      snapshot: rechecked.snapshot,
+      nativeReference: rechecked.nativeReference,
+      targetSequence,
+      targetSequenceIds
+    };
+    checkDeadline();
+    await executeProjectActions(
+      project,
+      [() => create.call(editor, finalTarget.clip, timeOffsetValue, videoTrackOffset, audioTrackOffset, alignToVideo, insert)],
+      commandName,
+      () => verifyClipWriteUnderLock(guard, checkDeadline)
+    );
+    const warnings: string[] = [];
+    let sequencePayload: unknown = null;
+    try {
+      sequencePayload = await serializeSequence(targetSequence);
+    } catch (error) {
+      warnings.push(`target sequence readback failed: ${errorMessage(error)}`);
+    }
+    const requestedStartTicks = sourceStart + timeOffsetTicks;
+    let copy: ClipSnapshot | null = null;
+    try {
+      const afterClips = await targetTrackClipSnapshots(targetSequence, finalTarget.mediaType, trackIndex);
+      // Inspect the whole post-transaction target track instead of a multiset difference: an inserted copy can
+      // collide with a pre-existing identical clip in beforeClips (or the first readback may omit the new copy),
+      // which would leave only a shifted old clip as the diff "addition". A candidate must match the source
+      // material identity, the source media range (in/out/duration within one sequence frame) and the requested
+      // start within one sequence frame. Known native IDs from beforeClips cannot be the newly created copy.
+      const beforeNativeIds = new Set<string>();
+      for (const item of beforeClips) {
+        if (item.idSource === "native") beforeNativeIds.add(String(item.id));
+      }
+      const sourceNativeId = rechecked.snapshot.idSource === "native" ? String(rechecked.snapshot.id) : undefined;
+      const qualified = afterClips.filter((candidate) => {
+        if (!clipMaterialMatches(rechecked.snapshot, candidate)) return false;
+        for (const key of ["inPoint", "outPoint", "duration"]) {
+          const expectedRange = clipTickCount(property(rechecked.snapshot, key));
+          if (expectedRange !== undefined && !ticksWithin(clipTickCount(property(candidate, key)), expectedRange, toleranceTicks)) return false;
+        }
+        if (!ticksWithin(clipTickCount(candidate.start), requestedStartTicks, toleranceTicks)) return false;
+        if (candidate.idSource === "native") {
+          if (sourceNativeId !== undefined && String(candidate.id) === sourceNativeId) return false;
+          if (beforeNativeIds.has(String(candidate.id))) return false;
+        }
+        return true;
+      });
+      if (qualified.length === 1) {
+        const candidate = qualified[0];
+        // A derived ID has no stable identity. If the single remaining candidate is byte-for-byte the
+        // pre-transaction snapshot of an old clip on the target track, it cannot be confirmed as the new copy
+        // (a first readback may have omitted the real copy without shifting the old source). Native-ID
+        // candidates are already filtered by beforeNativeIds above and are not subject to this check.
+        const unchangedDerivedBefore =
+          candidate.idSource === "derived" && beforeClips.some((item) => clipRecognitionKey(item) === clipRecognitionKey(candidate));
+        // An insert can ripple a pre-existing same-material derived clip forward by the inserted duration.
+        // Its start/end fingerprint changes, so unchangedDerivedBefore no longer matches; if the first readback
+        // omitted the real copy, that shifted old clip can be the only qualified candidate. Keep this check
+        // conservative: do not rule out a prior solely because inPoint/outPoint/duration were unreadable or changed.
+        const sourceDurationTicks = clipTickCount(rechecked.snapshot.duration);
+        const candidateDurationTicks = clipTickCount(property(candidate, "duration"));
+        let insertionDuration = sourceDurationTicks ?? candidateDurationTicks;
+        if (insertionDuration === undefined) {
+          for (const item of [rechecked.snapshot, candidate]) {
+            const startTicks = clipTickCount(item.start);
+            const endTicks = clipTickCount(item.end);
+            if (startTicks !== undefined && endTicks !== undefined && endTicks > startTicks) {
+              insertionDuration = endTicks - startTicks;
+              break;
+            }
+          }
+        }
+        let insertShiftedDerivedBefore = false;
+        let insertShiftedDurationUnavailable = false;
+        if (candidate.idSource === "derived" && insert === true) {
+          for (const prior of beforeClips) {
+            if (prior.idSource !== "derived" || !clipMaterialMatches(prior, candidate)) continue;
+            const priorStart = clipTickCount(prior.start);
+            const candidateStart = clipTickCount(candidate.start);
+            if (priorStart === undefined || candidateStart === undefined || candidateStart <= priorStart) continue;
+            if (priorStart < requestedStartTicks - toleranceTicks) continue;
+            if (insertionDuration === undefined) {
+              insertShiftedDerivedBefore = true;
+              insertShiftedDurationUnavailable = true;
+              break;
+            }
+            if (ticksWithin(candidateStart - priorStart, insertionDuration, toleranceTicks)) {
+              insertShiftedDerivedBefore = true;
+              break;
+            }
+          }
+        }
+        if (unchangedDerivedBefore) {
+          warnings.push("Premiere clone readback candidate is an unchanged pre-existing derived clip (its fingerprint exists in beforeClips); the new copy cannot be confirmed");
+        } else if (insertShiftedDerivedBefore) {
+          warnings.push(
+            insertShiftedDurationUnavailable
+              ? "Premiere clone readback candidate is a suspicious pre-existing derived clip shifted forward by the insert, but the inserted duration is unavailable; the new copy cannot be confirmed"
+              : "Premiere clone readback candidate is a pre-existing derived clip shifted forward by the insert (matching a beforeClips clip moved by the inserted duration); the new copy cannot be confirmed"
+          );
+        } else if (candidate.idSource !== "native" && !hasWritableDerivedFingerprint(candidate)) {
+          warnings.push("Premiere clone readback matched a derived clip without a complete writable fingerprint (projectItemId and comparable start/end/inPoint/outPoint); the clone was committed but readback is unconfirmed; re-enumerate the track before further edits");
+        } else {
+          copy = candidate;
+        }
+      } else if (qualified.length === 0) {
+        warnings.push("Premiere clone readback found no clip on the target track matching the source material, media range and requested start; the clone was committed but readback is unconfirmed");
+      } else {
+        warnings.push(`Premiere clone readback found ${qualified.length} clips on the target track matching the source material, media range and requested start; the new copy cannot be identified`);
+      }
+    } catch (error) {
+      warnings.push(`Premiere clone readback failed after the clone was committed: ${errorMessage(error)}`);
+    }
+    const requestedStart = premiereTickTime({ ticks: requestedStartTicks.toString() });
+    return {
+      cloned: true,
+      editCommitted: true,
+      readbackConfirmed: copy !== null,
+      sequence: sequencePayload,
+      mediaType: finalTarget.mediaType,
+      trackIndex,
+      source: rechecked.snapshot,
+      copy,
+      start: copy ? copy.start : null,
+      requestedStart: serializeTime(requestedStart),
+      timeOffset: serializeTime(timeOffsetValue),
+      ...(warnings.length ? { readbackWarnings: warnings } : {})
+    };
+  });
+}
+
+async function withTrackItemSelection(clips: unknown[], use: (selection: unknown) => Promise<void>): Promise<void> {
+  const selectionType = property(premiereModule(), "TrackItemSelection");
+  const createEmpty = property<Callable>(selectionType, "createEmptySelection");
+  if (!createEmpty) unavailable("Premiere TrackItemSelection.createEmptySelection");
+  let pending: Promise<void> | undefined;
+  const made = createEmpty.call(selectionType, (selection: unknown) => {
+    const add = property<Callable>(selection, "addItem");
+    if (!add) unavailable("Premiere TrackItemSelection.addItem");
+    for (const clip of clips) {
+      if (add.call(selection, clip, false) === false) unavailable("Premiere TrackItemSelection.addItem failed");
+    }
+    pending = use(selection);
+  });
+  if (made === false) {
+    if (pending) await pending.catch(() => undefined);
+    unavailable("Premiere TrackItemSelection.createEmptySelection failed");
+  }
+  if (!pending) unavailable("Premiere TrackItemSelection.createEmptySelection returned no selection");
+  await pending;
+}
+
+// Remove one clip from the timeline. The selection lives inside the createEmptySelection callback, so the whole edit
+// is one transaction and one undo step. The ripple option closes the resulting gap.
+async function removeClip(request: RpcRequest) {
+  return withProjectEditLock(request, async (project, checkDeadline) => {
+    const sequence = await requireSequence(request.args?.[0], project);
+    let ref = request.args?.[1];
+    if (Array.isArray(ref)) {
+      if (ref.length !== 1) unavailable("Premiere clip remove edits one clip per call");
+      ref = ref[0];
+    }
+    if (ref === undefined || ref === null) unavailable("Premiere clip to remove");
+    const { target, snapshot } = await resolveClipTarget(sequence, ref);
+    const payload = isObject(request.args?.[2]) ? request.args?.[2] : {};
+    const ripple = optionalBooleanField(payload, ["ripple"], false, "Premiere clip remove ripple (boolean)");
+    const editor = sequenceEditor(sequence);
+    if (!property<Callable>(editor, "createRemoveItemsAction")) unavailable("Premiere SequenceEditor.createRemoveItemsAction");
+    const mediaTypes = property(property(premiereModule(), "Constants"), "MediaType");
+    const nativeType = property(mediaTypes, target.mediaType === "video" ? "VIDEO" : "AUDIO");
+    if (nativeType === undefined) unavailable("Premiere MediaType constant");
+    const commandName = asString(request.options?.commandName) ?? "Remove clip";
+    const rechecked = await revalidateClipBeforeLock(sequence, ref, snapshot);
+    const projectIdentity = await checkActiveProjectIdentity(project, "clip edit");
+    const sequenceIds = sequenceIdentityStrings(sequence);
+    if (!sequenceIds.length) clipIdentityUnavailable("Premiere parent sequence identity is unavailable for a verifiable clip edit");
+    const create = property<Callable>(editor, "createRemoveItemsAction");
+    if (!create) unavailable("Premiere SequenceEditor.createRemoveItemsAction");
+    const guard: ClipWriteGuard = {
+      project,
+      projectIdentity,
+      sequence,
+      sequenceIds,
+      target: rechecked.target,
+      snapshot: rechecked.snapshot,
+      nativeReference: rechecked.nativeReference
+    };
+    checkDeadline();
+    await withTrackItemSelection([rechecked.target.clip], (selection) =>
+      executeProjectActions(
+        project,
+        [() => create.call(editor, selection, ripple, nativeType, false)],
+        commandName,
+        () => verifyClipWriteUnderLock(guard, checkDeadline)
+      )
+    );
+    return { removed: [rechecked.snapshot], ripple };
   });
 }
 
@@ -862,21 +2395,49 @@ async function executeProjectActions(
   const execute = property<Callable>(project, "executeTransaction");
   if (!execute) unavailable("Premiere project.executeTransaction");
   let result: unknown;
+  let callbackRan = false;
+  let transactionReturned = false;
+  let callbackError: unknown;
   const run = () => {
-    beforeWrite?.();
-    result = execute.call(project, (compound: unknown) => {
-      const add = property<Callable>(compound, "addAction") ?? property<Callable>(compound, "add");
-      if (!add) unavailable("Premiere compound action");
-      for (const createAction of createActions) {
-        const action = createAction();
-        if (!action) unavailable("Premiere action creation failed");
-        if (add.call(compound, action) === false) unavailable("Premiere compound action addAction failed");
-      }
-    }, commandName);
+    if (callbackRan) unavailable("Premiere project edit callback ran more than once");
+    callbackRan = true;
+    try {
+      beforeWrite?.();
+      result = execute.call(project, (compound: unknown) => {
+        const add = property<Callable>(compound, "addAction") ?? property<Callable>(compound, "add");
+        if (!add) unavailable("Premiere compound action");
+        for (const createAction of createActions) {
+          const action = createAction();
+          if (!action) unavailable("Premiere action creation failed");
+          if (add.call(compound, action) === false) unavailable("Premiere compound action addAction failed");
+        }
+      }, commandName);
+      transactionReturned = true;
+    } catch (error) {
+      callbackError = error;
+      throw error;
+    }
   };
   const lockedAccess = property<Callable>(project, "lockedAccess");
-  if (lockedAccess) await maybePromise(lockedAccess.call(project, run));
-  else run();
+  if (lockedAccess) {
+    let lockResult: unknown;
+    try {
+      lockResult = await maybePromise(lockedAccess.call(project, run));
+    } catch (error) {
+      if (callbackError !== undefined) throw callbackError;
+      throw error;
+    }
+    if (callbackError !== undefined) throw callbackError;
+    if (lockResult === false) {
+      if (!callbackRan) unavailable("Premiere project lockedAccess returned false without running the edit callback; nothing was written");
+      if (!transactionReturned) unavailable("Premiere project lockedAccess returned false before the transaction callback completed; the edit is not confirmed");
+      unavailable("Premiere project lockedAccess returned false after the transaction callback ran; the edit is not confirmed");
+    }
+    if (!callbackRan) unavailable("Premiere project lockedAccess did not run the edit callback; nothing was written");
+    if (!transactionReturned) unavailable("Premiere project lockedAccess returned before the transaction callback completed; the edit is not confirmed");
+  } else {
+    run();
+  }
   if (await maybePromise(result) === false) unavailable("Premiere transaction failed");
 }
 
@@ -1173,6 +2734,7 @@ async function serializeClip(clip: unknown, sequence: unknown, mediaType: "video
   return {
     id: nativeId ?? `${parentSequenceId}/${mediaType}/${trackIndex}/${clipIndex}`,
     idSource: nativeId === undefined ? "derived" : "native",
+    sequenceId: parentSequenceId,
     name: asString(await readValue(clip, "getName", "name")) ?? asString(property(projectItem, "name")),
     projectItemId: await projectItemId(projectItem),
     mediaPath: asString(property(clip, "mediaPath")) ?? await projectItemMediaPath(projectItem) ?? asString(property(projectItem, "treePath")),

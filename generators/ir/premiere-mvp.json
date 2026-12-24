@@ -40,7 +40,7 @@
       ]
     },
     {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}]},
-    {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}]},
+    {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}]},
     {
       "name": "projectItem",
       "methods": [
@@ -154,7 +154,11 @@
       "methods": [
         {"name": "createMarker", "returns": "Marker"},
         {"name": "export", "returns": "ExportJob"},
-        {"name": "exportFrame", "returns": "ExportJob"}
+        {"name": "exportFrame", "returns": "ExportJob"},
+        {"name": "setClipRange", "returns": "Clip"},
+        {"name": "moveClip", "returns": "Clip"},
+        {"name": "cloneClip", "returns": "dict"},
+        {"name": "removeClip", "returns": "dict"}
       ]
     },
     {
@@ -188,6 +192,9 @@
         {"name": "speed_reversed", "type": "bool | None"},
         {"name": "is_enabled", "type": "bool | None"},
         {"name": "is_selected", "type": "bool | None"},
+        {"name": "edit_committed", "type": "bool | None"},
+        {"name": "readback_confirmed", "type": "bool | None"},
+        {"name": "readback_warnings", "type": "list[str] | None"},
         {"name": "typename", "type": "str | None"}
       ]
     },
