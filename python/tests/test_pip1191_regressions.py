@@ -390,16 +390,30 @@ class ReleasePathFailPropagationTests(unittest.TestCase):
             job = _job_block(text, job_name)
             self.assertFalse(job, f"{job_name} belongs only to release-please.yml")
 
-    def test_release_please_pypi_waits_for_every_release_artifact(self) -> None:
+    def test_release_please_pypi_depends_only_on_python_package(self) -> None:
         text = RELEASE_PLEASE_FILE.read_text(encoding="utf-8")
         job = _job_block(text, "pypi")
         self.assertTrue(job, "release-please.yml must define a PyPI publisher")
-        for dependency in ("release-please", "python-package", "windows-package", "standalone-package"):
-            self.assertRegex(
-                job,
-                rf"(?m)^\s+-\s+{re.escape(dependency)}\s*$",
-                f"PyPI publication must wait for {dependency}",
-            )
+        lines = job.splitlines()
+        start = next(
+            (i + 1 for i, line in enumerate(lines) if re.match(r"^ {4}needs:\s*$", line)),
+            None,
+        )
+        self.assertIsNotNone(start, "pypi job must declare a needs list")
+        assert start is not None
+        needs = []
+        for line in lines[start:]:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            match = re.match(r"^ {6}-\s+(\S+)\s*$", line)
+            if not match:
+                break
+            needs.append(match.group(1))
+        self.assertEqual(
+            needs,
+            ["release-please", "python-package"],
+            "PyPI publication must wait only for release-please and python-package",
+        )
 
     def test_release_please_build_jobs_pin_checkout_to_release_tag(self) -> None:
         text = RELEASE_PLEASE_FILE.read_text(encoding="utf-8")
