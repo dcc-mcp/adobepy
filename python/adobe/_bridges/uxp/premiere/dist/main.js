@@ -540,7 +540,7 @@
             "overwriteProjectItemWithOptions"
           ],
           track: ["getClips"],
-          clip: ["getSelected", "setRange", "move", "clone", "remove"],
+          clip: ["getSelected", "setRange", "move", "clone", "remove", "edit"],
           projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath"],
           bin: ["create"],
           marker: ["getMarkers", "create"],
@@ -581,6 +581,7 @@
       if (request.namespace === "clip" && request.method === "move") return moveClip(request);
       if (request.namespace === "clip" && request.method === "clone") return cloneClip(request);
       if (request.namespace === "clip" && request.method === "remove") return removeClip(request);
+      if (request.namespace === "clip" && request.method === "edit") return editClips(request);
       if (request.namespace === "projectItem" && request.method === "getChildren") return projectItemChildren(request);
       if (request.namespace === "projectItem" && request.method === "getSelected") return selectedProjectItems();
       if (request.namespace === "projectItem" && request.method === "findByMediaPath") return projectItemsByMediaPath(request);
@@ -2193,6 +2194,548 @@
         )
       );
       return { removed: [rechecked.snapshot], ripple };
+    });
+  }
+  var MAX_BATCH_CLIP_OPERATIONS = 500;
+  var MAX_BATCH_CLIP_REFERENCES = 500;
+  async function withTrackItemSelections(entries, use) {
+    if (entries.length === 0) return use();
+    const [first, ...rest] = entries;
+    return withTrackItemSelection(first.clips, (selection) => {
+      first.selection = selection;
+      return withTrackItemSelections(rest, use);
+    });
+  }
+  function verifyBatchWriteUnderLock(guard, checkDeadline) {
+    checkDeadline();
+    const capturedCheck = syncProjectIdentityCompare(guard.project, guard.projectIdentity);
+    if (capturedCheck === "mismatch") clipIdentityMismatch("Premiere project identity changed before batch clip edit");
+    const activeRead = syncActiveProject();
+    if (activeRead.ok) {
+      const active = activeRead.value;
+      if (active !== guard.project) {
+        const activeCheck = syncProjectIdentityCompare(active, guard.projectIdentity);
+        if (activeCheck === "mismatch") clipIdentityMismatch("Active Premiere project changed before batch clip edit");
+        if (activeCheck === "unknown") {
+          clipIdentityUnavailable("Active Premiere project identity cannot be verified synchronously inside project.lockedAccess; nothing was written");
+        }
+      }
+    } else if (activeRead.kind === "error") {
+      clipIdentityUnavailable(`Active Premiere project cannot be read synchronously inside project.lockedAccess: ${activeRead.reason}; nothing was written`);
+    }
+    const sequenceIdsNow = syncSequenceIdentityStrings(guard.sequence);
+    if (sequenceIdsNow.ok) {
+      if (!sequenceIdsNow.value.length || !guard.sequenceIds.every((id) => sequenceIdsNow.value.includes(id))) {
+        clipIdentityMismatch("Premiere parent sequence identity changed before batch clip edit");
+      }
+    } else if (sequenceIdsNow.kind === "error") {
+      clipIdentityUnavailable(`Premiere parent sequence identity cannot be read synchronously inside project.lockedAccess: ${sequenceIdsNow.reason}; nothing was written`);
+    }
+    const sequencesRead = syncProjectSequences(guard.project);
+    if (sequencesRead.ok) {
+      const stillPresent = sequencesRead.items.some(
+        (candidate) => candidate === guard.sequence || guard.sequenceIds.some((id) => sequenceIdentityMatches(candidate, id))
+      );
+      if (!stillPresent) clipIdentityMismatch("Premiere parent sequence is no longer in the project");
+    }
+    for (const target of guard.targetSequences) {
+      const targetIdsNow = syncSequenceIdentityStrings(target.sequence);
+      if (targetIdsNow.ok) {
+        if (!targetIdsNow.value.length || !target.ids.every((id) => targetIdsNow.value.includes(id))) {
+          clipIdentityMismatch("Premiere target sequence identity changed before batch clip edit");
+        }
+      } else if (targetIdsNow.kind === "error") {
+        clipIdentityUnavailable(`Premiere target sequence identity cannot be read synchronously inside project.lockedAccess: ${targetIdsNow.reason}; nothing was written`);
+      }
+      if (sequencesRead.ok) {
+        const targetStillPresent = sequencesRead.items.some(
+          (candidate) => candidate === target.sequence || target.ids.some((id) => sequenceIdentityMatches(candidate, id))
+        );
+        if (!targetStillPresent) clipIdentityMismatch("Premiere clone target sequence is no longer in the project");
+      }
+    }
+    for (const entry of guard.clips) {
+      let clipToVerify = entry.target.clip;
+      if (entry.nativeReference) {
+        const found = syncFindNativeClip(guard.sequence, String(entry.snapshot.id));
+        if (found.available) {
+          if (found.ambiguous) clipIdentityAmbiguous(`Premiere clip id ${String(entry.snapshot.id)} matches more than one clip in the parent sequence`);
+          if (!found.target) clipIdentityStale("Premiere clip is no longer present in the parent sequence; re-read the clip and retry");
+          if (found.target.mediaType !== entry.target.mediaType || found.target.trackIndex !== entry.target.trackIndex || found.target.clipIndex !== entry.target.clipIndex) {
+            clipIdentityStale("Premiere clip position changed before batch clip edit; re-read the clip and retry");
+          }
+          clipToVerify = found.target.clip;
+        }
+      } else {
+        const atPosition = syncClipAtPosition(guard.sequence, entry.target.mediaType, entry.target.trackIndex, entry.target.clipIndex);
+        if (atPosition.available) {
+          if (!atPosition.clip) clipIdentityStale("Premiere clip at the referenced track/index is no longer present; re-read the clip and retry");
+          clipToVerify = atPosition.clip;
+        }
+      }
+      syncVerifyClipSnapshot(clipToVerify, entry.snapshot);
+    }
+    checkDeadline();
+  }
+  function sameExpectedProjectPath(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    return normalizeProjectPath(a) === normalizeProjectPath(b);
+  }
+  function clipPositionKey(target) {
+    return `${target.mediaType}:${target.trackIndex}:${target.clipIndex}`;
+  }
+  async function editClips(request) {
+    return withProjectEditLock(request, async (project, checkDeadline) => {
+      const operations = request.args?.[1];
+      if (!Array.isArray(operations) || operations.length === 0) {
+        unavailable("Premiere clip edits (give a non-empty operations array)");
+      }
+      if (operations.length > MAX_BATCH_CLIP_OPERATIONS) {
+        unavailable(`Premiere clip edits (at most ${MAX_BATCH_CLIP_OPERATIONS} operations)`);
+      }
+      const rawOptions = request.args?.[2];
+      if (rawOptions !== void 0 && rawOptions !== null && (!isObject(rawOptions) || Array.isArray(rawOptions))) {
+        unavailable("Premiere clip edits options must be an object");
+      }
+      const options = isObject(rawOptions) ? rawOptions : {};
+      const expectedGuidRaw = agreeAliases(
+        options,
+        ["expectedProjectGuid", "expected_project_guid"],
+        "clip edits expectedProjectGuid",
+        sameScalarAlias
+      );
+      let expectedGuid;
+      if (expectedGuidRaw !== void 0) {
+        if (typeof expectedGuidRaw !== "string" || expectedGuidRaw.length === 0) {
+          unavailable("Premiere clip edits expectedProjectGuid must be a non-empty string");
+        }
+        expectedGuid = expectedGuidRaw;
+      }
+      const expectedPathRaw = agreeAliases(
+        options,
+        ["expectedProjectPath", "expected_project_path"],
+        "clip edits expectedProjectPath",
+        sameExpectedProjectPath
+      );
+      let expectedPath;
+      if (expectedPathRaw !== void 0) {
+        if (typeof expectedPathRaw !== "string" || expectedPathRaw.length === 0) {
+          unavailable("Premiere clip edits expectedProjectPath must be a non-empty string");
+        }
+        expectedPath = normalizeProjectPath(expectedPathRaw);
+        if (!expectedPath) {
+          unavailable("Premiere clip edits expectedProjectPath must be a non-empty path");
+        }
+      }
+      const projectIdentity = await checkActiveProjectIdentity(project, "clip edit");
+      if (expectedGuid !== void 0 && (!projectIdentity.guid || projectIdentity.guid !== expectedGuid)) {
+        clipIdentityMismatch("Premiere clip edits: active project GUID does not match expectedProjectGuid; nothing was changed");
+      }
+      if (expectedPath !== void 0 && (!projectIdentity.path || projectIdentity.path !== expectedPath)) {
+        clipIdentityMismatch("Premiere clip edits: active project path does not match expectedProjectPath; nothing was changed");
+      }
+      const sequence = await requireSequence(request.args?.[0], project);
+      const sequenceIds = sequenceIdentityStrings(sequence);
+      if (!sequenceIds.length) {
+        clipIdentityUnavailable("Premiere parent sequence identity is unavailable for a verifiable batch clip edit");
+      }
+      const mediaTypes = property(property(premiereModule(), "Constants"), "MediaType");
+      const planned = [];
+      const targetSequenceMap = /* @__PURE__ */ new Map();
+      const usageByPos = /* @__PURE__ */ new Map();
+      const usageByNativeId = /* @__PURE__ */ new Map();
+      const usageByObj = /* @__PURE__ */ new WeakMap();
+      const claimClipUsage = (target, snapshot, role, label) => {
+        const posKey = clipPositionKey(target);
+        const nativeKey = snapshot.idSource === "native" ? String(snapshot.id) : void 0;
+        let usage = usageByPos.get(posKey);
+        if (!usage && nativeKey !== void 0) usage = usageByNativeId.get(nativeKey);
+        if (!usage && isObject(target.clip)) usage = usageByObj.get(target.clip);
+        if (!usage) usage = {};
+        usageByPos.set(posKey, usage);
+        if (nativeKey !== void 0) usageByNativeId.set(nativeKey, usage);
+        if (isObject(target.clip)) usageByObj.set(target.clip, usage);
+        if (role === "clone") {
+          if (usage.mutatedBy !== void 0) {
+            unavailable(`Premiere clip edit ${label}: cannot clone and modify the same clip in one batch (conflicts with ${usage.mutatedBy})`);
+          }
+          usage.clonedBy = usage.clonedBy ?? label;
+        } else {
+          if (usage.mutatedBy !== void 0) {
+            unavailable(`Premiere clip edit ${label}: duplicate or conflicting edit on the same clip in one batch (conflicts with ${usage.mutatedBy})`);
+          }
+          if (usage.clonedBy !== void 0) {
+            unavailable(`Premiere clip edit ${label}: cannot modify and clone the same clip in one batch (conflicts with ${usage.clonedBy})`);
+          }
+          usage.mutatedBy = label;
+        }
+      };
+      let totalClipRefs = 0;
+      const countRef = () => {
+        totalClipRefs += 1;
+        if (totalClipRefs > MAX_BATCH_CLIP_REFERENCES) {
+          unavailable(`Premiere clip edits (at most ${MAX_BATCH_CLIP_REFERENCES} clip references per batch)`);
+        }
+      };
+      for (let index = 0; index < operations.length; index += 1) {
+        const operation = operations[index];
+        if (!isObject(operation) || Array.isArray(operation)) {
+          unavailable(`Premiere clip edit operation ${index} must be an object`);
+        }
+        const kind = asString(property(operation, "op"));
+        const label = `operation ${index} (${kind ?? "?"})`;
+        if (kind === "move") {
+          countRef();
+          const ref = property(operation, "clip");
+          const { target, snapshot } = await resolveClipTarget(sequence, ref);
+          claimClipUsage(target, snapshot, "mutate", label);
+          const offsetRaw = agreeAliases(operation, ["offset", "timeOffset", "time_offset"], `${label} offset`, sameTimeAlias);
+          const startRaw = agreeAliases(operation, ["start", "startTime", "start_time"], `${label} start`, sameTimeAlias);
+          if (offsetRaw === void 0 === (startRaw === void 0)) {
+            unavailable(`Premiere clip edit ${label}: give exactly one of offset or start`);
+          }
+          let currentStart = clipTickCount(snapshot.start);
+          if (currentStart === void 0) {
+            currentStart = clipTickCount(await readValue(target.clip, "getStartTime", "startTime", "start"));
+          }
+          if (currentStart === void 0) {
+            unavailable(`Premiere clip edit ${label}: clip start time is unavailable`);
+          }
+          const offsetTicks = offsetRaw !== void 0 ? clipTimeTicks(offsetRaw, `Premiere clip edit ${label} offset`, true) : clipTimeTicks(startRaw, `Premiere clip edit ${label} start`, false) - currentStart;
+          if (currentStart + offsetTicks < BigInt(0)) {
+            unavailable(`Premiere clip edit ${label}: the clip would start before time zero`);
+          }
+          if (!property(target.clip, "createMoveAction")) unavailable("Premiere clip.createMoveAction");
+          planned.push({ kind: "move", label, ref, snapshot, offsetRaw, startRaw });
+        } else if (kind === "trim") {
+          countRef();
+          const ref = property(operation, "clip");
+          const { target, snapshot } = await resolveClipTarget(sequence, ref);
+          claimClipUsage(target, snapshot, "mutate", label);
+          const field = (key, snake) => agreeAliases(operation, [key, snake], `${label} ${key}`, sameTimeAlias);
+          const rawIn = field("inPoint", "in_point");
+          const rawOut = field("outPoint", "out_point");
+          const rawStart = field("start", "start");
+          const rawEnd = field("end", "end");
+          const mediaTime = rawIn !== void 0 || rawOut !== void 0;
+          const sequenceTime = rawStart !== void 0 || rawEnd !== void 0;
+          if (mediaTime && sequenceTime) {
+            unavailable(`Premiere clip edit ${label}: do not mix media time inPoint/outPoint with sequence time start/end`);
+          }
+          if (!mediaTime && !sequenceTime) {
+            unavailable(`Premiere clip edit ${label}: give at least one of inPoint, outPoint, start, end`);
+          }
+          const defs = [
+            ["inPoint", "createSetInPointAction", rawIn],
+            ["outPoint", "createSetOutPointAction", rawOut],
+            ["start", "createSetStartAction", rawStart],
+            ["end", "createSetEndAction", rawEnd]
+          ];
+          const ticks = {};
+          const steps = [];
+          for (const [key, methodName, raw] of defs) {
+            if (raw === void 0) continue;
+            ticks[key] = clipTimeTicks(raw, `Premiere clip edit ${label} ${key}`, false);
+            if (!property(target.clip, methodName)) unavailable(`Premiere clip.${methodName}`);
+            steps.push({ key, methodName, value: premiereTickTime(raw) });
+          }
+          const currentIn = clipTickCount(snapshot.inPoint);
+          const currentOut = clipTickCount(snapshot.outPoint);
+          const currentStart = clipTickCount(snapshot.start);
+          const currentEnd = clipTickCount(snapshot.end);
+          if (mediaTime) {
+            if (ticks.inPoint !== void 0 && ticks.outPoint !== void 0 && ticks.inPoint >= ticks.outPoint) {
+              unavailable(`Premiere clip edit ${label}: inPoint must be less than outPoint`);
+            }
+            if (ticks.inPoint !== void 0 && ticks.outPoint === void 0 && currentOut !== void 0 && ticks.inPoint >= currentOut) {
+              unavailable(`Premiere clip edit ${label}: inPoint must be less than the current outPoint`);
+            }
+            if (ticks.outPoint !== void 0 && ticks.inPoint === void 0 && currentIn !== void 0 && ticks.outPoint <= currentIn) {
+              unavailable(`Premiere clip edit ${label}: outPoint must be greater than the current inPoint`);
+            }
+          } else {
+            if (ticks.start !== void 0 && ticks.end !== void 0 && ticks.start >= ticks.end) {
+              unavailable(`Premiere clip edit ${label}: start must be less than end`);
+            }
+            if (ticks.start !== void 0 && ticks.end === void 0 && currentEnd !== void 0 && ticks.start >= currentEnd) {
+              unavailable(`Premiere clip edit ${label}: start must be less than the current end`);
+            }
+            if (ticks.end !== void 0 && ticks.start === void 0 && currentStart !== void 0 && ticks.end <= currentStart) {
+              unavailable(`Premiere clip edit ${label}: end must be greater than the current start`);
+            }
+          }
+          planned.push({ kind: "trim", label, ref, snapshot, mediaTime, ticks, steps });
+        } else if (kind === "clone") {
+          countRef();
+          const ref = property(operation, "clip");
+          const { target, snapshot } = await resolveClipTarget(sequence, ref);
+          claimClipUsage(target, snapshot, "clone", label);
+          const targetRef = agreeAliases(operation, ["targetSequence", "target_sequence"], `${label} targetSequence`, sameScalarAlias);
+          const targetSequence = targetRef === void 0 ? sequence : await requireSequence(targetRef, project);
+          const targetSequenceIds = targetSequence === sequence ? sequenceIds : sequenceIdentityStrings(targetSequence);
+          if (!targetSequenceIds.length) {
+            clipIdentityUnavailable(`Premiere clip edit ${label}: clone target sequence identity is unavailable`);
+          }
+          if (targetSequence !== sequence) {
+            targetSequenceMap.set(targetSequence, targetSequenceIds);
+          }
+          const timeOffsetRaw = agreeAliases(operation, ["timeOffset", "time_offset", "offset"], `${label} time offset`, sameTimeAlias);
+          const timeOffsetTicks = timeOffsetRaw === void 0 ? BigInt(0) : clipTimeTicks(timeOffsetRaw, `Premiere clip edit ${label} time offset`, true);
+          const timeOffsetValue = premiereTickTime(timeOffsetRaw ?? 0);
+          const videoTrackOffset = clipInteger(
+            agreeAliases(operation, ["videoTrackOffset", "video_track_offset"], `${label} videoTrackOffset`, sameIntegerAlias),
+            `Premiere clip edit ${label}: videoTrackOffset must be an integer`,
+            0
+          );
+          const audioTrackOffset = clipInteger(
+            agreeAliases(operation, ["audioTrackOffset", "audio_track_offset"], `${label} audioTrackOffset`, sameIntegerAlias),
+            `Premiere clip edit ${label}: audioTrackOffset must be an integer`,
+            0
+          );
+          const trackIndex = target.trackIndex + (target.mediaType === "video" ? videoTrackOffset : audioTrackOffset);
+          if (trackIndex < 0) {
+            unavailable(`Premiere clip edit ${label}: the track offset goes below the first track`);
+          }
+          let sourceStart = clipTickCount(snapshot.start);
+          if (sourceStart === void 0) {
+            sourceStart = clipTickCount(await readValue(target.clip, "getStartTime", "startTime", "start"));
+          }
+          if (sourceStart === void 0) {
+            unavailable(`Premiere clip edit ${label}: clip start time is unavailable`);
+          }
+          if (sourceStart + timeOffsetTicks < BigInt(0)) {
+            unavailable(`Premiere clip edit ${label}: the copy would start before time zero`);
+          }
+          const alignToVideo = optionalBooleanField(operation, ["alignToVideo", "align_to_video"], false, `Premiere clip edit ${label} alignToVideo (boolean)`);
+          const insert = optionalBooleanField(operation, ["insert", "isInsert", "is_insert"], false, `Premiere clip edit ${label} insert (boolean)`);
+          const editor = sequenceEditor(targetSequence);
+          if (!property(editor, "createCloneTrackItemAction")) {
+            unavailable("Premiere SequenceEditor.createCloneTrackItemAction");
+          }
+          planned.push({
+            kind: "clone",
+            label,
+            ref,
+            snapshot,
+            targetSequence,
+            targetSequenceIds,
+            timeOffsetTicks,
+            timeOffsetValue,
+            videoTrackOffset,
+            audioTrackOffset,
+            alignToVideo,
+            insert
+          });
+        } else if (kind === "remove") {
+          const refs = property(operation, "clips");
+          if (!Array.isArray(refs) || refs.length === 0) {
+            unavailable(`Premiere clip edit ${label}: give a non-empty clips array`);
+          }
+          const ripple = optionalBooleanField(operation, ["ripple"], false, `Premiere clip edit ${label} ripple (boolean)`);
+          const editor = sequenceEditor(sequence);
+          if (!property(editor, "createRemoveItemsAction")) {
+            unavailable("Premiere SequenceEditor.createRemoveItemsAction");
+          }
+          const removeRefs = [];
+          for (const ref of refs) {
+            countRef();
+            const { target, snapshot } = await resolveClipTarget(sequence, ref);
+            claimClipUsage(target, snapshot, "mutate", label);
+            const nativeType = property(mediaTypes, target.mediaType === "video" ? "VIDEO" : "AUDIO");
+            if (nativeType === void 0) unavailable("Premiere MediaType constant");
+            removeRefs.push({ ref, snapshot, mediaType: target.mediaType });
+          }
+          planned.push({ kind: "remove", label, refs: removeRefs, ripple });
+        } else {
+          unavailable(`Premiere clip edit ${label}: op must be move, trim, clone or remove`);
+        }
+      }
+      const guardMap = /* @__PURE__ */ new Map();
+      const recheck = async (ref, expected) => {
+        const result = await revalidateClipBeforeLock(sequence, ref, expected);
+        const guardKey = `${clipPositionKey(result.target)}:${result.nativeReference ? `n:${String(result.snapshot.id)}` : "d"}`;
+        if (!guardMap.has(guardKey)) {
+          guardMap.set(guardKey, {
+            target: result.target,
+            snapshot: result.snapshot,
+            nativeReference: result.nativeReference
+          });
+        }
+        return result;
+      };
+      const creators = [];
+      const removals = [];
+      for (const op of planned) {
+        if (op.kind === "move") {
+          const rechecked = await recheck(op.ref, op.snapshot);
+          let currentStart = clipTickCount(rechecked.snapshot.start);
+          if (currentStart === void 0) {
+            currentStart = clipTickCount(await readValue(rechecked.target.clip, "getStartTime", "startTime", "start"));
+          }
+          if (currentStart === void 0) {
+            unavailable(`Premiere clip edit ${op.label}: clip start time is unavailable`);
+          }
+          let offsetValue;
+          let offsetTicks;
+          if (op.offsetRaw !== void 0) {
+            offsetTicks = clipTimeTicks(op.offsetRaw, `Premiere clip edit ${op.label} offset`, true);
+            offsetValue = premiereTickTime(op.offsetRaw);
+          } else {
+            const targetStart = clipTimeTicks(op.startRaw, `Premiere clip edit ${op.label} start`, false);
+            offsetTicks = targetStart - currentStart;
+            offsetValue = premiereTickTime({ ticks: offsetTicks.toString() });
+          }
+          if (currentStart + offsetTicks < BigInt(0)) {
+            unavailable(`Premiere clip edit ${op.label}: the clip would start before time zero`);
+          }
+          const create = property(rechecked.target.clip, "createMoveAction");
+          if (!create) unavailable("Premiere clip.createMoveAction");
+          creators.push(() => create.call(rechecked.target.clip, offsetValue));
+        } else if (op.kind === "trim") {
+          const rechecked = await recheck(op.ref, op.snapshot);
+          const currentIn = clipTickCount(rechecked.snapshot.inPoint);
+          const currentOut = clipTickCount(rechecked.snapshot.outPoint);
+          const currentStart = clipTickCount(rechecked.snapshot.start);
+          const currentEnd = clipTickCount(rechecked.snapshot.end);
+          if (op.mediaTime) {
+            if (op.ticks.inPoint !== void 0 && op.ticks.outPoint === void 0 && currentOut !== void 0 && op.ticks.inPoint >= currentOut) {
+              unavailable(`Premiere clip edit ${op.label}: inPoint must be less than the current outPoint`);
+            }
+            if (op.ticks.outPoint !== void 0 && op.ticks.inPoint === void 0 && currentIn !== void 0 && op.ticks.outPoint <= currentIn) {
+              unavailable(`Premiere clip edit ${op.label}: outPoint must be greater than the current inPoint`);
+            }
+          } else {
+            if (op.ticks.start !== void 0 && op.ticks.end === void 0 && currentEnd !== void 0 && op.ticks.start >= currentEnd) {
+              unavailable(`Premiere clip edit ${op.label}: start must be less than the current end`);
+            }
+            if (op.ticks.end !== void 0 && op.ticks.start === void 0 && currentStart !== void 0 && op.ticks.end <= currentStart) {
+              unavailable(`Premiere clip edit ${op.label}: end must be greater than the current start`);
+            }
+          }
+          for (const step of op.steps) {
+            const create = property(rechecked.target.clip, step.methodName);
+            if (!create) unavailable(`Premiere clip.${step.methodName}`);
+            creators.push(() => create.call(rechecked.target.clip, step.value));
+          }
+        } else if (op.kind === "clone") {
+          const rechecked = await recheck(op.ref, op.snapshot);
+          const trackIndex = rechecked.target.trackIndex + (rechecked.target.mediaType === "video" ? op.videoTrackOffset : op.audioTrackOffset);
+          if (trackIndex < 0) {
+            unavailable(`Premiere clip edit ${op.label}: the track offset goes below the first track`);
+          }
+          let sourceStart = clipTickCount(rechecked.snapshot.start);
+          if (sourceStart === void 0) {
+            sourceStart = clipTickCount(await readValue(rechecked.target.clip, "getStartTime", "startTime", "start"));
+          }
+          if (sourceStart === void 0) {
+            unavailable(`Premiere clip edit ${op.label}: clip start time is unavailable`);
+          }
+          if (sourceStart + op.timeOffsetTicks < BigInt(0)) {
+            unavailable(`Premiere clip edit ${op.label}: the copy would start before time zero`);
+          }
+          const editor = sequenceEditor(op.targetSequence);
+          const create = property(editor, "createCloneTrackItemAction");
+          if (!create) unavailable("Premiere SequenceEditor.createCloneTrackItemAction");
+          creators.push(
+            () => create.call(
+              editor,
+              rechecked.target.clip,
+              op.timeOffsetValue,
+              op.videoTrackOffset,
+              op.audioTrackOffset,
+              op.alignToVideo,
+              op.insert
+            )
+          );
+        } else {
+          const editor = sequenceEditor(sequence);
+          const create = property(editor, "createRemoveItemsAction");
+          if (!create) unavailable("Premiere SequenceEditor.createRemoveItemsAction");
+          const byType = /* @__PURE__ */ new Map();
+          for (const entry of op.refs) {
+            const rechecked = await recheck(entry.ref, entry.snapshot);
+            const list = byType.get(rechecked.target.mediaType) ?? [];
+            list.push(rechecked.target.clip);
+            byType.set(rechecked.target.mediaType, list);
+          }
+          for (const [mediaType, clips] of byType) {
+            const nativeType = property(mediaTypes, mediaType === "video" ? "VIDEO" : "AUDIO");
+            if (nativeType === void 0) unavailable("Premiere MediaType constant");
+            const group = { clips };
+            removals.push(group);
+            creators.push(() => create.call(editor, group.selection, op.ripple, nativeType, false));
+          }
+        }
+      }
+      const finalSequences = await projectSequences(project);
+      const parentStillPresent = finalSequences.some(
+        (candidate) => candidate === sequence || sequenceIds.some((id) => sequenceIdentityMatches(candidate, id))
+      );
+      if (!parentStillPresent) {
+        clipIdentityMismatch("Premiere parent sequence is no longer in the project; nothing was changed");
+      }
+      const parentIdsNow = sequenceIdentityStrings(sequence);
+      if (!parentIdsNow.length || !sequenceIds.every((id) => parentIdsNow.includes(id))) {
+        clipIdentityMismatch("Premiere parent sequence identity changed before batch clip edit; nothing was changed");
+      }
+      for (const [targetSeq, targetIds] of targetSequenceMap.entries()) {
+        const targetStillPresent = finalSequences.some(
+          (candidate) => candidate === targetSeq || targetIds.some((id) => sequenceIdentityMatches(candidate, id))
+        );
+        if (!targetStillPresent) {
+          clipIdentityMismatch("Premiere clone target sequence is no longer in the project; nothing was changed");
+        }
+        const targetIdsNow = sequenceIdentityStrings(targetSeq);
+        if (!targetIdsNow.length || !targetIds.every((id) => targetIdsNow.includes(id))) {
+          clipIdentityMismatch("Premiere clone target sequence identity changed before batch clip edit; nothing was changed");
+        }
+      }
+      const finalProjectIdentity = await checkActiveProjectIdentity(project, "batch clip edit");
+      if (finalProjectIdentity.key !== projectIdentity.key) {
+        clipIdentityMismatch("Active Premiere project identity changed before batch clip edit; nothing was changed");
+      }
+      if (expectedGuid !== void 0 && (!finalProjectIdentity.guid || finalProjectIdentity.guid !== expectedGuid)) {
+        clipIdentityMismatch("Premiere clip edits: active project GUID does not match expectedProjectGuid; nothing was changed");
+      }
+      if (expectedPath !== void 0 && (!finalProjectIdentity.path || finalProjectIdentity.path !== expectedPath)) {
+        clipIdentityMismatch("Premiere clip edits: active project path does not match expectedProjectPath; nothing was changed");
+      }
+      const guard = {
+        project,
+        projectIdentity: finalProjectIdentity,
+        sequence,
+        sequenceIds,
+        targetSequences: Array.from(targetSequenceMap.entries()).map(([seq, ids]) => ({ sequence: seq, ids })),
+        clips: Array.from(guardMap.values())
+      };
+      const commandName = asString(request.options?.commandName) ?? "Edit clips";
+      checkDeadline();
+      await withTrackItemSelections(
+        removals,
+        () => executeProjectActions(project, creators, commandName, () => verifyBatchWriteUnderLock(guard, checkDeadline))
+      );
+      const warnings = [];
+      let projectPayload = null;
+      let sequencePayload = null;
+      try {
+        projectPayload = serializeProject(project);
+      } catch (error) {
+        warnings.push(`project readback failed: ${errorMessage(error)}`);
+      }
+      try {
+        sequencePayload = await serializeSequence(sequence);
+      } catch (error) {
+        warnings.push(`sequence readback failed: ${errorMessage(error)}`);
+      }
+      return {
+        committed: true,
+        editCommitted: true,
+        operations: operations.length,
+        actionCount: creators.length,
+        project: projectPayload,
+        sequence: sequencePayload,
+        ...warnings.length ? { readbackWarnings: warnings } : {}
+      };
     });
   }
   function firstDefined(payload, ...names) {

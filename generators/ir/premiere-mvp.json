@@ -40,7 +40,7 @@
       ]
     },
     {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}]},
-    {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}]},
+    {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}, {"name": "edit", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
     {
       "name": "projectItem",
       "methods": [
@@ -158,7 +158,8 @@
         {"name": "setClipRange", "returns": "Clip"},
         {"name": "moveClip", "returns": "Clip"},
         {"name": "cloneClip", "returns": "dict"},
-        {"name": "removeClip", "returns": "dict"}
+        {"name": "removeClip", "returns": "dict"},
+        {"name": "editClips", "returns": "dict", "source": "clip.edit"}
       ]
     },
     {
