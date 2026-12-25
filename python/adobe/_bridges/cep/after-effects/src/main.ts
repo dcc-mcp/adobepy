@@ -16,7 +16,7 @@ startCepBridge({
     namespaces: ["app", "project", "item", "layer", "mask", "effect", "text", "renderQueue", "renderQueueItem", "outputModule", "dom", "raw"],
     features: ["extendscript", "projectInfo", "projectItems", "compositions", "footageItems", "layers", "masks", "effects", "text", "renderQueue", "outputModule", "officialDom"],
     methods: {
-      app: ["getVersion", "openProject"],
+      app: ["getVersion", "getFonts", "openProject"],
       project: ["getActive", "getItems", "getCompositions", "getFootageItems", "getFolders", "getActiveItem", "getSelectedItems", "save", "importFile", "createComposition"],
       item: ["getById", "getByName"],
       layer: [
@@ -48,7 +48,7 @@ startCepBridge({
       ],
       mask: ["getMasks"],
       effect: ["getEffects", "getByName", "addEffect", "removeEffect", "getParameter", "setParameter"],
-      text: ["getSourceText", "setSourceText"],
+      text: ["getSourceText", "setSourceText", "setSourceTextStyle"],
       renderQueue: ["get", "getItems", "getItemByIndex", "addComposition", "queueSelectedCompositions", "render", "pauseRendering", "stopRendering", "showWindow", "queueInAME", "setQueueNotify"],
       renderQueueItem: ["applyTemplate", "setSettings", "setRender", "setQueueItemNotify"],
       outputModule: ["getModules", "getByIndex", "applyTemplate", "setSettings", "setOutputPath", "saveAsTemplate"],

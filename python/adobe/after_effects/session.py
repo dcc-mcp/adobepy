@@ -34,6 +34,10 @@ class AfterEffects(AfterEffectsSession):
         return self.app.version
 
     @property
+    def fonts(self) -> dict[str, Any]:
+        return self.app.fonts
+
+    @property
     def activeProject(self) -> "ProjectProxy | None":
         return self.app.activeProject
 
@@ -83,6 +87,18 @@ class AfterEffectsApp:
     @property
     def version(self) -> str:
         return str(self._session.invoke("app", "getVersion"))
+
+    def get_fonts(self) -> dict[str, Any]:
+        """Return available fonts and the project's missing/substituted fonts (AE 24.0+)."""
+        self._session.require_method("app", "getFonts")
+        return self._session.invoke("app", "getFonts")
+
+    def getFonts(self) -> dict[str, Any]:
+        return self.get_fonts()
+
+    @property
+    def fonts(self) -> dict[str, Any]:
+        return self.get_fonts()
 
     @property
     def active_project(self) -> "ProjectProxy | None":
@@ -1248,25 +1264,44 @@ class LayerProxy:
 
     def set_source_text(
         self,
-        text: str,
+        text: str | None = None,
         *,
         command_name: str | None = None,
         timeout_ms: int | None = None,
         **properties: Any,
     ) -> "SourceTextProxy":
+        """Replace text explicitly, or omit it to change style while preserving every key's words.
+
+        Style-only updates require the B3 bridge, stable layer identity, and uniform requested
+        style fields. Active expressions, locked layers, and unsupported mixed ranges are refused.
+        A host write failure can leave earlier keys changed; inspect before retrying.
+        """
+        if text is None:
+            method, layer_key = "setSourceTextStyle", self._stable_layer_id()
+            self._session.require_method("text", method)
+            aliases = {"font_size": "fontSize", "fill_color": "fillColor", "stroke_color": "strokeColor"}
+            values = {}
+            for key, value in properties.items():
+                wire_key = aliases.get(key, key)
+                if wire_key in values:
+                    raise ValueError(f"duplicate text style field: {wire_key}")
+                values[wire_key] = value
+        else:
+            method, layer_key = "setSourceText", self._layer_key
+            values = {"text": text, **properties}
         payload = self._session.invoke(
             "text",
-            "setSourceText",
+            method,
             self.comp_id,
-            self._layer_key,
-            {"text": text, **properties},
+            layer_key,
+            values,
             options=_modal_options(command_name=command_name, default_command_name="Set source text", timeout_ms=timeout_ms),
         )
         return SourceTextProxy(payload or {})
 
     def setSourceText(
         self,
-        text: str,
+        text: str | None = None,
         *,
         commandName: str | None = None,
         timeoutMs: int | None = None,
@@ -1715,6 +1750,11 @@ class SourceTextProxy:
     @property
     def justification(self) -> str | None:
         return self._payload.get("justification")
+
+    @property
+    def keyframes(self) -> list[dict[str, Any]]:
+        """Verified per-key Source Text values returned by style-only edits."""
+        return self._payload.get("keyframes") or []
 
     @property
     def typename(self) -> str | None:
