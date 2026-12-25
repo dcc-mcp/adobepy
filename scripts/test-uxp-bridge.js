@@ -2219,10 +2219,9 @@ async function testPremiereClipEdits() {
   };
   const env = await loadBundle("bridges/uxp/premiere/dist/main.js", modules);
   const capabilities = env.sent[0].capabilities;
-  for (const method of ["setRange", "move", "clone", "remove"]) {
+  for (const method of ["setRange", "move", "clone", "remove", "edit"]) {
     assert.ok(capabilities.methods.clip.includes(method), `missing clip.${method} capability`);
   }
-  assert.ok(!capabilities.methods.clip.includes("edit"), "batch clip.edit is out of scope");
   assert.ok(!capabilities.methods.sequence.includes("open"));
   assert.ok(!capabilities.methods.project.includes("deleteSequence"));
   assert.ok(!capabilities.methods.projectItem.includes("move"));
@@ -4142,6 +4141,7 @@ async function main() {
   await testInDesignBridge();
   await testPremiereBridge();
   await testPremiereClipEdits();
+  await testPremiereBatchClipEdits();
   await testPremiereExportFrameFixes();
   await testPremiereNativeReadQueries();
   await testPremiereAsyncNativeCollections();
@@ -4149,6 +4149,427 @@ async function main() {
   await testDomDispatchMemberBoundary();
   testRuntimeMemberBoundary();
   console.log("UXP bridge protocol test passed");
+}
+
+async function testPremiereBatchClipEdits() {
+  const TPS = 254016000000;
+  const clock = (seconds) => ({ seconds, ticks: String(Math.round(seconds * TPS)) });
+  const events = [];
+  const mediaV = { id: "media-v", name: "shot.mov", mediaPath: "C:/media/shot.mov" };
+  const mediaV2 = { id: "media-v2", name: "broll.mov", mediaPath: "C:/media/broll.mov" };
+  const mediaA = { id: "media-a", name: "dialog.wav", mediaPath: "C:/media/dialog.wav" };
+  function makeClip({ id, name, projectItem, start, end, inPoint, outPoint, duration }) {
+    const state = { start, end, inPoint, outPoint, duration };
+    const clip = {
+      name,
+      typename: "TrackItem",
+      getProjectItem: () => projectItem,
+      getStartTime: () => state.start,
+      getEndTime: () => state.end,
+      getInPoint: () => state.inPoint,
+      getOutPoint: () => state.outPoint,
+      getDuration: () => state.duration,
+      getName: () => name,
+      getSpeed: () => 1,
+      isSpeedReversed: () => false,
+      isEnabled: () => true,
+      isSelected: () => false,
+      createSetInPointAction(time) { return failCreateAt === nextCreateIndex++ ? (throwOrNullCreate === "throw" ? (() => { throw new Error("create boom"); })() : null) : { kind: "clip.inPoint", clip, time }; },
+      createSetOutPointAction(time) { return failCreateAt === nextCreateIndex++ ? (throwOrNullCreate === "throw" ? (() => { throw new Error("create boom"); })() : null) : { kind: "clip.outPoint", clip, time }; },
+      createSetStartAction(time) { return failCreateAt === nextCreateIndex++ ? (throwOrNullCreate === "throw" ? (() => { throw new Error("create boom"); })() : null) : { kind: "clip.start", clip, time }; },
+      createSetEndAction(time) { return failCreateAt === nextCreateIndex++ ? (throwOrNullCreate === "throw" ? (() => { throw new Error("create boom"); })() : null) : { kind: "clip.end", clip, time }; },
+      createMoveAction(time) { return failCreateAt === nextCreateIndex++ ? (throwOrNullCreate === "throw" ? (() => { throw new Error("create boom"); })() : null) : { kind: "clip.move", clip, time }; },
+      _state: state
+    };
+    if (id !== undefined) clip.id = id;
+    return clip;
+  }
+  let failCreateAt = -1;
+  let throwOrNullCreate = "null";
+  let nextCreateIndex = 0;
+  let rejectAddActionAt = -1;
+  let txReturnValue = undefined;
+  let lockReturnValue = undefined;
+  let mutateBeforeWrite = null;
+  let throwSerializeSequenceOnce = false;
+  let activeProjectRef;
+  let projectSequencesList;
+  let usePromiseHostGetters = false;
+  let onReadClipStartHook = null;
+
+  const clipNative = makeClip({ id: "clip-native-v", name: "shot.mov", projectItem: mediaV, start: clock(0), end: clock(10), inPoint: clock(0), outPoint: clock(10), duration: clock(10) });
+  const clipDerived = makeClip({ name: "broll.mov", projectItem: mediaV2, start: clock(20), end: clock(30), inPoint: clock(2), outPoint: clock(12), duration: clock(10) });
+  const clipCloneSrc = makeClip({ id: "clip-clone-src", name: "shot.mov", projectItem: mediaV, start: clock(30), end: clock(40), inPoint: clock(0), outPoint: clock(10), duration: clock(10) });
+  const clipMoveOffset = makeClip({ name: "broll.mov", projectItem: mediaV2, start: clock(40), end: clock(50), inPoint: clock(2), outPoint: clock(12), duration: clock(10) });
+  const clipTrimSeq = makeClip({ name: "broll.mov", projectItem: mediaV2, start: clock(50), end: clock(60), inPoint: clock(2), outPoint: clock(12), duration: clock(10) });
+  const clipRemoveV = makeClip({ id: "clip-remove-v", name: "shot.mov", projectItem: mediaV, start: clock(60), end: clock(70), inPoint: clock(0), outPoint: clock(10), duration: clock(10) });
+  const audioClip = makeClip({ id: "clip-audio", name: "dialog.wav", projectItem: mediaA, start: clock(0), end: clock(10), inPoint: clock(0), outPoint: clock(10), duration: clock(10) });
+  const origDerivedGetStart = clipDerived.getStartTime;
+  clipDerived.getStartTime = () => {
+    if (onReadClipStartHook) onReadClipStartHook();
+    return origDerivedGetStart();
+  };
+  function makeTrack(id, name, index, clips) {
+    return {
+      id,
+      name,
+      index,
+      clips,
+      getTrackItems: () => clips
+    };
+  }
+  const sequenceA = {
+    id: "seq-a",
+    guid: "guid-seq-a",
+    name: "Main",
+    timebase: 25,
+    videoTracks: [
+      makeTrack("v1", "V1", 0, [clipNative, clipDerived, clipCloneSrc, clipMoveOffset, clipTrimSeq, clipRemoveV]),
+      makeTrack("v2", "V2", 1, [])
+    ],
+    audioTracks: [makeTrack("a1", "A1", 0, [audioClip])]
+  };
+  const sequenceB = {
+    id: "seq-b",
+    guid: "guid-seq-b",
+    name: "Alt",
+    timebase: 25,
+    videoTracks: [makeTrack("vb1", "V1", 0, [])],
+    audioTracks: []
+  };
+  projectSequencesList = [sequenceA, sequenceB];
+  sequenceA.getTimebase = () => {
+    if (throwSerializeSequenceOnce) {
+      throwSerializeSequenceOnce = false;
+      throw new Error("sequence readback boom");
+    }
+    return sequenceA.timebase;
+  };
+  const project = {
+    guid: "proj-guid-1",
+    name: "Demo",
+    path: "\\\\?\\C:\\Work\\Demo.prproj",
+    getSequences: () => (usePromiseHostGetters ? Promise.resolve(projectSequencesList) : projectSequencesList),
+    getActiveSequence: () => sequenceA,
+    getRootItem: () => ({ id: "root", name: "Root", getItems: () => [] }),
+    lockedAccess(callback) {
+      if (mutateBeforeWrite) mutateBeforeWrite();
+      callback();
+      return lockReturnValue;
+    },
+    executeTransaction(callback, commandName) {
+      const actions = [];
+      callback({
+        addAction(action) {
+          if (rejectAddActionAt === actions.length) return false;
+          actions.push(action);
+          return true;
+        }
+      });
+      events.push({ kind: "project.transaction", commandName, actions });
+      return txReturnValue;
+    }
+  };
+  const otherProject = {
+    guid: "proj-guid-other",
+    name: "Other",
+    path: "C:/Other/Other.prproj",
+    getSequences: () => [],
+    getActiveSequence: () => null
+  };
+  activeProjectRef = project;
+  const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
+    premierepro: {
+      version: "25.6.3",
+      Project: { getActiveProject: () => (usePromiseHostGetters ? Promise.resolve(activeProjectRef) : activeProjectRef) },
+      Constants: { MediaType: { VIDEO: "VIDEO", AUDIO: "AUDIO" }, TrackItemType: { CLIP: 1 } },
+      TrackItemSelection: {
+        createEmptySelection(callback) {
+          const items = [];
+          callback({ addItem(item) { items.push(item); return true; }, items });
+          events.push({ kind: "selection", items });
+          return true;
+        }
+      },
+      SequenceEditor: {
+        getEditor(seq) {
+          return {
+            createCloneTrackItemAction(clip, timeOffset, videoTrackOffset, audioTrackOffset, alignToVideo, insert) {
+              if (failCreateAt === nextCreateIndex++) {
+                if (throwOrNullCreate === "throw") throw new Error("clone create boom");
+                return null;
+              }
+              return { kind: "clip.clone", seq: seq.id, clipId: clip.id ?? null, timeOffset, videoTrackOffset, audioTrackOffset, alignToVideo, insert };
+            },
+            createRemoveItemsAction(selection, ripple, mediaType, alignToVideo) {
+              if (failCreateAt === nextCreateIndex++) {
+                if (throwOrNullCreate === "throw") throw new Error("remove create boom");
+                return null;
+              }
+              return { kind: "clip.remove", seq: seq.id, items: selection.items.map((item) => item.id ?? item.name), ripple, mediaType, alignToVideo };
+            }
+          };
+        }
+      },
+      TickTime: {
+        createWithSeconds: (seconds) => ({ seconds, ticks: String(Math.round(seconds * TPS)) }),
+        createWithTicks: (ticks) => ({ seconds: Number(BigInt(ticks)) / TPS, ticks: String(ticks) })
+      }
+    }
+  });
+  const txCount = () => events.filter((event) => event.kind === "project.transaction").length;
+  const resetHooks = () => {
+    failCreateAt = -1;
+    throwOrNullCreate = "null";
+    nextCreateIndex = 0;
+    rejectAddActionAt = -1;
+    txReturnValue = undefined;
+    lockReturnValue = undefined;
+    mutateBeforeWrite = null;
+    throwSerializeSequenceOnce = false;
+    usePromiseHostGetters = false;
+    onReadClipStartHook = null;
+    activeProjectRef = project;
+    projectSequencesList = [sequenceA, sequenceB];
+    clipNative._state.start = clock(0);
+    clipNative._state.end = clock(10);
+    clipNative._state.inPoint = clock(0);
+    clipNative._state.outPoint = clock(10);
+    clipNative._state.duration = clock(10);
+  };
+  const caps = result(await rpc(env, "premiere", "app", "getVersion", []));
+  assert.strictEqual(caps, "25.6.3");
+  const videoSnaps = result(await rpc(env, "premiere", "track", "getClips", ["seq-a", "video", 0]));
+  const nativeSnap = videoSnaps[0];
+  const derivedSnap = videoSnaps[1];
+  const cloneSrcSnap = videoSnaps[2];
+  const moveOffsetSnap = videoSnaps[3];
+  const trimSeqSnap = videoSnaps[4];
+  const removeVSnap = videoSnaps[5];
+  const audioSnap = result(await rpc(env, "premiere", "track", "getClips", ["seq-a", "audio", 0]))[0];
+  const nativeAsDerivedLocator = {
+    id: "seq-a/video/0/0",
+    idSource: "derived",
+    projectItemId: nativeSnap.projectItemId,
+    sequenceId: "seq-a",
+    mediaType: "video",
+    track: 0,
+    index: 0,
+    start: nativeSnap.start,
+    end: nativeSnap.end,
+    inPoint: nativeSnap.inPoint,
+    outPoint: nativeSnap.outPoint,
+    duration: nativeSnap.duration
+  };
+  assert.strictEqual(nativeSnap.idSource, "native");
+  assert.strictEqual(derivedSnap.idSource, "derived");
+
+  // Positive single-transaction batch using distinct clips for clone, cross-type remove, move (offset + start), and trim (media + sequence).
+  const before = txCount();
+  const batchRes = result(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+    { op: "clone", clip: cloneSrcSnap, targetSequence: "seq-b", timeOffset: 1, videoTrackOffset: 0 },
+    { op: "remove", clips: [removeVSnap, audioSnap], ripple: true },
+    { op: "move", clip: moveOffsetSnap, offset: 2 },
+    { op: "move", clip: derivedSnap, start: 25 },
+    { op: "trim", clip: nativeSnap, inPoint: 1, outPoint: 8 },
+    { op: "trim", clip: trimSeqSnap, start: 52, end: 58 }
+  ], {
+    expectedProjectGuid: "proj-guid-1",
+    expectedProjectPath: "c:/work/demo.prproj"
+  }], { commandName: "A4 batch" }));
+  assert.strictEqual(batchRes.committed, true);
+  assert.strictEqual(batchRes.editCommitted, true);
+  assert.strictEqual(batchRes.operations, 6);
+  assert.strictEqual(batchRes.actionCount, 9);
+  assert.strictEqual(batchRes.readbackWarnings, undefined);
+  assert.strictEqual(txCount(), before + 1, "entire batch must run in one executeTransaction");
+  const last = events.filter((event) => event.kind === "project.transaction").slice(-1)[0];
+  assert.strictEqual(last.commandName, "A4 batch");
+  assert.deepStrictEqual(
+    last.actions.map((action) => action.kind),
+    ["clip.clone", "clip.remove", "clip.remove", "clip.move", "clip.move", "clip.inPoint", "clip.outPoint", "clip.start", "clip.end"]
+  );
+  assert.strictEqual(last.actions[0].seq, "seq-b");
+  assert.deepStrictEqual(last.actions[1].mediaType, "VIDEO");
+  assert.deepStrictEqual(last.actions[2].mediaType, "AUDIO");
+
+  // Multiple clone-only operations may reuse the same unmodified source clip in one transaction.
+  const beforeMultiClone = txCount();
+  const multiCloneRes = result(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+    { op: "clone", clip: cloneSrcSnap, targetSequence: "seq-b", timeOffset: 1 },
+    { op: "clone", clip: cloneSrcSnap, targetSequence: "seq-b", timeOffset: 3 }
+  ], {}]));
+  assert.strictEqual(multiCloneRes.committed, true);
+  assert.strictEqual(multiCloneRes.operations, 2);
+  assert.strictEqual(txCount(), beforeMultiClone + 1);
+
+  // Identity, project guard, alias conflict, cross-operation same-clip conflicts, and validation failures must start zero transactions.
+  const rejected = [
+    [[{ op: "move", clip: derivedSnap.id, offset: 1 }], {}],
+    [[{ op: "move", clip: { mediaType: "video", track: 0, index: 1 }, offset: 1 }], {}],
+    [[{ op: "move", clip: { ...nativeSnap, sequenceId: "seq-other" }, offset: 1 }], {}],
+    [[{ op: "move", clip: { ...nativeSnap, projectItemId: "wrong-item" }, offset: 1 }], {}],
+    [[{ op: "move", clip: { ...nativeSnap, start: clock(99) }, offset: 1 }], {}],
+    [[{ op: "move", clip: nativeSnap, offset: 1 }], { expectedProjectGuid: "other-guid" }],
+    [[{ op: "move", clip: nativeSnap, offset: 1 }], { expectedProjectPath: "C:/other/demo.prproj" }],
+    [[{ op: "move", clip: nativeSnap, offset: 1 }], { expectedProjectGuid: "proj-guid-1", expected_project_guid: "proj-guid-2" }],
+    [[{ op: "move", clip: nativeSnap, offset: 1 }], { expectedProjectPath: "C:/work/demo.prproj", expected_project_path: "C:/other.prproj" }],
+    [[], {}],
+    [Array.from({ length: 501 }, () => ({ op: "move", clip: nativeSnap, offset: 1 })), {}],
+    [["not-an-object"], {}],
+    [[{ op: "split", clip: nativeSnap }], {}],
+    [[{ op: "trim", clip: nativeSnap, inPoint: 1, start: 2 }], {}],
+    [[{ op: "trim", clip: nativeSnap }], {}],
+    [[{ op: "trim", clip: nativeSnap, inPoint: 5, outPoint: 5 }], {}],
+    [[{ op: "trim", clip: nativeSnap, inPoint: 12 }], {}],
+    [[{ op: "move", clip: nativeSnap }], {}],
+    [[{ op: "move", clip: nativeSnap, offset: 1, start: 2 }], {}],
+    [[{ op: "move", clip: nativeSnap, offset: -1 }], {}],
+    [[{ op: "clone", clip: nativeSnap, videoTrackOffset: -1 }], {}],
+    [[{ op: "clone", clip: nativeSnap, timeOffset: -1 }], {}],
+    [[{ op: "remove", clips: [] }], {}],
+    [[{ op: "remove", clips: [nativeSnap, nativeSnap] }], {}],
+    // P1-A4-R2: cross-operation duplicate/conflicting edits on the same physical clip (including distinct locators).
+    [[{ op: "remove", clips: [nativeSnap] }, { op: "remove", clips: [nativeAsDerivedLocator] }], {}],
+    [[{ op: "remove", clips: [nativeSnap] }, { op: "move", clip: nativeSnap, offset: 2 }], {}],
+    [[{ op: "move", clip: nativeSnap, offset: 2 }, { op: "remove", clips: [nativeSnap] }], {}],
+    [[{ op: "move", clip: nativeSnap, start: 5 }, { op: "move", clip: nativeSnap, start: 7 }], {}],
+    [[{ op: "trim", clip: nativeSnap, inPoint: 9 }, { op: "trim", clip: nativeSnap, outPoint: 5 }], {}],
+    [[{ op: "clone", clip: nativeSnap, timeOffset: 1 }, { op: "move", clip: nativeSnap, offset: 2 }], {}],
+    [[{ op: "remove", clips: [nativeSnap] }, { op: "clone", clip: nativeSnap, timeOffset: 1 }], {}],
+    [[{ op: "move", clip: { ...nativeSnap, mediaType: "video", media_type: "audio" }, offset: 1 }], {}]
+  ];
+  for (const [ops, opts] of rejected) {
+    const count = txCount();
+    const res = await rpc(env, "premiere", "clip", "edit", ["seq-a", ops, opts]);
+    assert.ok(error(res), `expected rejection for ${JSON.stringify(ops)} ${JSON.stringify(opts)}`);
+    assert.strictEqual(txCount(), count, `rejected batch started a transaction: ${JSON.stringify(ops)}`);
+  }
+
+  // P1-A4-R1: Promise-based final async confirmation catches project switches and removed sequences before executeTransaction.
+  resetHooks();
+  usePromiseHostGetters = true;
+  let switchedOnce = false;
+  onReadClipStartHook = () => {
+    if (!switchedOnce) {
+      switchedOnce = true;
+      activeProjectRef = otherProject;
+    }
+  };
+  const countBeforeAsyncSwitch = txCount();
+  assert.strictEqual(
+    error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+      { op: "move", clip: nativeSnap, offset: 1 },
+      { op: "move", clip: derivedSnap, offset: 1 }
+    ]])).code,
+    -32013
+  );
+  assert.strictEqual(txCount(), countBeforeAsyncSwitch);
+
+  resetHooks();
+  usePromiseHostGetters = true;
+  let removedTargetOnce = false;
+  onReadClipStartHook = () => {
+    if (!removedTargetOnce) {
+      removedTargetOnce = true;
+      projectSequencesList = [sequenceA];
+    }
+  };
+  const countBeforeAsyncTargetDrop = txCount();
+  assert.strictEqual(
+    error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+      { op: "clone", clip: cloneSrcSnap, targetSequence: "seq-b", timeOffset: 1 },
+      { op: "move", clip: derivedSnap, offset: 1 }
+    ]])).code,
+    -32013
+  );
+  assert.strictEqual(txCount(), countBeforeAsyncTargetDrop);
+
+  resetHooks();
+  usePromiseHostGetters = true;
+  let removedParentOnce = false;
+  onReadClipStartHook = () => {
+    if (!removedParentOnce) {
+      removedParentOnce = true;
+      projectSequencesList = [sequenceB];
+    }
+  };
+  const countBeforeAsyncParentDrop = txCount();
+  assert.strictEqual(
+    error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+      { op: "move", clip: nativeSnap, offset: 1 },
+      { op: "move", clip: derivedSnap, offset: 1 }
+    ]])).code,
+    -32013
+  );
+  assert.strictEqual(txCount(), countBeforeAsyncParentDrop);
+
+  // Transaction failure modes: addAction === false (first & later), create returns null / throws, tx false, lock false.
+  resetHooks();
+  rejectAddActionAt = 0;
+  assert.match(error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [{ op: "move", clip: nativeSnap, offset: 1 }]])).message, /addAction failed/i);
+
+  resetHooks();
+  rejectAddActionAt = 1;
+  assert.match(
+    error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+      { op: "move", clip: nativeSnap, offset: 1 },
+      { op: "trim", clip: derivedSnap, inPoint: 3 }
+    ]])).message,
+    /addAction failed/i
+  );
+
+  resetHooks();
+  failCreateAt = 1;
+  throwOrNullCreate = "null";
+  assert.match(
+    error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+      { op: "move", clip: nativeSnap, offset: 1 },
+      { op: "trim", clip: derivedSnap, inPoint: 3 }
+    ]])).message,
+    /action creation failed/i
+  );
+
+  resetHooks();
+  failCreateAt = 1;
+  throwOrNullCreate = "throw";
+  assert.match(
+    error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [
+      { op: "move", clip: nativeSnap, offset: 1 },
+      { op: "trim", clip: derivedSnap, inPoint: 3 }
+    ]])).message,
+    /create boom/i
+  );
+
+  resetHooks();
+  txReturnValue = false;
+  assert.match(error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [{ op: "move", clip: nativeSnap, offset: 1 }]])).message, /transaction failed/i);
+
+  resetHooks();
+  lockReturnValue = false;
+  assert.match(error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [{ op: "move", clip: nativeSnap, offset: 1 }]])).message, /lockedAccess returned false/i);
+
+  // Under-lock mutation / project switch aborts BEFORE executeTransaction runs.
+  resetHooks();
+  const countBeforeClipChange = txCount();
+  mutateBeforeWrite = () => { clipNative._state.start = clock(3); };
+  assert.strictEqual(error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [{ op: "move", clip: nativeSnap, offset: 1 }]])).code, -32011);
+  assert.strictEqual(txCount(), countBeforeClipChange);
+
+  resetHooks();
+  const countBeforeProjectSwitch = txCount();
+  mutateBeforeWrite = () => { activeProjectRef = otherProject; };
+  assert.strictEqual(error(await rpc(env, "premiere", "clip", "edit", ["seq-a", [{ op: "move", clip: nativeSnap, offset: 1 }]])).code, -32013);
+  assert.strictEqual(txCount(), countBeforeProjectSwitch);
+
+  // Post-commit readback failure stays committed with readbackWarnings.
+  resetHooks();
+  throwSerializeSequenceOnce = true;
+  const warned = result(await rpc(env, "premiere", "clip", "edit", ["seq-a", [{ op: "move", clip: nativeSnap, offset: 1 }]]));
+  assert.strictEqual(warned.committed, true);
+  assert.strictEqual(warned.editCommitted, true);
+  assert.strictEqual(warned.sequence, null);
+  assert.ok(Array.isArray(warned.readbackWarnings) && warned.readbackWarnings.some((item) => /sequence readback failed/i.test(item)));
 }
 
 async function testPremiereExportFrameFixes() {

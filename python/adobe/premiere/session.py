@@ -1451,6 +1451,90 @@ class SequenceProxy:
     ) -> dict[str, Any]:
         return self.remove_clip(clip, ripple=ripple, command_name=commandName, timeout_ms=timeoutMs)
 
+    def edit_clips(
+        self,
+        operations: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+        *,
+        expected_project_guid: str | None = None,
+        expected_project_path: str | None = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Apply multiple clip edits in one ``executeTransaction`` (one undo step).
+
+        Every clip reference is resolved and validated against the live timeline before the
+        transaction starts, so a bad reference, stale snapshot, or mismatched project guard
+        changes nothing. Supported operations are ``move``, ``trim``, ``clone``, and
+        ``remove`` (at most 500 operations per batch). Pass ``ClipProxy`` objects (or their
+        serialized payloads) so the bridge can verify live clip identity.
+
+        Each physical clip may be mutated at most once per batch (``move``, ``trim``, and
+        ``remove`` cannot repeat or mix on the same clip, even via different locators).
+        Multiple ``clone`` operations may reuse the same unmodified source clip, but cloning
+        and mutating the same clip in one batch is rejected. Avoid concurrent manual timeline
+        edits while a batch runs.
+
+        Unlike single-clip edits, batch editing does not perform per-clip readback
+        confirmation; it returns ``committed``, ``editCommitted``, ``operations``,
+        ``actionCount``, ``project``, and ``sequence`` (post-commit readback failures are
+        reported in ``readbackWarnings`` instead of turning a committed transaction into an
+        error). Note that a host error after starting the transaction callback does not by
+        itself guarantee zero writes; inspect the timeline before retrying.
+        """
+        if not isinstance(operations, (list, tuple)) or not operations:
+            raise ValueError("edit_clips requires a non-empty list of operations")
+        if len(operations) > 500:
+            raise ValueError("edit_clips accepts at most 500 operations per batch")
+        serialized_ops: list[dict[str, Any]] = []
+        for index, operation in enumerate(operations):
+            if not isinstance(operation, dict):
+                raise ValueError(f"edit_clips operation {index} must be a dict")
+            entry = dict(operation)
+            if "clip" in entry and isinstance(entry["clip"], ClipProxy):
+                entry["clip"] = _clip_reference(entry["clip"])
+            if "clips" in entry and isinstance(entry["clips"], (list, tuple)):
+                entry["clips"] = [
+                    _clip_reference(item) if isinstance(item, ClipProxy) else item
+                    for item in entry["clips"]
+                ]
+            for seq_key in ("targetSequence", "target_sequence"):
+                if seq_key in entry and isinstance(entry[seq_key], SequenceProxy):
+                    entry[seq_key] = _sequence_key(entry[seq_key])
+            serialized_ops.append(entry)
+        options_payload: dict[str, Any] = {}
+        if expected_project_guid is not None:
+            options_payload["expectedProjectGuid"] = expected_project_guid
+        if expected_project_path is not None:
+            options_payload["expectedProjectPath"] = expected_project_path
+        return self._session.invoke(
+            "clip",
+            "edit",
+            self._sequence_key,
+            serialized_ops,
+            options_payload,
+            options=self._session.modal_options(
+                command_name=command_name or "Edit clips",
+                timeout_ms=timeout_ms,
+            ),
+        )
+
+    def editClips(
+        self,
+        operations: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+        *,
+        expectedProjectGuid: str | None = None,
+        expectedProjectPath: str | None = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.edit_clips(
+            operations,
+            expected_project_guid=expectedProjectGuid,
+            expected_project_path=expectedProjectPath,
+            command_name=commandName,
+            timeout_ms=timeoutMs,
+        )
+
     @property
     def markers(self) -> list["MarkerProxy"]:
         payload = self._session.invoke("marker", "getMarkers", self._sequence_key)

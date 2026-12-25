@@ -1840,6 +1840,137 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(ref["parent_sequence_id"], "seq-1")
         self.assertNotIn("sequenceId", ref)
 
+    def test_premiere_batch_clip_edits_facade(self) -> None:
+        from adobe.premiere import Premiere
+        from adobe.premiere.session import ClipProxy, SequenceProxy
+
+        class BatchClient(CapturingClient):
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                if (host, namespace, method) == ("premiere", "clip", "edit"):
+                    self.calls.append(
+                        {
+                            "host": host,
+                            "namespace": namespace,
+                            "method": method,
+                            "args": list(args or []),
+                            "options": options or {},
+                        }
+                    )
+                    return {
+                        "committed": True,
+                        "editCommitted": True,
+                        "operations": len(args[1]),
+                        "actionCount": 4,
+                        "project": {"guid": "proj-1"},
+                        "sequence": {"id": "seq-1"},
+                    }
+                return super().call(host, namespace, method, args=args, options=options, target=target)
+
+        client = BatchClient()
+        premiere = Premiere(client=client)
+        sequence = SequenceProxy(premiere, {"id": "seq-1", "name": "Main"})
+        target_seq = SequenceProxy(premiere, {"id": "seq-2", "name": "Alt"})
+        clip_a = ClipProxy(
+            {
+                "id": "clip-v",
+                "idSource": "native",
+                "projectItemId": "media-v",
+                "sequenceId": "seq-1",
+                "mediaType": "video",
+                "track": 0,
+                "index": 0,
+                "start": 0,
+                "end": 10,
+                "inPoint": 0,
+                "outPoint": 10,
+                "duration": 10,
+            }
+        )
+        clip_b = ClipProxy(
+            {
+                "id": "clip-a",
+                "idSource": "native",
+                "projectItemId": "media-a",
+                "sequenceId": "seq-1",
+                "mediaType": "audio",
+                "track": 0,
+                "index": 0,
+                "start": 0,
+                "end": 10,
+                "inPoint": 0,
+                "outPoint": 10,
+                "duration": 10,
+            }
+        )
+        original_ops = [
+            {"op": "move", "clip": clip_a, "offset": 2},
+            {"op": "clone", "clip": clip_a, "targetSequence": target_seq, "timeOffset": 1},
+            {"op": "remove", "clips": [clip_a, clip_b], "ripple": True},
+        ]
+        result = sequence.edit_clips(
+            original_ops,
+            expected_project_guid="proj-1",
+            expected_project_path="C:/work/demo.prproj",
+            command_name="Batch edit",
+            timeout_ms=5000,
+        )
+        self.assertTrue(result["committed"])
+        self.assertTrue(result["editCommitted"])
+        self.assertEqual(result["operations"], 3)
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("clip", "edit"))
+        self.assertEqual(call["args"][0], "seq-1")
+        sent_ops = call["args"][1]
+        self.assertEqual(sent_ops[0]["clip"]["id"], "clip-v")
+        self.assertEqual(sent_ops[0]["clip"]["projectItemId"], "media-v")
+        self.assertEqual(sent_ops[1]["targetSequence"], "seq-2")
+        self.assertEqual([item["id"] for item in sent_ops[2]["clips"]], ["clip-v", "clip-a"])
+        # Caller input must not be mutated.
+        self.assertIs(original_ops[0]["clip"], clip_a)
+        self.assertIs(original_ops[1]["targetSequence"], target_seq)
+        self.assertIs(original_ops[2]["clips"][0], clip_a)
+        self.assertEqual(
+            call["args"][2],
+            {"expectedProjectGuid": "proj-1", "expectedProjectPath": "C:/work/demo.prproj"},
+        )
+        self.assertEqual(call["options"]["commandName"], "Batch edit")
+        self.assertEqual(call["options"]["timeoutMs"], 5000)
+
+        sequence.editClips(
+            [{"op": "trim", "clip": clip_a, "inPoint": 1}],
+            expectedProjectGuid="proj-1",
+            commandName="Camel batch",
+        )
+        camel_call = client.calls[-1]
+        self.assertEqual((camel_call["namespace"], camel_call["method"]), ("clip", "edit"))
+        self.assertEqual(camel_call["args"][2], {"expectedProjectGuid": "proj-1"})
+        self.assertEqual(camel_call["options"]["commandName"], "Camel batch")
+
+        with self.assertRaises(ValueError):
+            sequence.edit_clips([])
+        with self.assertRaises(ValueError):
+            sequence.edit_clips([{"op": "move", "clip": "clip-v", "offset": 1}] * 501)
+        with self.assertRaises(ValueError):
+            sequence.edit_clips(["not-a-dict"])  # type: ignore[list-item]
+
+        from pathlib import Path
+        from adobe.premiere._facade_contract import FACADE_CONTRACT
+        from generators.ir_to_python import load_ir
+
+        ir_path = Path(__file__).resolve().parents[2] / "generators" / "ir" / "premiere-mvp.json"
+        host_ir = load_ir(ir_path)
+        edit_method = host_ir.method("clip", "edit")
+        self.assertIsNotNone(edit_method)
+        assert edit_method is not None
+        self.assertTrue(edit_method.mutates_state)
+        self.assertTrue(edit_method.requires_modal_when_mutating)
+        seq_methods = FACADE_CONTRACT["classes"]["SequenceProxy"]["methods"]
+        for alias in ("editClips", "edit_clips"):
+            entry = seq_methods[alias]
+            self.assertEqual(entry["source"], "clip.edit")
+            self.assertIs(entry["mutatesState"], True)
+            self.assertIs(entry["requiresModalWhenMutating"], True)
+
     def test_legacy_cep_facades(self):
         ae_client = CapturingClient()
         ae = AfterEffects(client=ae_client)
