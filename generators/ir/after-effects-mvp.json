@@ -52,6 +52,10 @@
         {"name": "updateLayer", "returns": "Layer", "mutatesState": true},
         {"name": "duplicate", "returns": "Layer", "mutatesState": true},
         {"name": "remove", "returns": "bool", "mutatesState": true},
+        {"name": "getProperty", "returns": "dict[str, Any]"},
+        {"name": "setProperty", "returns": "dict[str, Any]", "mutatesState": true},
+        {"name": "getExpression", "returns": "dict[str, Any]"},
+        {"name": "setExpression", "returns": "dict[str, Any]", "mutatesState": true},
         {"name": "setTransform", "returns": "Layer", "mutates": true},
         {"name": "getKeyframes", "returns": "list[dict[str, Any]]"},
         {"name": "setKeyframes", "returns": "Layer", "mutates": true},
@@ -70,7 +74,11 @@
       "name": "effect",
       "methods": [
         {"name": "getEffects", "returns": "list[Effect]"},
-        {"name": "getByName", "returns": "Effect | None"}
+        {"name": "getByName", "returns": "Effect | None"},
+        {"name": "addEffect", "returns": "Effect", "mutatesState": true},
+        {"name": "removeEffect", "returns": "bool", "mutatesState": true},
+        {"name": "getParameter", "returns": "dict[str, Any]"},
+        {"name": "setParameter", "returns": "dict[str, Any]", "mutatesState": true}
       ]
     },
     {
@@ -287,6 +295,14 @@
       ],
       "methods": [
         {"name": "getEffect", "returns": "Effect | None"},
+        {"name": "getProperty", "returns": "dict[str, Any]", "source": "layer.getProperty"},
+        {"name": "setProperty", "returns": "dict[str, Any]", "source": "layer.setProperty"},
+        {"name": "getExpression", "returns": "dict[str, Any]", "source": "layer.getExpression"},
+        {"name": "setExpression", "returns": "dict[str, Any]", "source": "layer.setExpression"},
+        {"name": "addEffect", "returns": "Effect", "source": "effect.addEffect"},
+        {"name": "removeEffect", "returns": "bool", "source": "effect.removeEffect"},
+        {"name": "getEffectParameter", "returns": "dict[str, Any]", "source": "effect.getParameter"},
+        {"name": "setEffectParameter", "returns": "dict[str, Any]", "source": "effect.setParameter"},
         {"name": "setSourceText", "returns": "SourceText"},
         {"name": "setTransform", "returns": "Layer"},
         {"name": "updateLayer", "returns": "Layer", "source": "layer.updateLayer"},

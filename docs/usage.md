@@ -188,6 +188,52 @@ or otherwise invalid ids raise locally), and a stale or missing id is rejected b
 the bridge instead of falling back to an index or name. Legacy read/transform
 helpers keep their existing fallback behavior.
 
+Use arrays of property path segments for ordinary numeric/array properties,
+expressions, and effect parameters. Prefer exact, locale-independent AE match
+names. Display names are also accepted literally, including dots; ambiguous
+names or incomplete indexed-group lookups are rejected. A positive integer
+explicitly selects a 1-based child
+index (for example, the second copy of an effect). Re-enumerate effects after
+adding/removing them because the indices may change.
+
+```python
+controls = intro.add_null_layer(name="Property Controls")
+opacity = ["ADBE Transform Group", "ADBE Opacity"]
+controls.set_property(opacity, 60)
+controls.set_expression(opacity, "value * 0.5")
+state = controls.get_property(opacity)  # value == 30, baseValue == 60
+expr = controls.get_expression(opacity)  # expressionEnabled, expressionError
+controls.set_expression(opacity, "")  # clear an expression
+
+slider = controls.add_effect("ADBE Slider Control")
+controls.set_effect_parameter(slider.index, ["ADBE Slider Control-0001"], 50)
+color = controls.add_effect("ADBE Color Control")
+controls.set_effect_parameter(color.index, [1], [0.2, 0.5, 0.8, 1])
+control = controls.add_effect("ADBE Layer Control")
+controls.set_effect_parameter(control.index, [1], controller.index)  # AE layer index; 0 = None
+assert controls.get_effect_parameter(control.index, [1])["value"] == controller.index
+controls.remove_effect(control.index)
+```
+
+The matching JS-shaped aliases are `getProperty`, `setProperty`,
+`getExpression`, `setExpression`, `addEffect`, `removeEffect`,
+`getEffectParameter`, and `setEffectParameter`. These methods require bridge
+capabilities for the specific call and the stable composition/layer IDs from a
+fresh layer snapshot. Writes to locked layers are rejected. Static writes
+support finite scalar/vector/color values, including AE Layer/Mask Control
+indices; they reject keyed or separated properties instead of changing
+animation. The return reports the effective `value` at the current
+composition time and the pre-expression `baseValue`. Complex native objects
+such as Shape, TextDocument, MarkerValue and plug-in-private data are outside
+this static value interface.
+
+Expression writes use native AE assignment, which enables a valid nonempty
+expression and disables an empty or invalid one. Inspect the returned
+`expressionError` before treating the expression as valid; invalid input may
+remain stored but disabled. Re-read properties/effects after a native error
+or timeout before retrying; a response failure is not a rollback of an edit
+already performed by AE.
+
 The bridge verifies each written value on read-back. Boolean and `parent`
 values must match directly; timing values (`in_point`/`out_point`/`start_time`)
 allow a half-frame tolerance plus a small epsilon

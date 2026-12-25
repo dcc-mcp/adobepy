@@ -140,6 +140,7 @@ async function main() {
   assert.strictEqual(sent[5].error.error.code, -32004);
 
   testExtendScriptDispatchers();
+  testAfterEffectsPropertiesAndEffects();
   console.log("CEP bridge protocol test passed");
 }
 
@@ -1986,6 +1987,192 @@ function testExtendScriptDispatchers() {
   const aiNoDocument = loadDispatcher(illustratorDispatcherPath, { app: { version: "28.2.0", documents: { length: 0 } } });
   assert.strictEqual(dispatch(aiNoDocument, "ai_none", "document", "getActive").result, null);
   assert.strictEqual(dispatch(aiNoDocument, "ai_dom_none", "dom", "root", ["document"]).error.code, -32004);
+}
+
+function testAfterEffectsPropertiesAndEffects() {
+  const types = { OneD: "OneD", TwoD: "TwoD", ThreeD: "ThreeD", TwoD_SPATIAL: "TwoD_SPATIAL",
+    ThreeD_SPATIAL: "ThreeD_SPATIAL", COLOR: "COLOR", LAYER_INDEX: "LAYER_INDEX", MASK_INDEX: "MASK_INDEX", CUSTOM_VALUE: "CUSTOM_VALUE" };
+  const propertyTypes = { PROPERTY: 1, INDEXED_GROUP: 2, NAMED_GROUP: 3 };
+  const writes = [];
+  function valueProperty(name, matchName, type, initial, extra = {}) {
+    let base = initial;
+    let expression = "";
+    let expressionError = "";
+    let expressionEnabled = false;
+    return {
+      name, matchName, propertyType: propertyTypes.PROPERTY, propertyValueType: type,
+      numKeys: 0, canSetExpression: true,
+      get value() { return expressionEnabled && expression === "value * 2" ? base * 2 : base; },
+      valueAtTime(time, preExpression) { assert.strictEqual(preExpression, true); return base; },
+      setValue(value) { writes.push(["setValue", matchName]); base = value; },
+      get expression() { return expression; },
+      set expression(value) {
+        writes.push(["expression", matchName]);
+        expression = value;
+        expressionError = value === "bad(" ? "SyntaxError: unexpected end" : "";
+        expressionEnabled = !!value && !expressionError;
+        if (expressionError) throw new Error("AE expression syntax error");
+      },
+      get expressionError() { return expressionError; },
+      get expressionEnabled() { return expressionEnabled; },
+      ...extra,
+    };
+  }
+  function propertyGroup(name, matchName, children) {
+    return {
+      name, matchName, propertyType: propertyTypes.NAMED_GROUP, numProperties: children.length,
+      property(key) {
+        return typeof key === "number" ? children[key - 1] : children.find((p) => p.name === key || p.matchName === key) || null;
+      },
+    };
+  }
+  const opacity = valueProperty("Opacity", "ADBE Opacity", types.OneD, 100, { hasMin: true, minValue: 0, hasMax: true, maxValue: 100 });
+  const readOnly = valueProperty("Read only", "Read only", types.OneD, 17, { setValue: undefined });
+  const keyframed = valueProperty("Animated", "Animated", types.OneD, 7, { numKeys: 2 });
+  const unsupported = valueProperty("Private", "Private", types.CUSTOM_VALUE, {});
+  const nonExpression = valueProperty("No expressions", "No expressions", types.OneD, 1, { canSetExpression: false });
+  const transform = propertyGroup("Transform", "ADBE Transform Group", [opacity, readOnly, keyframed, unsupported, nonExpression]);
+  const descriptors = {
+    "ADBE Slider Control": ["Slider Control", "Slider", "ADBE Slider Control-0001", types.OneD, 0],
+    "ADBE Color Control": ["Color Control", "Color", "ADBE Color Control-0001", types.COLOR, [1, 0, 0, 1]],
+    "ADBE Layer Control": ["Layer Control", "Layer", "ADBE Layer Control-0001", types.LAYER_INDEX, 0],
+  };
+  const effects = [];
+  let generation = 0;
+  let unreadableEffectSlot = null;
+  // AE invalidates old indexed-group references after add/remove. The
+  // dispatcher must reacquire the group before readback.
+  function effectParade() {
+    const snapshot = generation;
+    function verify() { assert.strictEqual(snapshot, generation, "stale indexed group"); }
+    return {
+      name: "Effects", matchName: "ADBE Effect Parade", propertyType: propertyTypes.INDEXED_GROUP,
+      get numProperties() { verify(); return effects.length; },
+      property(key) {
+        verify();
+        if (key === 1 && unreadableEffectSlot === "throw") throw new Error("native child inaccessible");
+        if (key === 1 && unreadableEffectSlot === "null") return null;
+        return typeof key === "number" ? effects[key - 1] : effects.find((p) => p.name === key || p.matchName === key) || null;
+      },
+      canAddProperty(matchName) { verify(); return !!descriptors[matchName]; },
+      addProperty(matchName) {
+        verify();
+        const [name, paramName, paramMatchName, type, init] = descriptors[matchName];
+        const effect = propertyGroup(name, matchName, [valueProperty(paramName, paramMatchName, type, init)]);
+        effect.remove = () => { writes.push(["removeEffect", matchName]); effects.splice(effects.indexOf(effect), 1); generation += 1; };
+        effects.push(effect);
+        writes.push(["addEffect", matchName]);
+        generation += 1;
+        // Native returned reference is invalidated with the previous group.
+        return { get propertyIndex() { throw new Error("stale effect"); } };
+      }
+    };
+  }
+  let unreadableRootSlot = false;
+  const layer = {
+    id: 11, name: "Layer 1", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1 && unreadableRootSlot) return null;
+      if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return effectParade();
+      // AE layers' named groups are accessible by string but not enumerable.
+      if (key === "ADBE Transform Group" || key === "Transform") return transform;
+      return null;
+    },
+  };
+  const second = { id: 12, index: 2, name: "Layer 2", locked: true, property: layer.property };
+  const comp = { id: 101, name: "B2 Comp", typeName: "Composition", numLayers: 2, time: 0.5, layer(i) { return [layer, second][i - 1]; } };
+  const project = { numItems: 1, item() { return comp; } };
+  const ae = loadDispatcher(afterEffectsDispatcherPath, { app: { project }, PropertyType: propertyTypes, PropertyValueType: types });
+  function call(namespace, method, args) {
+    const response = dispatch(ae, "b2_" + method, namespace, method, [101, 11, ...args]);
+    assert.ok(!response.error, JSON.stringify(response.error));
+    return response.result;
+  }
+  function reject(namespace, method, args, ids = [101, 11], message) {
+    const count = writes.length;
+    const response = dispatch(ae, "b2_reject", namespace, method, [...ids, ...args]);
+    assert.strictEqual(response.error.code, -32004, JSON.stringify(response));
+    if (message) assert.ok(response.error.message.includes(message), response.error.message);
+    assert.strictEqual(writes.length, count, "rejected edit wrote to project");
+  }
+  const path = ["ADBE Transform Group", "ADBE Opacity"];
+  assert.strictEqual(call("layer", "getProperty", [path]).value, 100);
+  unreadableRootSlot = true;
+  // A layer root is not an indexed group: its separately named Transform
+  // group remains accessible even if an optional indexed child is missing.
+  assert.strictEqual(call("layer", "getProperty", [path]).value, 100);
+  unreadableRootSlot = false;
+  assert.strictEqual(call("layer", "setProperty", [["Transform", 1], 25]).baseValue, 25);
+  assert.deepStrictEqual(call("layer", "getExpression", [path]), { expression: "", expressionEnabled: false, expressionError: "" });
+  assert.deepStrictEqual(call("layer", "setExpression", [path, "value * 2"]), { expression: "value * 2", expressionEnabled: true, expressionError: "" });
+  assert.strictEqual(call("layer", "getProperty", [path]).value, 50);
+  const readback = call("layer", "setProperty", [path, 10]);
+  assert.strictEqual(readback.value, 20);
+  assert.strictEqual(readback.baseValue, 10);
+  const broken = call("layer", "setExpression", [path, "bad("]);
+  assert.deepStrictEqual(broken, { expression: "bad(", expressionEnabled: false, expressionError: "SyntaxError: unexpected end" });
+  assert.deepStrictEqual(call("layer", "getExpression", [path]), broken);
+  assert.deepStrictEqual(call("layer", "setExpression", [path, ""]), { expression: "", expressionEnabled: false, expressionError: "" });
+
+  for (const badPath of ["Transform.Opacity", [], ["Transform", "Missing"], ["Transform"], ["Transform", 0], ["Transform", true], ["Transform", {}]]) {
+    reject("layer", "setProperty", [badPath, 50]);
+  }
+  for (const badValue of [null, false, "25", [25], {}, -1, 101]) reject("layer", "setProperty", [path, badValue]);
+  reject("layer", "setProperty", [["Transform", "Read only"], 1]);
+  reject("layer", "setProperty", [["Transform", "Animated"], 1]);
+  const oldCount = transform.numProperties;
+  transform.numProperties = undefined;
+  reject("layer", "setProperty", [path, 1], [101, 11], "children unavailable");
+  transform.numProperties = oldCount;
+  reject("layer", "getProperty", [["Transform", "Private"]]);
+  reject("layer", "setExpression", [["Transform", "No expressions"], "1"]);
+  reject("layer", "setExpression", [path, null]);
+  reject("layer", "setProperty", [path, 55], [101, 1], "stable id");
+  reject("layer", "setProperty", [path, 55], [101, 12], "locked");
+  reject("layer", "setProperty", [path, 55], ["B2 Comp", 11], "stable composition");
+  assert.strictEqual(call("layer", "getProperty", [path]).baseValue, 10);
+
+  for (const matchName of Object.keys(descriptors)) {
+    assert.strictEqual(call("effect", "addEffect", [matchName]).matchName, matchName);
+  }
+  // Match names and explicit indices; a dot in a display name is literal.
+  effects[0].name = "Slider.A";
+  assert.strictEqual(call("effect", "setParameter", ["Slider.A", ["Slider"], 3.5]).value, 3.5);
+  assert.strictEqual(call("layer", "getProperty", [["ADBE Effect Parade", "Slider.A", 1]]).value, 3.5);
+  assert.deepStrictEqual(call("effect", "setParameter", ["ADBE Color Control", [1], [0.25, 0.5, 0.75, 1]]).value, [0.25, 0.5, 0.75, 1]);
+  assert.strictEqual(call("effect", "setParameter", [3, [1], 2]).value, 2);
+  assert.strictEqual(call("effect", "getParameter", [3, ["ADBE Layer Control-0001"]]).value, 2);
+  assert.strictEqual(call("effect", "setParameter", [3, [1], 0]).value, 0);
+  for (const invalid of [-1, 1.5, 3, false]) reject("effect", "setParameter", [3, [1], invalid]);
+  reject("effect", "setParameter", [2, [1], [0, 0, 0]]);
+  reject("effect", "setParameter", [2, [1], [0, 0, false, 1]]);
+  reject("effect", "addEffect", ["Missing Effect"]);
+  reject("effect", "removeEffect", [99]);
+  reject("effect", "addEffect", ["ADBE Slider Control"], [101, 1]);
+  reject("effect", "removeEffect", [1], [101, 12]);
+  call("effect", "addEffect", ["ADBE Slider Control"]);
+  effects[3].name = "Slider.A";
+  reject("effect", "getParameter", ["ADBE Slider Control", [1]], [101, 11], "Ambiguous");
+  reject("effect", "removeEffect", ["Slider.A"], [101, 11], "Ambiguous");
+  reject("layer", "setProperty", [["ADBE Effect Parade", "Slider.A", 1], 9], [101, 11], "Ambiguous");
+  // The first duplicate is temporarily inaccessible. A string selector
+  // cannot prove uniqueness, but an explicit readable index remains valid.
+  for (const unavailable of ["throw", "null"]) {
+    unreadableEffectSlot = unavailable;
+    reject("effect", "setParameter", ["Slider.A", [1], 99], [101, 11], "indexed property group child unavailable");
+    reject("effect", "removeEffect", ["Slider.A"], [101, 11], "indexed property group child unavailable");
+    assert.strictEqual(effects.length, 4);
+    assert.strictEqual(call("effect", "setParameter", [4, [1], 8]).value, 8);
+  }
+  unreadableEffectSlot = null;
+  // Explicit index is intentional, even with duplicate effects.
+  assert.strictEqual(call("effect", "setParameter", [4, [1], 9]).value, 9);
+  assert.strictEqual(call("effect", "getParameter", [1, [1]]).value, 3.5);
+  unreadableEffectSlot = "throw";
+  assert.strictEqual(call("effect", "removeEffect", [4]), true);
+  unreadableEffectSlot = null;
+  assert.strictEqual(effects.length, 3);
+  assert.strictEqual(call("effect", "getParameter", ["Slider.A", [1]]).value, 3.5);
 }
 
 function loadDispatcher(file, globals) {
