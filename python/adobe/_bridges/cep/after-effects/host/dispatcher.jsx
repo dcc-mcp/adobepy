@@ -4,6 +4,9 @@ function adobepyDispatch(payload) {
     if (request.namespace === "app" && request.method === "getVersion") {
       return adobepyResult(request.id, String(app.version || ""));
     }
+    if (request.namespace === "app" && request.method === "getFonts") {
+      return adobepyResult(request.id, adobepyAfterEffectsFonts());
+    }
     if (request.namespace === "app" && request.method === "openProject") {
       var projectPath = String((request.args || [])[0] || "");
       if (!projectPath) throw new Error("After Effects project path required");
@@ -141,10 +144,22 @@ function adobepyDispatch(payload) {
       var textComp = adobepyAfterEffectsRequireComp(app.project, textArgs[0]);
       return adobepyResult(request.id, adobepyAfterEffectsSourceText(adobepyAfterEffectsRequireLayer(textComp, textArgs[1])));
     }
-    if (request.namespace === "text" && request.method === "setSourceText") {
+    if (request.namespace === "text" && (request.method === "setSourceText" || request.method === "setSourceTextStyle")) {
       var setTextArgs = request.args || [];
+      var textPayload = setTextArgs[2] || {};
+      var styleOnly = !Object.prototype.hasOwnProperty.call(textPayload, "text");
+      // A separate wire name lets the Python facade fail safely against older bridges
+      // whose setSourceText implementation interprets a missing text field as empty text.
+      if (request.method === "setSourceTextStyle" && !styleOnly) throw new Error("After Effects style-only edits must omit text");
+      if (styleOnly) {
+        var styleCompId = setTextArgs[0];
+        var styleComp = (typeof styleCompId === "number" || typeof styleCompId === "string") && String(styleCompId) !== ""
+          ? adobepyAfterEffectsFindItemById(app.project, styleCompId) : null;
+        if (!styleComp || adobepyAfterEffectsItemType(styleComp) !== "composition") throw new Error("After Effects stable composition id required");
+        return adobepyResult(request.id, adobepyAfterEffectsSetSourceTextStyle(adobepyAfterEffectsRequireLayerById(styleComp, setTextArgs[1]), textPayload));
+      }
       var setTextComp = adobepyAfterEffectsRequireComp(app.project, setTextArgs[0]);
-      return adobepyResult(request.id, adobepyAfterEffectsSetSourceText(adobepyAfterEffectsRequireLayer(setTextComp, setTextArgs[1]), setTextArgs[2] || {}));
+      return adobepyResult(request.id, adobepyAfterEffectsSetSourceText(adobepyAfterEffectsRequireLayer(setTextComp, setTextArgs[1]), textPayload));
     }
     if (request.namespace === "renderQueue" && request.method === "get") {
       return adobepyResult(request.id, adobepyAfterEffectsRenderQueue(adobepyAfterEffectsRequireRenderQueue(app.project)));
@@ -1477,6 +1492,81 @@ function adobepyAfterEffectsEffectRequest(project, method, args) {
   return adobepyAfterEffectsWriteProperty(target, property, args[4]);
 }
 
+// FontObject.location is not installation evidence: AE can report the substitute's
+// file path for a missing font, and a real font may have no file location.
+function adobepyAfterEffectsFontRecord(font, missing) {
+  var name = adobepySafeValue(font, "postScriptName");
+  if (typeof name !== "string" || !name) throw new Error("After Effects font identity unavailable; re-query fonts");
+  var id = adobepySafeValue(font, "fontID");
+  var substitute = adobepySafeValue(font, "isSubstitute");
+  return {
+    fontID: typeof id === "number" && isFinite(id) ? id : null,
+    postScriptName: name,
+    familyName: adobepyStringOrNull(adobepySafeValue(font, "familyName")),
+    styleName: adobepyStringOrNull(adobepySafeValue(font, "styleName")),
+    fullName: adobepyStringOrNull(adobepySafeValue(font, "fullName")),
+    isSubstitute: typeof substitute === "boolean" ? substitute : null,
+    location: missing ? null : adobepyStringOrNull(adobepySafeValue(font, "location"))
+  };
+}
+
+function adobepyAfterEffectsMissingFonts(fonts) {
+  var missing = adobepySafeValue(fonts, "missingOrSubstitutedFonts");
+  if (!adobepyAfterEffectsIsArray(missing)) throw new Error("After Effects missingOrSubstitutedFonts unavailable (requires AE 24.0+)");
+  var result = [];
+  for (var index = 0; index < missing.length; index += 1) result.push(adobepyAfterEffectsFontRecord(missing[index], true));
+  return result;
+}
+
+function adobepyAfterEffectsFontIsMissing(record, missing) {
+  for (var index = 0; index < missing.length; index += 1) {
+    var candidate = missing[index];
+    if (record.fontID !== null && candidate.fontID !== null) {
+      if (record.fontID === candidate.fontID) return true;
+    } else if (record.postScriptName === candidate.postScriptName) {
+      // Without both stable font IDs, conservatively refuse a name marked missing.
+      return true;
+    }
+  }
+  return false;
+}
+
+function adobepyAfterEffectsFonts() {
+  var fonts = adobepySafeValue(app, "fonts");
+  var families = adobepySafeValue(fonts, "allFonts");
+  if (!adobepyAfterEffectsIsArray(families)) throw new Error("After Effects app.fonts unavailable (requires AE 24.0+)");
+  var missing = adobepyAfterEffectsMissingFonts(fonts);
+  var available = [];
+  for (var familyIndex = 0; familyIndex < families.length; familyIndex += 1) {
+    var family = families[familyIndex];
+    if (!adobepyAfterEffectsIsArray(family)) throw new Error("After Effects allFonts family unavailable; re-query fonts");
+    for (var index = 0; index < family.length; index += 1) {
+      var record = adobepyAfterEffectsFontRecord(family[index], false);
+      if (adobepyAfterEffectsFontIsMissing(record, missing) || record.isSubstitute === true) continue;
+      if (record.isSubstitute !== false) throw new Error("After Effects font substitution state unavailable; re-query fonts");
+      available.push(record);
+    }
+  }
+  return { availableFonts: available, missingOrSubstitutedFonts: missing };
+}
+
+function adobepyAfterEffectsInstalledFont(name) {
+  var fonts = adobepySafeValue(app, "fonts");
+  if (!fonts || typeof fonts.getFontsByPostScriptName !== "function") throw new Error("After Effects font lookup unavailable (requires AE 24.0+)");
+  var candidates = fonts.getFontsByPostScriptName(name);
+  var missing = adobepyAfterEffectsMissingFonts(fonts);
+  var found = null;
+  if (!adobepyAfterEffectsIsArray(candidates)) throw new Error("After Effects font lookup failed");
+  for (var index = 0; index < candidates.length; index += 1) {
+    var record = adobepyAfterEffectsFontRecord(candidates[index], false);
+    if (record.postScriptName !== name || record.isSubstitute !== false || adobepyAfterEffectsFontIsMissing(record, missing)) continue;
+    if (found) throw new Error("After Effects font PostScript name is ambiguous: " + name);
+    found = candidates[index];
+  }
+  if (!found) throw new Error("After Effects font is missing or substituted: " + name);
+  return found;
+}
+
 function adobepyAfterEffectsSourceText(layer) {
   var property = adobepyAfterEffectsTextProperty(layer);
   if (!property) return null;
@@ -1486,6 +1576,7 @@ function adobepyAfterEffectsSourceText(layer) {
 function adobepyAfterEffectsSetSourceText(layer, payload) {
   var property = adobepyAfterEffectsTextProperty(layer);
   if (!property || typeof property.setValue !== "function") throw new Error("After Effects text source unavailable");
+  if (adobepySafeValue(property, "numKeys") > 0) throw new Error("After Effects keyframed Source Text requires a style-only edit");
   var current = adobepySafeValue(property, "value");
   var text = String(adobepySafeValue(payload, "text") || "");
   // After Effects rejects style writes on an unassociated TextDocument ("Unable to set value as it is not
@@ -1502,6 +1593,155 @@ function adobepyAfterEffectsSetSourceText(layer, payload) {
   adobepyAssignTextDocumentField(doc, payload, "justification");
   property.setValue(doc);
   return adobepyAfterEffectsTextDocument(adobepySafeValue(property, "value"));
+}
+
+// This operation is deliberately a whole-document style edit, not a rich-text
+// range editor or expression editor. Inspect each associated TextDocument first.
+function adobepyAfterEffectsSourceTextStyle(payload) {
+  if (!payload || typeof payload !== "object" || adobepyAfterEffectsIsArray(payload)) throw new Error("After Effects text style must be an object");
+  var allowed = ["font", "fontSize", "fillColor", "strokeColor", "tracking", "justification"];
+  var style = {};
+  var count = 0;
+  for (var key in payload) {
+    if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+    var supported = false;
+    for (var index = 0; index < allowed.length; index += 1) if (allowed[index] === key) supported = true;
+    if (!supported) throw new Error("Unsupported After Effects text style: " + key);
+    var value = payload[key];
+    if (key === "font") {
+      if (typeof value !== "string" || !value) throw new Error("After Effects font must be a PostScript name");
+      style.fontObject = adobepyAfterEffectsInstalledFont(value);
+    } else if (key === "justification") {
+      if (typeof ParagraphJustification === "undefined") throw new Error("After Effects paragraph justification unavailable");
+      var choices = ["LEFT_JUSTIFY", "RIGHT_JUSTIFY", "CENTER_JUSTIFY", "FULL_JUSTIFY_LASTLINE_LEFT",
+        "FULL_JUSTIFY_LASTLINE_RIGHT", "FULL_JUSTIFY_LASTLINE_CENTER", "FULL_JUSTIFY_LASTLINE_FULL"];
+      for (var choiceIndex = 0; choiceIndex < choices.length; choiceIndex += 1) {
+        var choice = ParagraphJustification[choices[choiceIndex]];
+        if (typeof choice !== "undefined" && (value === choices[choiceIndex] || String(value) === String(choice))) style.justification = choice;
+      }
+      if (typeof style.justification === "undefined") throw new Error("Invalid After Effects paragraph justification");
+    } else if (key === "fillColor" || key === "strokeColor") {
+      if (!adobepyAfterEffectsIsArray(value) || value.length !== 3) throw new Error("After Effects " + key + " must contain three RGB values");
+      for (var rgb = 0; rgb < value.length; rgb += 1) {
+        if (typeof value[rgb] !== "number" || !isFinite(value[rgb]) || value[rgb] < 0) throw new Error("Invalid After Effects " + key);
+      }
+      style[key] = value;
+    } else {
+      if (typeof value !== "number" || !isFinite(value) || (key === "fontSize" && value <= 0)) throw new Error("Invalid After Effects " + key);
+      style[key] = value;
+    }
+    count += 1;
+  }
+  if (!count) throw new Error("After Effects style-only edit requires at least one style field");
+  return style;
+}
+
+function adobepyAfterEffectsTextStyleMatches(actual, expected, key) {
+  if (key === "fontObject") {
+    return actual && actual.isSubstitute === false && actual.postScriptName === expected.postScriptName &&
+      actual.fontID === expected.fontID;
+  }
+  if (key === "justification") return String(actual) === String(expected);
+  if (adobepyAfterEffectsIsArray(expected)) {
+    if (!adobepyAfterEffectsIsArray(actual) || actual.length !== expected.length) return false;
+    for (var index = 0; index < expected.length; index += 1) {
+      if (!adobepyAfterEffectsTextStyleMatches(actual[index], expected[index], "")) return false;
+    }
+    return true;
+  }
+  return typeof actual === "number" && isFinite(actual) && Math.abs(actual - expected) <= 0.0001;
+}
+
+function adobepyAfterEffectsVerifyTextStyle(doc, text, style) {
+  if (!doc || doc.text !== text) throw new Error("After Effects source text changed unexpectedly");
+  var range = null;
+  for (var key in style) {
+    if (!Object.prototype.hasOwnProperty.call(style, key)) continue;
+    if (key !== "justification" && text.length > 1 && !range) range = doc.characterRange(0, -1);
+    var actual = key === "justification" || !range ? doc[key] : range[key];
+    if (!adobepyAfterEffectsTextStyleMatches(actual, style[key], key)) {
+      throw new Error("After Effects " + key + " did not read back as requested");
+    }
+  }
+}
+
+function adobepyAfterEffectsPrepareTextStyle(doc, style) {
+  if (!doc || typeof doc.text !== "string") throw new Error("After Effects TextDocument unavailable");
+  var text = doc.text;
+  var range = null;
+  for (var key in style) {
+    if (!Object.prototype.hasOwnProperty.call(style, key)) continue;
+    // TextDocument character getters expose only the first character, not mixed
+    // values. CharacterRange reports mixed values as undefined (AE 24.3+).
+    if (key !== "justification" && text.length > 1 && !range) {
+      if (typeof doc.characterRange !== "function") throw new Error("After Effects mixed text style cannot be verified (requires AE 24.3+)");
+      range = doc.characterRange(0, -1);
+      if (!range) throw new Error("After Effects character range unavailable");
+    }
+    var current = key === "justification" || !range ? doc[key] : range[key];
+    // Color setters can enable fill/stroke. Never flatten a mixture of enabled
+    // and disabled characters as an unintended side effect.
+    if (range && ((key === "fillColor" && typeof range.applyFill !== "boolean") ||
+        (key === "strokeColor" && typeof range.applyStroke !== "boolean"))) {
+      throw new Error("After Effects mixed fill or stroke state");
+    }
+    if (current === null || typeof current === "undefined" ||
+        (key === "justification" && String(current) === String(ParagraphJustification.MULTIPLE_JUSTIFICATIONS))) {
+      throw new Error("After Effects mixed or unavailable text style: " + key);
+    }
+  }
+  // Prepare every detached, layer-associated value before making any host write.
+  for (var field in style) if (Object.prototype.hasOwnProperty.call(style, field)) doc[field] = style[field];
+  adobepyAfterEffectsVerifyTextStyle(doc, text, style);
+  return { doc: doc, text: text };
+}
+
+function adobepyAfterEffectsSetSourceTextStyle(layer, payload) {
+  var property = adobepyAfterEffectsTextProperty(layer);
+  if (!property || layer.locked !== false || property.expressionEnabled !== false) {
+    throw new Error("After Effects style edit requires unlocked, expression-free Source Text");
+  }
+  var count = property.numKeys;
+  if (typeof count !== "number" || !isFinite(count) || count < 0 || Math.floor(count) !== count) throw new Error("After Effects Source Text key count unavailable");
+  if (count && (typeof property.keyValue !== "function" || typeof property.keyTime !== "function" || typeof property.setValueAtKey !== "function")) {
+    throw new Error("After Effects keyframed Source Text write unavailable");
+  }
+  if (!count && typeof property.setValue !== "function") throw new Error("After Effects Source Text write unavailable");
+  var style = adobepyAfterEffectsSourceTextStyle(payload);
+  var values = [];
+  for (var index = 1; index <= count; index += 1) {
+    var time = property.keyTime(index);
+    if (typeof time !== "number" || !isFinite(time)) throw new Error("After Effects Source Text key time unavailable");
+    var prepared = adobepyAfterEffectsPrepareTextStyle(property.keyValue(index), style);
+    prepared.time = time;
+    values.push(prepared);
+  }
+  if (!count) values.push(adobepyAfterEffectsPrepareTextStyle(property.value, style));
+  var attempted = 0;
+  try {
+    for (var valueIndex = 0; valueIndex < values.length; valueIndex += 1) {
+      attempted += 1;
+      if (count) property.setValueAtKey(valueIndex + 1, values[valueIndex].doc);
+      else property.setValue(values[valueIndex].doc);
+    }
+    if (property.numKeys !== count) throw new Error("After Effects Source Text key count changed unexpectedly");
+    var result = adobepyAfterEffectsTextDocument(property.value);
+    if (count) {
+      result.keyframes = [];
+      for (var keyIndex = 1; keyIndex <= count; keyIndex += 1) {
+        var actual = property.keyValue(keyIndex);
+        if (property.keyTime(keyIndex) !== values[keyIndex - 1].time) throw new Error("After Effects Source Text key time changed unexpectedly");
+        adobepyAfterEffectsVerifyTextStyle(actual, values[keyIndex - 1].text, style);
+        result.keyframes.push({ index: keyIndex, time: values[keyIndex - 1].time, value: adobepyAfterEffectsTextDocument(actual) });
+      }
+    } else {
+      adobepyAfterEffectsVerifyTextStyle(property.value, values[0].text, style);
+    }
+    return result;
+  } catch (error) {
+    throw new Error("After Effects Source Text style write/readback failed after attempting " + attempted + " of " + values.length +
+      " values: " + String(error) + "; inspect the layer before retrying");
+  }
 }
 
 function adobepyAfterEffectsTextProperty(layer) {

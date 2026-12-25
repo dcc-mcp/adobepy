@@ -108,6 +108,8 @@ async function main() {
   assert.strictEqual(sent[0].identity.bridge.installedPluginRoot, "C:/extension");
   assert.strictEqual(sent[0].identity.bridge.moduleOrigin, "C:/extension/dist/main.js");
   assert.ok(sent[0].capabilities.methods.dom.includes("snapshot"));
+  assert.ok(sent[0].capabilities.methods.app.includes("getFonts"));
+  assert.ok(sent[0].capabilities.methods.text.includes("setSourceTextStyle"));
   assert.deepStrictEqual(sent[0].capabilities.methods.raw, ["evalExtendScript"]);
   await testIllustratorIdentityHello();
   await testAfterEffectsIdentityHello();
@@ -141,6 +143,7 @@ async function main() {
 
   testExtendScriptDispatchers();
   testAfterEffectsPropertiesAndEffects();
+  testAfterEffectsFontsAndTextStyles();
   console.log("CEP bridge protocol test passed");
 }
 
@@ -2173,6 +2176,128 @@ function testAfterEffectsPropertiesAndEffects() {
   unreadableEffectSlot = null;
   assert.strictEqual(effects.length, 3);
   assert.strictEqual(call("effect", "getParameter", ["Slider.A", [1]]).value, 3.5);
+}
+
+function testAfterEffectsFontsAndTextStyles() {
+  const font = (fontID, postScriptName, isSubstitute, location) =>
+    ({ fontID, postScriptName, familyName: "Example", styleName: "Regular", fullName: postScriptName, isSubstitute, location });
+  const real = font(1, "Example-Regular", false, "");
+  const replacement = font(2, "Example-Bold", false, "C:/fonts/example.ttf");
+  const substitute = font(3, "Missing-Regular", true, "C:/fonts/fallback.ttf");
+  const removed = font(4, "Removed-Regular", false, "C:/fonts/old.ttf");
+  const duplicate = font(5, "Example-Bold", false, "C:/fonts/other.ttf");
+  const realWithMissingNamesake = font(6, "Missing-Regular", false, "C:/fonts/installed.ttf");
+  const fonts = {
+    allFonts: [[real, replacement, duplicate], [substitute, removed, realWithMissingNamesake]],
+    missingOrSubstitutedFonts: [substitute, removed],
+    getFontsByPostScriptName(name) { return this.allFonts.flat().filter((item) => item.postScriptName === name); },
+  };
+  const makeState = (text, fontSize, selectedFont = real) => ({
+    text, fontObject: selectedFont, fontSize, fillColor: [1, 1, 1], strokeColor: [0, 0, 0],
+    tracking: 9, justification: 1, applyFill: true, applyStroke: false, untouched: "preserved", mixed: [],
+  });
+  function documentFrom(state) {
+    const doc = { ...state, fillColor: state.fillColor.slice(), strokeColor: state.strokeColor.slice() };
+    Object.defineProperty(doc, "font", { get() { return this.fontObject.postScriptName; }, set(name) {
+      this.fontObject = fonts.getFontsByPostScriptName(name)[0];
+    }});
+    doc.characterRange = function (start, end) {
+      assert.strictEqual(start, 0); assert.strictEqual(end, -1);
+      const range = {};
+      for (const key of ["fontObject", "fontSize", "fillColor", "strokeColor", "tracking", "applyFill", "applyStroke"]) {
+        range[key] = this.mixed.includes(key) ? undefined : this[key];
+      }
+      return range;
+    };
+    return doc;
+  }
+  let staticState = makeState("Original words", 20);
+  let keys = [];
+  let times = [];
+  let writes = [];
+  let failKey = 0;
+  const prop = {
+    get value() { return documentFrom(keys.length ? keys[0] : staticState); },
+    get numKeys() { return keys.length; },
+    expressionEnabled: false,
+    setValue(doc) { assert.strictEqual(keys.length, 0); writes.push("static"); staticState = doc; },
+    keyTime(index) { return times[index - 1]; },
+    keyValue(index) { return documentFrom(keys[index - 1]); },
+    setValueAtKey(index, doc) { writes.push(index); if (index === failKey) throw new Error("native key write failed"); keys[index - 1] = doc; },
+  };
+  const layer = { id: 21, index: 1, name: "Text", locked: false, property(name) {
+    return name === "ADBE Text Properties" ? { property(key) { return key === "ADBE Text Document" ? prop : null; } } : null;
+  }};
+  const comp = { id: 301, typeName: "Composition", name: "Scene", numLayers: 1, layer(index) { return index === 1 ? layer : null; } };
+  const app = { fonts, project: { numItems: 1, item(index) { return index === 1 ? comp : null; } } };
+  const ae = loadDispatcher(afterEffectsDispatcherPath, { app, ParagraphJustification: {
+    LEFT_JUSTIFY: 1, RIGHT_JUSTIFY: 2, CENTER_JUSTIFY: 3, MULTIPLE_JUSTIFICATIONS: 8,
+  }});
+  const edit = (payload, method = "setSourceTextStyle", compId = 301, layerId = 21) =>
+    dispatch(ae, "b3_write", "text", method, [compId, layerId, payload]);
+  const list = () => dispatch(ae, "b3_fonts", "app", "getFonts");
+  const inventory = list().result;
+  assert.deepStrictEqual(inventory.availableFonts.map((item) => item.fontID), [1, 2, 5, 6]);
+  assert.strictEqual(inventory.availableFonts[0].location, "");
+  assert.deepStrictEqual(inventory.missingOrSubstitutedFonts.map((item) => [item.fontID, item.location]), [[3, null], [4, null]]);
+  delete app.fonts;
+  assert.ok(list().error, "older hosts must not report an empty installed font list");
+  app.fonts = fonts;
+  fonts.missingOrSubstitutedFonts = undefined;
+  assert.ok(list().error, "unavailable missing inventory is not an empty missing list");
+  fonts.missingOrSubstitutedFonts = [substitute, removed];
+
+  assert.ok(edit({ font: "Example-Bold" }).error, "ambiguous installed PS name");
+  assert.ok(edit({ font: "Removed-Regular" }).error, "missing font with substitute path");
+  assert.ok(edit({ font: "Not-Installed" }).error);
+  assert.ok(edit({ fontSize: 40 }, "setSourceTextStyle", 301, 1).error, "index is not a stable ID");
+  assert.ok(edit({ fontSize: 40 }, "setSourceTextStyle", "Scene", 21).error, "comp name is not a stable ID");
+  assert.ok(edit({ fontSize: 0 }).error);
+  assert.ok(edit({ unknown: "bad" }).error);
+  assert.ok(edit({ text: "", fontSize: 40 }).error, "safe wire method cannot replace text");
+  assert.deepStrictEqual(writes, []);
+
+  fonts.allFonts[0] = [real, replacement];
+  const staticResult = edit({ font: "Example-Bold", fontSize: 32 }, "setSourceText").result;
+  assert.strictEqual(staticResult.text, "Original words");
+  assert.strictEqual(staticResult.font, "Example-Bold");
+  assert.strictEqual(staticState.fontObject.fontID, 2);
+  assert.strictEqual(staticState.untouched, "preserved");
+  assert.strictEqual(staticState.tracking, 9);
+  assert.deepStrictEqual(writes, ["static"]);
+  assert.strictEqual(edit({ text: "" }, "setSourceText").result.text, "", "explicit empty text must still clear static text");
+
+  keys = [makeState("First key", 21), makeState("Second key", 27)];
+  times = [0.5, 2.25];
+  writes = [];
+  const animated = edit({ font: "Example-Bold", fontSize: 40, tracking: 0 }).result;
+  assert.deepStrictEqual(animated.keyframes.map((key) => [key.index, key.time, key.value.text, key.value.font, key.value.fontSize, key.value.tracking]),
+    [[1, 0.5, "First key", "Example-Bold", 40, 0], [2, 2.25, "Second key", "Example-Bold", 40, 0]]);
+  assert.deepStrictEqual(writes, [1, 2]);
+  assert.deepStrictEqual(times, [0.5, 2.25]);
+  assert.ok(keys.every((key) => key.untouched === "preserved"));
+
+  writes = [];
+  keys[1].mixed = ["fontObject"];
+  assert.ok(edit({ font: "Example-Regular" }).error);
+  assert.deepStrictEqual(writes, [], "mixed later key must block every write");
+  keys[1].mixed = ["applyFill"];
+  assert.ok(edit({ fillColor: [1, 0.5, 0] }).error);
+  keys[1].mixed = [];
+  assert.ok(edit({ text: "all keys" }, "setSourceText").error);
+  prop.expressionEnabled = true;
+  assert.ok(edit({ fontSize: 41 }).error);
+  prop.expressionEnabled = false;
+  layer.locked = true;
+  assert.ok(edit({ fontSize: 41 }).error);
+  layer.locked = false;
+  assert.deepStrictEqual(writes, []);
+
+  failKey = 2;
+  const partial = edit({ fontSize: 42 }).error;
+  assert.ok(/attempting 2 of 2.*inspect.*retry/i.test(partial.message), partial.message);
+  assert.deepStrictEqual(writes, [1, 2]);
+  assert.deepStrictEqual(keys.map((key) => key.text), ["First key", "Second key"]);
 }
 
 function loadDispatcher(file, globals) {

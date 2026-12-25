@@ -102,6 +102,30 @@ module.apply_template("Lossless")
 module.set_output_path("C:/renders/main.mov")
 ```
 
+In AE 24.0+ `app.fonts` (also `app.app.fonts`) separates confirmed
+`availableFonts` from `missingOrSubstitutedFonts`. A missing font's
+`location` is deliberately null, even when After Effects supplies a fallback
+file path; an installed font may have an empty location. Font IDs are
+session-local.
+
+Omit text to edit the existing Source Text style, including every existing
+Source Text keyframe, without changing the original words or key times:
+
+```python
+inventory = app.fonts
+result = title.set_source_text(font_size=42)
+for key in result.keyframes:
+    print(key["index"], key["time"], key["value"]["text"])
+```
+
+Whole-document style-only edits require stable composition/layer IDs, the new
+bridge, an unlocked layer, no active Source Text expression, and (for
+multi-character style checks) AE 24.3+. The requested fields must not be mixed
+within any value; font replacement requires a uniquely available PostScript
+name. Explicit empty text remains a text replacement, not a style-only edit.
+Every key is preflighted before writes. Host write/readback failure may leave
+earlier values changed, so inspect before retrying.
+
 Use `get_keyframes` to read transform key times in seconds, values, interpolation
 and temporal ease. Omit `value` to adjust an existing key without changing its value.
 

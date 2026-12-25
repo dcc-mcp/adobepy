@@ -1255,6 +1255,53 @@ class FacadeTests(unittest.TestCase):
             layer.add_effect("ADBE Slider Control")
         self.assertEqual(len(client.calls), previous_count)
 
+    def test_ae_fonts_and_style_only_source_text(self):
+        class FontClient(CapturingClient):
+            methods = {"app": ["getFonts"], "text": ["setSourceText", "setSourceTextStyle"]}
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {
+                    "host": "after-effects", "namespaces": list(self.methods), "methods": self.methods,
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                if method == "getFonts":
+                    self.calls.append({"namespace": namespace, "method": method, "args": list(args or [])})
+                    return {"availableFonts": [{"postScriptName": "Example-Regular"}], "missingOrSubstitutedFonts": []}
+                if method in ("setSourceTextStyle", "setSourceText"):
+                    self.calls.append({"namespace": namespace, "method": method, "args": list(args or []), "options": options or {}})
+                    return {"text": args[2].get("text", "Original"), "keyframes": [{"index": 1, "time": 0, "value": {"text": "Original"}}]}
+                return super().call(host, namespace, method, args, options, target)
+
+        client = FontClient()
+        session = AfterEffects(client=client)
+        self.assertEqual(session.app.fonts["availableFonts"][0]["postScriptName"], "Example-Regular")
+        self.assertEqual(session.fonts["availableFonts"][0]["postScriptName"], "Example-Regular")
+        self.assertEqual(session.app.getFonts()["missingOrSubstitutedFonts"], [])
+        layer = LayerProxy(session, {"id": 21, "compId": 301, "index": 1})
+        style = layer.set_source_text(font="Example-Regular", font_size=42)
+        self.assertEqual(style.text, "Original")
+        self.assertEqual(style.keyframes[0]["value"]["text"], "Original")
+        self.assertEqual(client.calls[-1]["method"], "setSourceTextStyle")
+        self.assertEqual(client.calls[-1]["args"], [301, 21, {"font": "Example-Regular", "fontSize": 42}])
+        layer.setSourceText(fontSize=41)
+        self.assertEqual(client.calls[-1]["args"][2], {"fontSize": 41})
+        layer.set_source_text("")
+        self.assertEqual(client.calls[-1]["method"], "setSourceText")
+        self.assertEqual(client.calls[-1]["args"][2], {"text": ""})
+        count = len(client.calls)
+        with self.assertRaises(ValueError):
+            LayerProxy(session, {"index": 1, "compId": 301}).set_source_text(font="Example-Regular")
+        with self.assertRaises(ValueError):
+            layer.set_source_text(font_size=1, fontSize=2)
+        self.assertEqual(len(client.calls), count)
+        client.methods = {"text": ["setSourceText"]}
+        with self.assertRaises(CapabilityError):
+            layer.set_source_text(font="Example-Regular")
+        with self.assertRaises(CapabilityError):
+            session.app.get_fonts()
+        self.assertEqual(len(client.calls), count, "older bridge must never receive an omitted text field")
+
     def test_all_photoshop_layer_calls_preserve_document_scope(self):
         client = CapturingClient()
         session = PhotoshopSession(client)

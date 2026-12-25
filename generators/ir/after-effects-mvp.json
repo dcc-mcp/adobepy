@@ -6,10 +6,12 @@
       "name": "app",
       "methods": [
         {"name": "getVersion", "returns": "str"},
+          {"name": "getFonts", "returns": "dict[str, Any]"},
         {"name": "openProject", "returns": "Project", "mutates": true}
       ],
       "properties": [
-        {"name": "active_project", "type": "Project | None", "source": "project.getActive"},
+        {"name": "fonts", "type": "dict[str, Any]", "source": "app.getFonts"},
+          {"name": "active_project", "type": "Project | None", "source": "project.getActive"},
         {"name": "active_item", "type": "ProjectItem | None", "source": "project.getActiveItem"},
         {"name": "selected_items", "type": "list[ProjectItem]", "source": "project.getSelectedItems"}
       ]
@@ -85,7 +87,8 @@
       "name": "text",
       "methods": [
         {"name": "getSourceText", "returns": "SourceText | None"},
-        {"name": "setSourceText", "returns": "SourceText", "mutates": true, "modal": true}
+        {"name": "setSourceText", "returns": "SourceText", "mutatesState": true, "requiresModalWhenMutating": true},
+          {"name": "setSourceTextStyle", "returns": "SourceText", "mutatesState": true, "requiresModalWhenMutating": true}
       ]
     },
     {
@@ -303,7 +306,7 @@
         {"name": "removeEffect", "returns": "bool", "source": "effect.removeEffect"},
         {"name": "getEffectParameter", "returns": "dict[str, Any]", "source": "effect.getParameter"},
         {"name": "setEffectParameter", "returns": "dict[str, Any]", "source": "effect.setParameter"},
-        {"name": "setSourceText", "returns": "SourceText"},
+        {"name": "setSourceText", "returns": "SourceText", "source": "text.setSourceText"},
         {"name": "setTransform", "returns": "Layer"},
         {"name": "updateLayer", "returns": "Layer", "source": "layer.updateLayer"},
         {"name": "duplicate", "returns": "Layer", "source": "layer.duplicate"},
@@ -356,6 +359,7 @@
         {"name": "stroke_color", "type": "Any"},
         {"name": "tracking", "type": "Any"},
         {"name": "justification", "type": "str | None"},
+          {"name": "keyframes", "type": "list[dict[str, Any]]"},
         {"name": "typename", "type": "str | None"}
       ]
     },
