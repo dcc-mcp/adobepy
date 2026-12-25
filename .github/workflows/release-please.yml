@@ -153,11 +153,11 @@ jobs:
 
   pypi:
     name: Publish to PyPI
+    # Only wait for the wheel build itself so standalone/platform packaging
+    # cancellations (e.g. macOS runner capacity) cannot block PyPI uploads.
     needs:
       - release-please
       - python-package
-      - windows-package
-      - standalone-package
     if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     # Publishing stays fully automated only while this environment has no
