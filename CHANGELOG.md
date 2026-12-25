@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.17.0...adobepy-v0.18.0) (2026-12-25)
+
+
+### Features
+
+* **after-effects:** add layer creation and structure primitives ([#144](https://github.com/dcc-mcp/adobepy/issues/144)) ([4adb26b](https://github.com/dcc-mcp/adobepy/commit/4adb26b54b679c11b5b1cdbc356c3fcc9aa549db))
+* **premiere:** add batched clip edits as one transaction ([#150](https://github.com/dcc-mcp/adobepy/issues/150)) ([829b577](https://github.com/dcc-mcp/adobepy/commit/829b577b4802a20dd573004ec699292b2510003b))
+
+
+### Bug Fixes
+
+* **ci:** decouple PyPI publish from standalone builds ([f32588b](https://github.com/dcc-mcp/adobepy/commit/f32588b8719d93f5a16f83b2baa2780250448b4d))
+* **ci:** decouple PyPI publish from standalone builds ([6ad5ef6](https://github.com/dcc-mcp/adobepy/commit/6ad5ef63ee4e07467c5e6e94e202b71aad3010a0))
+
 ## [0.17.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.16.0...adobepy-v0.17.0) (2026-12-25)
 
 
