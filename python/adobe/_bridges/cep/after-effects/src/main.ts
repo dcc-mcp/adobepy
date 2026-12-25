@@ -17,7 +17,7 @@ startCepBridge({
     features: ["extendscript", "projectInfo", "projectItems", "compositions", "footageItems", "layers", "masks", "effects", "text", "renderQueue", "outputModule", "officialDom"],
     methods: {
       app: ["getVersion", "getFonts", "openProject"],
-      project: ["getActive", "getItems", "getCompositions", "getFootageItems", "getFolders", "getActiveItem", "getSelectedItems", "save", "importFile", "createComposition"],
+      project: ["getActive", "getItems", "getCompositions", "getFootageItems", "getFolders", "getActiveItem", "getSelectedItems", "save", "editItems", "importFile", "createComposition"],
       item: ["getById", "getByName"],
       layer: [
         "getLayers",
