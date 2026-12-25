@@ -754,10 +754,19 @@ class CapturingClient:
                 return {"edited": True, "mode": "insert" if method.startswith("insert") else "overwrite"}
         if host == "premiere" and namespace == "track" and method == "getClips":
             if args[1] == "audio":
-                return [{"id": "clip-a", "name": "dialog.wav", "mediaPath": "C:/media/dialog.wav", "start": 0, "end": 30, "duration": 30, "isEnabled": True}]
-            return [{"id": "clip-v", "name": "shot.mov", "projectItemId": "item-1", "mediaPath": "C:/media/shot.mov", "start": 0, "end": 30, "duration": 30, "isEnabled": True, "isSelected": True}]
-        if host == "premiere" and namespace == "clip" and method == "getSelected":
-            return [{"id": "clip-v", "name": "shot.mov", "projectItemId": "item-1", "mediaPath": "C:/media/shot.mov", "isSelected": True}]
+                return [{"id": "clip-a", "idSource": "native", "sequenceId": "seq-1", "name": "dialog.wav", "mediaPath": "C:/media/dialog.wav", "start": 0, "end": 30, "duration": 30, "isEnabled": True}]
+            return [{"id": "clip-v", "idSource": "native", "sequenceId": "seq-1", "name": "shot.mov", "projectItemId": "item-1", "mediaPath": "C:/media/shot.mov", "start": 0, "end": 30, "duration": 30, "isEnabled": True, "isSelected": True}]
+        if host == "premiere" and namespace == "clip":
+            if method == "getSelected":
+                return [{"id": "clip-v", "name": "shot.mov", "projectItemId": "item-1", "mediaPath": "C:/media/shot.mov", "isSelected": True}]
+            if method in {"setRange", "move"}:
+                ref = args[1]
+                return {"id": ref.get("id") if isinstance(ref, dict) else ref, "name": "shot.mov", "projectItemId": "item-1", "mediaPath": "C:/media/shot.mov", "start": 0, "end": 30, "duration": 30, "isEnabled": True, "editCommitted": True, "readbackConfirmed": True}
+            if method == "clone":
+                return {"cloned": True, "editCommitted": True, "readbackConfirmed": True, "trackIndex": 2, "sequence": {"id": "seq-1"}, "source": {"id": "clip-v"}, "copy": {"id": "seq-1/video/2/0", "idSource": "derived", "start": {"seconds": 20.00525}}, "start": {"seconds": 20.00525}, "requestedStart": {"seconds": 20}, "timeOffset": args[2].get("timeOffset", 0)}
+            if method == "remove":
+                ref = args[1]
+                return {"removed": [{"id": ref.get("id") if isinstance(ref, dict) else ref}], "ripple": bool((args[2] or {}).get("ripple"))}
         if host == "premiere" and namespace == "marker":
             marker = {"id": "marker-1", "name": "Beat", "comments": "cut here", "start": 12, "duration": 1, "markerType": "comment", "typename": "Marker"}
             if method == "getMarkers":
@@ -1546,6 +1555,213 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(sequence.export("C:/out/main.mp4", preset_path="C:/presets/h264.epr", export_type="QUEUE_TO_AME").exportType, "QUEUE_TO_AME")
         self.assertEqual(sequence.export_frame("C:/out/frame.png", time=42).status, "exported")
         self.assertEqual(premiere.export.exportFrame(sequence, "C:/out/frame2.png", time=43).outputPath, "C:/out/frame2.png")
+
+    def test_premiere_single_clip_edits(self):
+        client = CapturingClient()
+        premiere = Premiere(client=client)
+        sequence = premiere.project.activeSequence
+        clip = sequence.video_tracks[0].clips[0]
+        self.assertEqual(clip.id, "clip-v")
+        self.assertEqual(clip.id_source, "native")
+        self.assertEqual(clip._payload.get("sequenceId"), "seq-1")
+        trimmed = sequence.set_clip_range(clip, in_point=1.5, out_point=9.5, command_name="Trim", timeout_ms=250)
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("clip", "setRange"))
+        self.assertEqual(call["args"][0], "seq-1")
+        ref = call["args"][1]
+        self.assertEqual(ref["id"], "clip-v")
+        self.assertEqual(ref["idSource"], "native")
+        self.assertEqual(ref["projectItemId"], "item-1")
+        self.assertEqual(ref["sequenceId"], "seq-1")
+        self.assertEqual(ref["start"], 0)
+        self.assertEqual(ref["end"], 30)
+        self.assertNotIn("isEnabled", ref)
+        self.assertEqual(call["args"][2], {"inPoint": 1.5, "outPoint": 9.5})
+        self.assertEqual(call["options"]["commandName"], "Trim")
+        self.assertEqual(call["options"]["timeoutMs"], 250)
+        self.assertTrue(call["options"]["modal"])
+        self.assertEqual(trimmed.id, "clip-v")
+        self.assertTrue(trimmed.edit_committed)
+        self.assertTrue(trimmed.editCommitted)
+        self.assertTrue(trimmed.readback_confirmed)
+        self.assertTrue(trimmed.readbackConfirmed)
+        self.assertIsNone(trimmed.readback_warnings)
+        sequence.setClipRange("seq-1/video/0/0", start=2, end=5)
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("clip", "setRange"))
+        self.assertEqual(call["args"][1], "seq-1/video/0/0")
+        self.assertEqual(call["args"][2], {"start": 2, "end": 5})
+        self.assertEqual(call["options"]["commandName"], "Set clip range")
+        sequence.set_clip_range({"mediaType": "audio", "track": 0, "index": 0}, out_point=5)
+        self.assertEqual(client.calls[-1]["args"][1], {"mediaType": "audio", "track": 0, "index": 0})
+        for kwargs in (
+            {},
+            {"in_point": 1, "start": 1},
+            {"out_point": 2, "end": 2},
+            {"in_point": 5, "end": 10},
+            {"start": 8, "out_point": 3},
+        ):
+            with self.assertRaises(ValueError):
+                sequence.set_clip_range(clip, **kwargs)
+        moved = sequence.move_clip(clip, offset=1.5, command_name="Slide")
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("clip", "move"))
+        self.assertEqual(call["args"][1]["projectItemId"], "item-1")
+        self.assertEqual(call["args"][2], {"offset": 1.5})
+        self.assertEqual(call["options"]["commandName"], "Slide")
+        self.assertEqual(moved.id, "clip-v")
+        sequence.moveClip("seq-1/video/0/0", start={"ticks": "254016000000"})
+        self.assertEqual(client.calls[-1]["args"][1], "seq-1/video/0/0")
+        self.assertEqual(client.calls[-1]["args"][2], {"start": {"ticks": "254016000000"}})
+        with self.assertRaises(ValueError):
+            sequence.move_clip(clip)
+        with self.assertRaises(ValueError):
+            sequence.move_clip(clip, offset=1, start=2)
+        cloned = sequence.clone_clip(clip, time_offset=20, video_track_offset=2, target_sequence="Other", align_to_video=True, insert=True, command_name="Copy")
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("clip", "clone"))
+        self.assertEqual(call["args"][1]["sequenceId"], "seq-1")
+        self.assertEqual(call["args"][2]["timeOffset"], 20)
+        self.assertEqual(call["args"][2]["videoTrackOffset"], 2)
+        self.assertEqual(call["args"][2]["audioTrackOffset"], 0)
+        self.assertTrue(call["args"][2]["alignToVideo"])
+        self.assertTrue(call["args"][2]["insert"])
+        self.assertEqual(call["args"][2]["targetSequence"], "Other")
+        self.assertEqual(cloned["cloned"], True)
+        self.assertEqual(cloned["copy"]["id"], "seq-1/video/2/0")
+        self.assertEqual(cloned["start"]["seconds"], 20.00525)
+        self.assertEqual(cloned["requestedStart"]["seconds"], 20)
+        self.assertTrue(cloned["editCommitted"])
+        self.assertTrue(cloned["readbackConfirmed"])
+        sequence.cloneClip("seq-1/video/0/0", timeOffset=5)
+        self.assertEqual(client.calls[-1]["args"][1], "seq-1/video/0/0")
+        self.assertNotIn("targetSequence", client.calls[-1]["args"][2])
+        removed = sequence.remove_clip(clip, ripple=True, command_name="Delete")
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("clip", "remove"))
+        self.assertEqual(call["args"][1]["id"], "clip-v")
+        self.assertEqual(call["args"][2], {"ripple": True})
+        self.assertEqual(call["options"]["commandName"], "Delete")
+        self.assertEqual(removed["ripple"], True)
+        self.assertEqual(sequence.removeClip(["clip-v"])["removed"][0]["id"], "clip-v")
+        self.assertEqual(client.calls[-1]["args"][1], "clip-v")
+        with self.assertRaises(ValueError):
+            sequence.remove_clip(["clip-v", "clip-a"])
+        bare = ClipProxy({"id": "clip-v"})
+        sequence.set_clip_range(bare, start=1)
+        self.assertEqual(client.calls[-1]["args"][1], {"id": "clip-v"})
+        unconfirmed = ClipProxy({"editCommitted": True, "readbackConfirmed": False, "readbackWarnings": ["clip readback unconfirmed"]})
+        self.assertIsNone(unconfirmed.id)
+        self.assertTrue(unconfirmed.edit_committed)
+        self.assertTrue(unconfirmed.editCommitted)
+        self.assertFalse(unconfirmed.readback_confirmed)
+        self.assertFalse(unconfirmed.readbackConfirmed)
+        self.assertEqual(unconfirmed.readback_warnings, ["clip readback unconfirmed"])
+        self.assertEqual(unconfirmed.readbackWarnings, ["clip readback unconfirmed"])
+        self.assertNotIn("project_item_id", ref)
+        aliases = ClipProxy(
+            {
+                "id": "clip-v",
+                "idSource": "native",
+                "id_source": "derived",
+                "projectItemId": "item-live",
+                "project_item_id": "item-old",
+                "sequenceId": "seq-1",
+                "parentSequenceId": "seq-parent",
+                "parent_sequence_id": "seq-other",
+                "mediaType": "video",
+                "media_type": "audio",
+                "track": 0,
+                "trackIndex": 1,
+                "track_index": 2,
+                "index": 0,
+                "clipIndex": 1,
+                "clip_index": 2,
+                "name": "shot.mov",
+                "mediaPath": "C:/media/shot.mov",
+                "media_path": "C:/media/other.mov",
+                "start": 0,
+                "end": 30,
+                "inPoint": 0,
+                "in_point": 1,
+                "outPoint": 30,
+                "out_point": 29,
+                "duration": 30,
+            }
+        )
+        for invoke in (
+            lambda: sequence.set_clip_range(aliases, start=1),
+            lambda: sequence.move_clip(aliases, offset=1),
+            lambda: sequence.clone_clip(aliases, time_offset=1),
+            lambda: sequence.remove_clip(aliases),
+        ):
+            invoke()
+            ref = client.calls[-1]["args"][1]
+            self.assertEqual(ref["idSource"], "native")
+            self.assertEqual(ref["id_source"], "derived")
+            self.assertEqual(ref["projectItemId"], "item-live")
+            self.assertEqual(ref["project_item_id"], "item-old")
+            self.assertEqual(ref["sequenceId"], "seq-1")
+            self.assertEqual(ref["parentSequenceId"], "seq-parent")
+            self.assertEqual(ref["parent_sequence_id"], "seq-other")
+            self.assertEqual(ref["mediaType"], "video")
+            self.assertEqual(ref["media_type"], "audio")
+            self.assertEqual((ref["track"], ref["trackIndex"], ref["track_index"]), (0, 1, 2))
+            self.assertEqual((ref["index"], ref["clipIndex"], ref["clip_index"]), (0, 1, 2))
+            self.assertEqual((ref["mediaPath"], ref["media_path"]), ("C:/media/shot.mov", "C:/media/other.mov"))
+            self.assertEqual((ref["inPoint"], ref["in_point"]), (0, 1))
+            self.assertEqual((ref["outPoint"], ref["out_point"]), (30, 29))
+        equal_aliases = ClipProxy(
+            {
+                "id": "clip-v",
+                "idSource": "native",
+                "projectItemId": "item-1",
+                "project_item_id": "item-1",
+                "sequenceId": "seq-1",
+                "parent_sequence_id": "seq-1",
+                "start": 0,
+                "end": 30,
+                "inPoint": 0,
+                "outPoint": 30,
+                "duration": 30,
+            }
+        )
+        sequence.set_clip_range(equal_aliases, start=1)
+        ref = client.calls[-1]["args"][1]
+        self.assertEqual(ref["projectItemId"], ref["project_item_id"])
+        self.assertEqual(ref["sequenceId"], ref["parent_sequence_id"])
+        only_parent_camel = ClipProxy(
+            {
+                "id": "clip-v",
+                "projectItemId": "item-1",
+                "parentSequenceId": "seq-1",
+                "start": 0,
+                "end": 30,
+                "inPoint": 0,
+                "outPoint": 30,
+                "duration": 30,
+            }
+        )
+        sequence.set_clip_range(only_parent_camel, start=1)
+        ref = client.calls[-1]["args"][1]
+        self.assertEqual(ref["parentSequenceId"], "seq-1")
+        self.assertNotIn("sequenceId", ref)
+        only_parent_snake = ClipProxy(
+            {
+                "id": "clip-v",
+                "projectItemId": "item-1",
+                "parent_sequence_id": "seq-1",
+                "start": 0,
+                "end": 30,
+                "inPoint": 0,
+                "outPoint": 30,
+                "duration": 30,
+            }
+        )
+        sequence.move_clip(only_parent_snake, offset=1)
+        ref = client.calls[-1]["args"][1]
+        self.assertEqual(ref["parent_sequence_id"], "seq-1")
+        self.assertNotIn("sequenceId", ref)
 
     def test_legacy_cep_facades(self):
         ae_client = CapturingClient()

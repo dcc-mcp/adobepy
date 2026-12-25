@@ -1227,6 +1227,230 @@ class SequenceProxy:
             ),
         )
 
+    def set_clip_range(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        in_point: Any = None,
+        out_point: Any = None,
+        start: Any = None,
+        end: Any = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "ClipProxy":
+        """Trim one timeline clip: media in/out and/or sequence start/end in one undo step.
+
+        These are trims, not slips: a new in point moves the start with it and a new end moves
+        the out point. Pass a ``ClipProxy`` (or its serialized payload) when possible: every
+        identity field it carries is checked against the live clip, so stale derived ids and
+        wrong media ids fail before anything is written. A derived id or locator without a
+        verifiable snapshot is rejected: the snapshot must carry projectItemId plus comparable
+        media in_point/out_point and sequence start/end. The host exposes no stable clip id for
+        derived clips, so a rebuilt clip with the exact same identity and ranges is inherently
+        indistinguishable; re-read after external edits. Media-time fields (in_point/out_point)
+        cannot be mixed with sequence-time fields (start/end) in one call. Times are seconds or
+        ``{"ticks": "..."}``. The returned ``ClipProxy`` reports ``edit_committed``,
+        ``readback_confirmed`` and ``readback_warnings``; when readback is not confirmed it has
+        no snapshot fields (``id`` is None) and must not be reused as a clip reference.
+        """
+        payload: dict[str, Any] = {}
+        for key, value in (
+            ("inPoint", in_point),
+            ("outPoint", out_point),
+            ("start", start),
+            ("end", end),
+        ):
+            if value is not None:
+                payload[key] = value
+        if not payload:
+            raise ValueError("set_clip_range needs at least one of in_point, out_point, start, end")
+        media_time = in_point is not None or out_point is not None
+        sequence_time = start is not None or end is not None
+        if media_time and sequence_time:
+            raise ValueError("set_clip_range: do not mix media time in_point/out_point with sequence time start/end")
+        result = self._session.invoke(
+            "clip",
+            "setRange",
+            self._sequence_key,
+            _clip_reference(clip),
+            payload,
+            options=self._session.modal_options(
+                command_name=command_name or "Set clip range",
+                timeout_ms=timeout_ms,
+            ),
+        )
+        return ClipProxy(result or {})
+
+    def setClipRange(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        inPoint: Any = None,
+        outPoint: Any = None,
+        start: Any = None,
+        end: Any = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> "ClipProxy":
+        return self.set_clip_range(
+            clip,
+            in_point=inPoint,
+            out_point=outPoint,
+            start=start,
+            end=end,
+            command_name=commandName,
+            timeout_ms=timeoutMs,
+        )
+
+    def move_clip(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        offset: Any = None,
+        start: Any = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "ClipProxy":
+        """Move one clip in time on its own track, by ``offset`` or to ``start``.
+
+        Pass a ``ClipProxy`` (or its serialized payload) to verify the clip identity against
+        the live timeline; a bare derived id or locator is rejected for writes. Only this item
+        moves: a linked video/audio partner is a separate item and must be moved too. Times
+        are seconds or ``{"ticks": "..."}``. The returned ``ClipProxy`` reports
+        ``edit_committed``, ``readback_confirmed`` and ``readback_warnings``; when readback is
+        not confirmed it has no snapshot fields (``id`` is None) and must not be reused.
+        """
+        if (offset is None) == (start is None):
+            raise ValueError("move_clip needs exactly one of offset or start")
+        payload = {"offset": offset} if offset is not None else {"start": start}
+        result = self._session.invoke(
+            "clip",
+            "move",
+            self._sequence_key,
+            _clip_reference(clip),
+            payload,
+            options=self._session.modal_options(command_name=command_name or "Move clip", timeout_ms=timeout_ms),
+        )
+        return ClipProxy(result or {})
+
+    def moveClip(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        offset: Any = None,
+        start: Any = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> "ClipProxy":
+        return self.move_clip(clip, offset=offset, start=start, command_name=commandName, timeout_ms=timeoutMs)
+
+    def clone_clip(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        time_offset: Any = 0,
+        video_track_offset: int = 0,
+        audio_track_offset: int = 0,
+        align_to_video: bool = False,
+        insert: bool = False,
+        target_sequence: "SequenceProxy | str | None" = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Copy one clip by a time offset and a track offset, into this or another sequence.
+
+        The copy keeps the clip speed, in/out and effects. A track offset past the last track
+        adds a track. Pass a ``ClipProxy`` (or its serialized payload) to verify the source
+        clip identity against the live timeline; a bare derived id or locator is rejected for
+        writes. The result contains ``copy`` (the host-read serialized snapshot of the new
+        clip, usable for the next edit), ``start`` (its actual frame-snapped timeline start)
+        and ``requestedStart`` (only the requested estimate). ``editCommitted`` reports the
+        committed clone transaction; ``readbackConfirmed`` is true only when the new copy was
+        found by difference on the final target track, matched the source material and landed
+        within one sequence frame of requestedStart; otherwise ``copy``/``start`` are None,
+        ``readbackConfirmed`` is false and ``readbackWarnings`` explains why the committed
+        clone could not be confirmed.
+        """
+        payload: dict[str, Any] = {
+            "timeOffset": time_offset,
+            "videoTrackOffset": video_track_offset,
+            "audioTrackOffset": audio_track_offset,
+            "alignToVideo": align_to_video,
+            "insert": insert,
+        }
+        if target_sequence is not None:
+            payload["targetSequence"] = _sequence_key(target_sequence)
+        return self._session.invoke(
+            "clip",
+            "clone",
+            self._sequence_key,
+            _clip_reference(clip),
+            payload,
+            options=self._session.modal_options(command_name=command_name or "Clone clip", timeout_ms=timeout_ms),
+        )
+
+    def cloneClip(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        timeOffset: Any = 0,
+        videoTrackOffset: int = 0,
+        audioTrackOffset: int = 0,
+        alignToVideo: bool = False,
+        insert: bool = False,
+        targetSequence: "SequenceProxy | str | None" = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.clone_clip(
+            clip,
+            time_offset=timeOffset,
+            video_track_offset=videoTrackOffset,
+            audio_track_offset=audioTrackOffset,
+            align_to_video=alignToVideo,
+            insert=insert,
+            target_sequence=targetSequence,
+            command_name=commandName,
+            timeout_ms=timeoutMs,
+        )
+
+    def remove_clip(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        ripple: bool = False,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Remove one clip from the timeline (``ripple`` closes the gap).
+
+        This facade edits a single clip per call. Pass a ``ClipProxy`` (or its serialized
+        payload) to verify the clip identity against the live timeline; a bare derived id or
+        locator is rejected for writes.
+        """
+        if isinstance(clip, (list, tuple)):
+            if len(clip) != 1:
+                raise ValueError("remove_clip edits one clip per call")
+            clip = clip[0]
+        return self._session.invoke(
+            "clip",
+            "remove",
+            self._sequence_key,
+            _clip_reference(clip),
+            {"ripple": ripple},
+            options=self._session.modal_options(command_name=command_name or "Remove clip", timeout_ms=timeout_ms),
+        )
+
+    def removeClip(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        ripple: bool = False,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.remove_clip(clip, ripple=ripple, command_name=commandName, timeout_ms=timeoutMs)
+
     @property
     def markers(self) -> list["MarkerProxy"]:
         payload = self._session.invoke("marker", "getMarkers", self._sequence_key)
@@ -1547,6 +1771,40 @@ class ClipProxy:
     def typename(self) -> str | None:
         return self._payload.get("typename")
 
+    @property
+    def edit_committed(self) -> bool | None:
+        """True when the edit transaction was committed, even if post-edit readback is unconfirmed."""
+        payload = self._payload
+        if "editCommitted" not in payload and "edit_committed" not in payload:
+            return None
+        return bool(payload.get("editCommitted", payload.get("edit_committed")))
+
+    @property
+    def editCommitted(self) -> bool | None:
+        return self.edit_committed
+
+    @property
+    def readback_confirmed(self) -> bool | None:
+        """False when the edit committed but the host could not uniquely confirm the resulting clip snapshot."""
+        payload = self._payload
+        if "readbackConfirmed" not in payload and "readback_confirmed" not in payload:
+            return None
+        return bool(payload.get("readbackConfirmed", payload.get("readback_confirmed")))
+
+    @property
+    def readbackConfirmed(self) -> bool | None:
+        return self.readback_confirmed
+
+    @property
+    def readback_warnings(self) -> list[str] | None:
+        payload = self._payload
+        value = payload.get("readbackWarnings") if "readbackWarnings" in payload else payload.get("readback_warnings")
+        return [str(item) for item in value] if value is not None else None
+
+    @property
+    def readbackWarnings(self) -> list[str] | None:
+        return self.readback_warnings
+
 
 @dataclass
 class MarkerProxy:
@@ -1627,6 +1885,37 @@ def _is_sequence_lookup_value(value: Any) -> bool:
 
 def _sequence_value_matches(query: Any, value: Any) -> bool:
     return value is not None and (query == value or str(query) == str(value))
+
+
+_CLIP_REFERENCE_FIELDS = (
+    ("id", ("id",)),
+    ("idSource", ("idSource", "id_source")),
+    ("projectItemId", ("projectItemId", "project_item_id")),
+    ("sequenceId", ("sequenceId", "sequence_id", "parentSequenceId", "parent_sequence_id")),
+    ("mediaType", ("mediaType", "media_type")),
+    ("track", ("track", "trackIndex", "track_index")),
+    ("index", ("index", "clipIndex", "clip_index")),
+    ("name", ("name",)),
+    ("mediaPath", ("mediaPath", "media_path")),
+    ("start", ("start",)),
+    ("end", ("end",)),
+    ("inPoint", ("inPoint", "in_point")),
+    ("outPoint", ("outPoint", "out_point")),
+    ("duration", ("duration",)),
+)
+
+
+def _clip_reference(clip: Any) -> Any:
+    """Send the identity fields of a clip snapshot so the bridge can verify the target."""
+    if not isinstance(clip, ClipProxy):
+        return clip
+    payload = clip._payload
+    reference: dict[str, Any] = {}
+    for _canonical, keys in _CLIP_REFERENCE_FIELDS:
+        for key in keys:
+            if key in payload and payload[key] is not None:
+                reference[key] = payload[key]
+    return reference
 
 
 def _export_payload(options: dict[str, Any] | None = None, **values: Any) -> dict[str, Any]:
