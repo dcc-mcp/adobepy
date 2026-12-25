@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.16.0...adobepy-v0.17.0) (2026-12-25)
+
+
+### Features
+
+* **premiere:** add single-clip trim, move, clone, and remove edits ([#143](https://github.com/dcc-mcp/adobepy/issues/143)) ([f2108b4](https://github.com/dcc-mcp/adobepy/commit/f2108b4a6a3bb37857609b23fe3b8fdf7cf03a0d))
+
 ## [0.16.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.15.2...adobepy-v0.16.0) (2026-12-23)
 
 
