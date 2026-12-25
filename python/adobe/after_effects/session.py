@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
 from adobe.core import BrokerClient
 from adobe.core.session import HostSession
+
+_UNSET = object()
 
 
 class AfterEffectsSession(HostSession):
@@ -631,6 +634,120 @@ class CompositionProxy:
     ) -> "LayerProxy":
         return self.add_footage_layer(item, duration=duration, timeout_ms=timeoutMs)
 
+    def add_null_layer(
+        self,
+        *,
+        name: str | None = None,
+        duration: float | None = None,
+        timeout_ms: int | None = None,
+    ) -> "LayerProxy":
+        """Create a null layer.
+
+        The layer is added to the composition before its name is set and verified.
+        If naming or a later verification fails, this call can raise without
+        returning a proxy while the new layer may remain in the composition. Do not
+        blindly retry creation; query the current layers by stable id, name, or
+        expected properties to inspect the state first.
+        """
+        payload = self._session.invoke(
+            "layer",
+            "createNull",
+            self._comp_key,
+            {"name": name, "duration": duration},
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return LayerProxy(self._session, payload or {})
+
+    def addNullLayer(
+        self,
+        *,
+        name: str | None = None,
+        duration: float | None = None,
+        timeoutMs: int | None = None,
+    ) -> "LayerProxy":
+        return self.add_null_layer(name=name, duration=duration, timeout_ms=timeoutMs)
+
+    def add_camera_layer(
+        self,
+        *,
+        name: str | None = None,
+        center_point: list[float] | None = None,
+        timeout_ms: int | None = None,
+    ) -> "LayerProxy":
+        payload = self._session.invoke(
+            "layer",
+            "createCamera",
+            self._comp_key,
+            {"name": name, "centerPoint": center_point},
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return LayerProxy(self._session, payload or {})
+
+    def addCameraLayer(
+        self,
+        *,
+        name: str | None = None,
+        centerPoint: list[float] | None = None,
+        timeoutMs: int | None = None,
+    ) -> "LayerProxy":
+        return self.add_camera_layer(name=name, center_point=centerPoint, timeout_ms=timeoutMs)
+
+    def add_light_layer(
+        self,
+        *,
+        name: str | None = None,
+        center_point: list[float] | None = None,
+        timeout_ms: int | None = None,
+    ) -> "LayerProxy":
+        payload = self._session.invoke(
+            "layer",
+            "createLight",
+            self._comp_key,
+            {"name": name, "centerPoint": center_point},
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return LayerProxy(self._session, payload or {})
+
+    def addLightLayer(
+        self,
+        *,
+        name: str | None = None,
+        centerPoint: list[float] | None = None,
+        timeoutMs: int | None = None,
+    ) -> "LayerProxy":
+        return self.add_light_layer(name=name, center_point=centerPoint, timeout_ms=timeoutMs)
+
+    def add_shape_layer(
+        self,
+        *,
+        name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> "LayerProxy":
+        """Create an empty shape layer.
+
+        The layer is added to the composition before its name is set and verified.
+        If naming or a later verification fails, this call can raise without
+        returning a proxy while the new layer may remain in the composition. Do not
+        blindly retry creation; query the current layers by stable id, name, or
+        expected properties to inspect the state first.
+        """
+        payload = self._session.invoke(
+            "layer",
+            "createShape",
+            self._comp_key,
+            {"name": name},
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return LayerProxy(self._session, payload or {})
+
+    def addShapeLayer(
+        self,
+        *,
+        name: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> "LayerProxy":
+        return self.add_shape_layer(name=name, timeout_ms=timeoutMs)
+
     def add_to_render_queue(
         self,
         *,
@@ -959,6 +1076,38 @@ class LayerProxy:
         return self.is_text
 
     @property
+    def three_d_layer(self) -> bool | None:
+        return _optional_bool(_payload_value(self._payload, "threeDLayer", "three_d_layer"))
+
+    @property
+    def threeDLayer(self) -> bool | None:
+        return self.three_d_layer
+
+    @property
+    def null_layer(self) -> bool | None:
+        return _optional_bool(_payload_value(self._payload, "nullLayer", "null_layer"))
+
+    @property
+    def nullLayer(self) -> bool | None:
+        return self.null_layer
+
+    @property
+    def parent_id(self) -> Any:
+        return _payload_value(self._payload, "parentId", "parent_id")
+
+    @property
+    def parentId(self) -> Any:
+        return self.parent_id
+
+    @property
+    def parent_name(self) -> str | None:
+        return _payload_value(self._payload, "parentName", "parent_name")
+
+    @property
+    def parentName(self) -> str | None:
+        return self.parent_name
+
+    @property
     def start_time(self) -> float | None:
         return _optional_float(_payload_value(self._payload, "startTime", "start_time"))
 
@@ -1118,6 +1267,81 @@ class LayerProxy:
             timeout_ms=timeoutMs,
         )
 
+    def update_layer(
+        self,
+        *,
+        three_d_layer: bool | None = None,
+        parent: Any = _UNSET,
+        in_point: float | None = None,
+        out_point: float | None = None,
+        start_time: float | None = None,
+        enabled: bool | None = None,
+        locked: bool | None = None,
+        timeout_ms: int | None = None,
+    ) -> "LayerProxy":
+        layer_id = self._stable_layer_id()
+        values: dict[str, Any] = {}
+        for python_name, payload_name, value in (
+            ("three_d_layer", "threeDLayer", three_d_layer),
+            ("enabled", "enabled", enabled),
+            ("locked", "locked", locked),
+        ):
+            if value is None:
+                continue
+            if not isinstance(value, bool):
+                raise TypeError(f"{python_name} must be a bool")
+            values[payload_name] = value
+        for python_name, payload_name, value in (
+            ("in_point", "inPoint", in_point),
+            ("out_point", "outPoint", out_point),
+            ("start_time", "startTime", start_time),
+        ):
+            if value is not None:
+                values[payload_name] = _validate_layer_time(value, python_name)
+        if parent is not _UNSET:
+            if parent is None:
+                values["parent"] = None
+            elif isinstance(parent, LayerProxy):
+                if self._session is not parent._session:
+                    raise ValueError("Layers must belong to the same session")
+                if self.comp_id != parent.comp_id:
+                    raise ValueError("Layers must belong to the same composition")
+                values["parent"] = parent._stable_layer_id()
+            else:
+                raise TypeError("parent must be a LayerProxy or None")
+        payload = self._session.invoke(
+            "layer",
+            "updateLayer",
+            self.comp_id,
+            layer_id,
+            values,
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return LayerProxy(self._session, payload or self._payload)
+
+    def updateLayer(
+        self,
+        *,
+        threeDLayer: bool | None = None,
+        parent: Any = _UNSET,
+        inPoint: float | None = None,
+        outPoint: float | None = None,
+        startTime: float | None = None,
+        enabled: bool | None = None,
+        locked: bool | None = None,
+        timeoutMs: int | None = None,
+    ) -> "LayerProxy":
+        return self.update_layer(
+            three_d_layer=threeDLayer,
+            parent=parent,
+            in_point=inPoint,
+            out_point=outPoint,
+            start_time=startTime,
+            enabled=enabled,
+            locked=locked,
+            timeout_ms=timeoutMs,
+        )
+
     def get_keyframes(
         self,
         property_name: str,
@@ -1215,6 +1439,28 @@ class LayerProxy:
     def moveAfter(self, target: "LayerProxy", *, timeoutMs: int | None = None) -> "LayerProxy":
         return self.move_after(target, timeout_ms=timeoutMs)
 
+    def duplicate(self, *, timeout_ms: int | None = None) -> "LayerProxy":
+        layer_id = self._stable_layer_id()
+        payload = self._session.invoke(
+            "layer",
+            "duplicate",
+            self.comp_id,
+            layer_id,
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return LayerProxy(self._session, payload or {})
+
+    def remove(self, *, timeout_ms: int | None = None) -> bool:
+        layer_id = self._stable_layer_id()
+        payload = self._session.invoke(
+            "layer",
+            "remove",
+            self.comp_id,
+            layer_id,
+            options=_modal_options(timeout_ms=timeout_ms),
+        )
+        return bool(payload)
+
     def _move(self, method: str, *, timeout_ms: int | None) -> "LayerProxy":
         payload = self._session.invoke(
             "layer",
@@ -1249,6 +1495,18 @@ class LayerProxy:
     @property
     def _layer_key(self) -> Any:
         return self.id or self.index or self.name
+
+    def _stable_layer_id(self) -> Any:
+        value = self.id
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise ValueError("LayerProxy requires a valid stable layer id")
+        if isinstance(value, str):
+            if not value.strip():
+                raise ValueError("LayerProxy requires a non-empty stable layer id")
+            return value
+        if value <= 0:
+            raise ValueError("LayerProxy requires a positive stable layer id")
+        return value
 
 
 @dataclass
@@ -2067,3 +2325,12 @@ def _facade_key(value: Any) -> Any:
             if candidate is not None:
                 return candidate
     return value
+
+
+def _validate_layer_time(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be a finite number")
+    number = float(value)
+    if number < -10800.0 or number > 10800.0:
+        raise ValueError(f"{name} must be within [-10800, 10800]")
+    return number

@@ -859,6 +859,10 @@ class CapturingClient:
                 "locked": False,
                 "shy": False,
                 "isText": True,
+                "threeDLayer": False,
+                "nullLayer": False,
+                "parentId": None,
+                "parentName": None,
                 "startTime": 0,
                 "inPoint": 0,
                 "outPoint": 12.5,
@@ -881,6 +885,79 @@ class CapturingClient:
                         "outEase": [{"speed": 0, "influence": 33.333}],
                     }
                 ]
+            if method == "createNull":
+                options = args[1]
+                return {
+                    **text_layer,
+                    "id": 21,
+                    "index": 4,
+                    "name": options.get("name") or "Null 1",
+                    "typeName": "AVLayer",
+                    "typename": "AVLayer",
+                    "layerType": "avlayer",
+                    "isText": False,
+                    "nullLayer": True,
+                    "hasVideo": True,
+                    "hasAudio": False,
+                }
+            if method == "createCamera":
+                options = args[1]
+                return {
+                    **text_layer,
+                    "id": 22,
+                    "index": 5,
+                    "name": options.get("name") or "Camera",
+                    "typeName": "CameraLayer",
+                    "typename": "CameraLayer",
+                    "layerType": "camera",
+                    "isText": False,
+                    "threeDLayer": True,
+                    "hasVideo": False,
+                    "hasAudio": False,
+                }
+            if method == "createLight":
+                options = args[1]
+                return {
+                    **text_layer,
+                    "id": 23,
+                    "index": 6,
+                    "name": options.get("name") or "Light",
+                    "typeName": "LightLayer",
+                    "typename": "LightLayer",
+                    "layerType": "light",
+                    "isText": False,
+                    "threeDLayer": True,
+                    "hasVideo": False,
+                    "hasAudio": False,
+                }
+            if method == "createShape":
+                options = args[1]
+                return {
+                    **text_layer,
+                    "id": 24,
+                    "index": 7,
+                    "name": options.get("name") or "Shape Layer 1",
+                    "typeName": "ShapeLayer",
+                    "typename": "ShapeLayer",
+                    "layerType": "shapelayer",
+                    "isText": False,
+                    "hasVideo": True,
+                    "hasAudio": False,
+                }
+            if method == "updateLayer":
+                updated = dict(text_layer)
+                values = args[2]
+                for key in ("threeDLayer", "enabled", "locked", "inPoint", "outPoint", "startTime"):
+                    if key in values:
+                        updated[key] = values[key]
+                if "parent" in values:
+                    updated["parentId"] = values["parent"]
+                    updated["parentName"] = None if values["parent"] is None else "Title"
+                return updated
+            if method == "duplicate":
+                return {**text_layer, "id": 41, "index": 4, "name": "Title 2"}
+            if method == "remove":
+                return True
             if method in {
                 "createText",
                 "createSolid",
@@ -1824,6 +1901,205 @@ class FacadeTests(unittest.TestCase):
         footage_layer.moveAfter(created_layer)
         with self.assertRaises(ValueError):
             footage_layer.move_after(LayerProxy(ae, {"id": 99, "compId": 2}))
+        # B1 layer primitives, property updates and structure operations.
+        controller = created_comp.add_null_layer(name="Controller", duration=5)
+        self.assertEqual(ae_client.calls[-1]["method"], "createNull")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": "Controller", "duration": 5}])
+        self.assertEqual(controller.name, "Controller")
+        self.assertTrue(controller.null_layer)
+        self.assertTrue(controller.nullLayer)
+        self.assertFalse(controller.three_d_layer)
+        self.assertFalse(controller.threeDLayer)
+        self.assertIsNone(controller.parent_id)
+        self.assertIsNone(controller.parentId)
+        self.assertIsNone(controller.parent_name)
+        self.assertIsNone(controller.parentName)
+        controller_default = created_comp.addNullLayer()
+        self.assertEqual(ae_client.calls[-1]["method"], "createNull")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": None, "duration": None}])
+        self.assertEqual(controller_default.name, "Null 1")
+        camera = created_comp.add_camera_layer(name="Rig", center_point=[960, 540])
+        self.assertEqual(ae_client.calls[-1]["method"], "createCamera")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": "Rig", "centerPoint": [960, 540]}])
+        self.assertEqual(camera.type_name, "CameraLayer")
+        self.assertEqual(camera.layer_type, "camera")
+        self.assertTrue(camera.threeDLayer)
+        camera_default = created_comp.addCameraLayer()
+        self.assertEqual(ae_client.calls[-1]["method"], "createCamera")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": None, "centerPoint": None}])
+        self.assertEqual(camera_default.name, "Camera")
+        light = created_comp.add_light_layer(name="Key", center_point=[10, 20])
+        self.assertEqual(ae_client.calls[-1]["method"], "createLight")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": "Key", "centerPoint": [10, 20]}])
+        self.assertEqual(light.type_name, "LightLayer")
+        self.assertEqual(light.layer_type, "light")
+        self.assertTrue(light.three_d_layer)
+        light_default = created_comp.addLightLayer()
+        self.assertEqual(ae_client.calls[-1]["method"], "createLight")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": None, "centerPoint": None}])
+        self.assertEqual(light_default.name, "Light")
+        shape = created_comp.add_shape_layer(name="FX Shape")
+        self.assertEqual(ae_client.calls[-1]["method"], "createShape")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": "FX Shape"}])
+        self.assertEqual(shape.type_name, "ShapeLayer")
+        self.assertEqual(shape.layer_type, "shapelayer")
+        self.assertFalse(shape.three_d_layer)
+        shape_default = created_comp.addShapeLayer()
+        self.assertEqual(ae_client.calls[-1]["method"], "createShape")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, {"name": None}])
+        self.assertEqual(shape_default.name, "Shape Layer 1")
+        self.assertEqual(shape_default.typeName, "ShapeLayer")
+
+        updated = controller.update_layer(
+            three_d_layer=True,
+            parent=created_layer,
+            in_point=0.5,
+            out_point=4.0,
+            start_time=0.25,
+            enabled=False,
+            locked=True,
+        )
+        self.assertEqual(ae_client.calls[-1]["method"], "updateLayer")
+        self.assertEqual(ae_client.calls[-1]["args"][:2], [1, 21])
+        self.assertEqual(
+            ae_client.calls[-1]["args"][2],
+            {
+                "threeDLayer": True,
+                "parent": 11,
+                "inPoint": 0.5,
+                "outPoint": 4.0,
+                "startTime": 0.25,
+                "enabled": False,
+                "locked": True,
+            },
+        )
+        self.assertTrue(updated.three_d_layer)
+        self.assertTrue(updated.threeDLayer)
+        self.assertEqual(updated.parent_id, 11)
+        self.assertEqual(updated.parentId, 11)
+        self.assertEqual(updated.parent_name, "Title")
+        self.assertEqual(updated.parentName, "Title")
+        self.assertEqual(updated.in_point, 0.5)
+        self.assertEqual(updated.out_point, 4.0)
+        self.assertEqual(updated.start_time, 0.25)
+        self.assertFalse(updated.enabled)
+        self.assertTrue(updated.locked)
+        unbound = controller.update_layer(parent=None)
+        self.assertEqual(ae_client.calls[-1]["args"][2], {"parent": None})
+        self.assertIsNone(unbound.parent_id)
+        self.assertIsNone(unbound.parent_name)
+        camel_updated = controller.updateLayer(
+            threeDLayer=False,
+            inPoint=1,
+            outPoint=2.5,
+            startTime=0.5,
+            enabled=True,
+            locked=False,
+        )
+        self.assertEqual(
+            ae_client.calls[-1]["args"][2],
+            {
+                "threeDLayer": False,
+                "inPoint": 1,
+                "outPoint": 2.5,
+                "startTime": 0.5,
+                "enabled": True,
+                "locked": False,
+            },
+        )
+        self.assertFalse(camel_updated.threeDLayer)
+        self.assertEqual(camel_updated.inPoint, 1)
+        self.assertEqual(camel_updated.outPoint, 2.5)
+        self.assertEqual(camel_updated.startTime, 0.5)
+        self.assertTrue(camel_updated.enabled)
+        self.assertFalse(camel_updated.locked)
+        calls_before_invalid_updates = len(ae_client.calls)
+        invalid_updates = (
+            ({"three_d_layer": "yes"}, TypeError),
+            ({"enabled": 1}, TypeError),
+            ({"locked": 0}, TypeError),
+            ({"in_point": float("nan")}, ValueError),
+            ({"out_point": float("inf")}, ValueError),
+            ({"start_time": 20000}, ValueError),
+            ({"in_point": True}, ValueError),
+            ({"parent": "Title"}, TypeError),
+            ({"parent": LayerProxy(ae, {"id": 99, "compId": 2})}, ValueError),
+        )
+        for kwargs, error in invalid_updates:
+            with self.subTest(kwargs=kwargs), self.assertRaises(error):
+                controller.update_layer(**kwargs)
+        with self.assertRaises(TypeError):
+            controller.update_layer(id=21)
+        self.assertEqual(len(ae_client.calls), calls_before_invalid_updates)
+        other_client = CapturingClient()
+        other_ae = AfterEffects(client=other_client)
+        cross_session_parent = LayerProxy(other_ae, {"id": 21, "compId": 1})
+        with self.assertRaises(ValueError) as cross_session_error:
+            controller.update_layer(parent=cross_session_parent)
+        self.assertIn("same session", str(cross_session_error.exception))
+        self.assertEqual(len(ae_client.calls), calls_before_invalid_updates)
+        self.assertEqual(other_client.calls, [])
+        copied = controller.duplicate()
+        self.assertEqual(ae_client.calls[-1]["method"], "duplicate")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, 21])
+        self.assertEqual(copied.id, 41)
+        self.assertEqual(copied.name, "Title 2")
+        self.assertTrue(controller.remove())
+        self.assertEqual(ae_client.calls[-1]["method"], "remove")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, 21])
+        calls_before_stable_id_checks = len(ae_client.calls)
+        collision_proxy = LayerProxy(ae, {"id": None, "index": 21, "name": "21", "compId": 1})
+        for operation in ("remove", "duplicate"):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                getattr(collision_proxy, operation)()
+        with self.subTest(operation="update_layer"), self.assertRaises(ValueError):
+            collision_proxy.update_layer(enabled=False)
+        with self.subTest(operation="updateLayer"), self.assertRaises(ValueError):
+            collision_proxy.updateLayer(enabled=False)
+        invalid_layer_ids = (None, True, False, 0, -1, 1.5, "", "   ", [], {})
+        for bad_id in invalid_layer_ids:
+            bad_proxy = LayerProxy(ae, {"id": bad_id, "index": 21, "name": "21", "compId": 1})
+            for operation in ("remove", "duplicate"):
+                with self.subTest(operation=operation, bad_id=bad_id), self.assertRaises(ValueError):
+                    getattr(bad_proxy, operation)()
+            with self.subTest(operation="update_layer", bad_id=bad_id), self.assertRaises(ValueError):
+                bad_proxy.update_layer(enabled=False)
+            with self.subTest(operation="updateLayer", bad_id=bad_id), self.assertRaises(ValueError):
+                bad_proxy.updateLayer(enabled=False)
+        stable_target = LayerProxy(ae, {"id": 21, "index": 15, "name": "21", "compId": 1})
+        stable_parent = LayerProxy(ae, {"id": 11, "index": 99, "name": "Other", "compId": 1})
+        bad_parent_ids = (None, True, False, 0, -1, 1.5, "", "   ", [], {})
+        for bad_parent_id in bad_parent_ids:
+            bad_parent = LayerProxy(ae, {"id": bad_parent_id, "index": 21, "name": "21", "compId": 1})
+            with self.subTest(bad_parent_id=bad_parent_id), self.assertRaises(ValueError):
+                stable_target.update_layer(parent=bad_parent)
+        self.assertEqual(len(ae_client.calls), calls_before_stable_id_checks)
+        self.assertEqual(stable_target.duplicate().id, 41)
+        self.assertEqual(ae_client.calls[-1]["method"], "duplicate")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, 21])
+        self.assertTrue(stable_target.remove())
+        self.assertEqual(ae_client.calls[-1]["method"], "remove")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, 21])
+        valid_updated = stable_target.update_layer(parent=stable_parent, enabled=False)
+        self.assertEqual(ae_client.calls[-1]["method"], "updateLayer")
+        self.assertEqual(ae_client.calls[-1]["args"][:2], [1, 21])
+        self.assertEqual(ae_client.calls[-1]["args"][2], {"parent": 11, "enabled": False})
+        self.assertEqual(valid_updated.parent_id, 11)
+        valid_camel = stable_target.updateLayer(parent=stable_parent)
+        self.assertEqual(ae_client.calls[-1]["args"][2], {"parent": 11})
+        self.assertEqual(valid_camel.parent_id, 11)
+        unbound_valid = stable_target.update_layer(parent=None)
+        self.assertEqual(ae_client.calls[-1]["args"][2], {"parent": None})
+        self.assertIsNone(unbound_valid.parent_id)
+        string_id_proxy = LayerProxy(ae, {"id": "layer-21", "index": 21, "name": "21", "compId": 1})
+        self.assertTrue(string_id_proxy.remove())
+        self.assertEqual(ae_client.calls[-1]["args"], [1, "layer-21"])
+        legacy_proxy = LayerProxy(ae, {"index": 12, "name": "Plate", "compId": 1})
+        legacy_proxy.move_to_end()
+        self.assertEqual(ae_client.calls[-1]["method"], "moveToEnd")
+        self.assertEqual(ae_client.calls[-1]["args"], [1, 12])
+        legacy_proxy.set_transform(position=[1, 2])
+        self.assertEqual(ae_client.calls[-1]["args"][:2], [1, 12])
         self.assertEqual(ae.app.activeProject.item_count, 3)
         self.assertEqual(ae.app.activeItem.name, "Main Comp")
         self.assertEqual(ae.app.selectedItems[0].name, "Main Comp")
