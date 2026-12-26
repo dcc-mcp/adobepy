@@ -194,9 +194,12 @@ names. Display names are also accepted literally, including dots; ambiguous
 names or incomplete indexed-group lookups are rejected. A positive integer
 explicitly selects a 1-based child
 index (for example, the second copy of an effect). Re-enumerate effects after
-adding/removing them because the indices may change.
+adding/removing them because the indices may change. Layer Control values are AE
+layer indices (0 = None), not stable IDs. Layer insertion can shift existing
+indices, so resolve the target's current index from its stable id before writing.
 
 ```python
+controller_id = controller.id
 controls = intro.add_null_layer(name="Property Controls")
 opacity = ["ADBE Transform Group", "ADBE Opacity"]
 controls.set_property(opacity, 60)
@@ -210,8 +213,10 @@ controls.set_effect_parameter(slider.index, ["ADBE Slider Control-0001"], 50)
 color = controls.add_effect("ADBE Color Control")
 controls.set_effect_parameter(color.index, [1], [0.2, 0.5, 0.8, 1])
 control = controls.add_effect("ADBE Layer Control")
-controls.set_effect_parameter(control.index, [1], controller.index)  # AE layer index; 0 = None
-assert controls.get_effect_parameter(control.index, [1])["value"] == controller.index
+current_controller = next(layer for layer in intro.layers if layer.id == controller_id)
+controls.set_effect_parameter(control.index, [1], current_controller.index)
+bound_index = controls.get_effect_parameter(control.index, [1])["value"]
+assert any(layer.index == bound_index and layer.id == controller_id for layer in intro.layers)
 controls.remove_effect(control.index)
 ```
 
