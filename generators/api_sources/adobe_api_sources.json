@@ -296,6 +296,10 @@
           "url": "https://ae-scripting.docsforadobe.dev/property/property/"
         },
         {
+          "name": "After Effects PropertyGroup object",
+          "url": "https://ae-scripting.docsforadobe.dev/property/propertygroup/"
+        },
+        {
           "name": "After Effects TextDocument object",
           "url": "https://ae-scripting.docsforadobe.dev/text/textdocument/"
         },
@@ -362,7 +366,7 @@
           "name": "Layers, masks, effects, and text",
           "level": "mvp",
           "trackedBy": 19,
-          "docRefs": ["After Effects Layer object", "After Effects AVLayer object", "After Effects TextLayer object", "After Effects Property object", "After Effects TextDocument object"],
+          "docRefs": ["After Effects Layer object", "After Effects AVLayer object", "After Effects TextLayer object", "After Effects Property object", "After Effects PropertyGroup object", "After Effects TextDocument object"],
           "irNamespaces": ["layer", "mask", "effect", "text"],
           "facadeObjects": ["LayerProxy", "MaskProxy", "EffectProxy", "SourceTextProxy"]
         },

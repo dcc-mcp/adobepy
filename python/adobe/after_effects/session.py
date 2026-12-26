@@ -1189,6 +1189,63 @@ class LayerProxy:
     def getEffect(self, name: str) -> "EffectProxy | None":
         return self.get_effect(name)
 
+    def get_property(self, path: list[str | int], *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self._property_call("layer", "getProperty", path, timeout_ms=timeout_ms)
+
+    def getProperty(self, path: list[str | int], *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.get_property(path, timeout_ms=timeoutMs)
+
+    def set_property(self, path: list[str | int], value: Any, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self._property_call("layer", "setProperty", path, value, write=True, timeout_ms=timeout_ms)
+
+    def setProperty(self, path: list[str | int], value: Any, *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.set_property(path, value, timeout_ms=timeoutMs)
+
+    def get_expression(self, path: list[str | int], *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self._property_call("layer", "getExpression", path, timeout_ms=timeout_ms)
+
+    def getExpression(self, path: list[str | int], *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.get_expression(path, timeout_ms=timeoutMs)
+
+    def set_expression(self, path: list[str | int], expression: str, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self._property_call("layer", "setExpression", path, expression, write=True, timeout_ms=timeout_ms)
+
+    def setExpression(self, path: list[str | int], expression: str, *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.set_expression(path, expression, timeout_ms=timeoutMs)
+
+    def add_effect(self, match_name: str, *, timeout_ms: int | None = None) -> "EffectProxy":
+        payload = self._property_call("effect", "addEffect", match_name, write=True, timeout_ms=timeout_ms)
+        return EffectProxy(payload)
+
+    def addEffect(self, matchName: str, *, timeoutMs: int | None = None) -> "EffectProxy":
+        return self.add_effect(matchName, timeout_ms=timeoutMs)
+
+    def remove_effect(self, effect: str | int, *, timeout_ms: int | None = None) -> bool:
+        return self._property_call("effect", "removeEffect", effect, write=True, timeout_ms=timeout_ms)
+
+    def removeEffect(self, effect: str | int, *, timeoutMs: int | None = None) -> bool:
+        return self.remove_effect(effect, timeout_ms=timeoutMs)
+
+    def get_effect_parameter(self, effect: str | int, path: list[str | int], *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self._property_call("effect", "getParameter", effect, path, timeout_ms=timeout_ms)
+
+    def getEffectParameter(self, effect: str | int, path: list[str | int], *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.get_effect_parameter(effect, path, timeout_ms=timeoutMs)
+
+    def set_effect_parameter(self, effect: str | int, path: list[str | int], value: Any, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self._property_call("effect", "setParameter", effect, path, value, write=True, timeout_ms=timeout_ms)
+
+    def setEffectParameter(self, effect: str | int, path: list[str | int], value: Any, *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.set_effect_parameter(effect, path, value, timeout_ms=timeoutMs)
+
+    def _property_call(self, namespace: str, method: str, *args: Any, write: bool = False, timeout_ms: int | None = None) -> Any:
+        layer_id = self._stable_layer_id()
+        if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
+            raise ValueError("LayerProxy requires a stable composition id")
+        self._session.require_method(namespace, method)
+        options = _modal_options(timeout_ms=timeout_ms) if write else ({"timeoutMs": timeout_ms} if timeout_ms is not None else None)
+        return self._session.invoke(namespace, method, self.comp_id, layer_id, *args, options=options)
+
     def set_source_text(
         self,
         text: str,

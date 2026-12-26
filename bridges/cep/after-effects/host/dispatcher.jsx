@@ -89,6 +89,11 @@ function adobepyDispatch(payload) {
     if (request.namespace === "layer" && request.method === "remove") {
       return adobepyResult(request.id, adobepyAfterEffectsRemoveLayer(app.project, (request.args || [])[0], (request.args || [])[1]));
     }
+    if (request.namespace === "layer" &&
+        (request.method === "getProperty" || request.method === "setProperty" ||
+         request.method === "getExpression" || request.method === "setExpression")) {
+      return adobepyResult(request.id, adobepyAfterEffectsPropertyRequest(app.project, request.method, request.args || []));
+    }
     if (request.namespace === "layer" && request.method === "setTransform") {
       return adobepyResult(request.id, adobepyAfterEffectsSetTransform(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2] || {}));
     }
@@ -125,6 +130,11 @@ function adobepyDispatch(payload) {
       var effectByNameArgs = request.args || [];
       var effectByNameComp = adobepyAfterEffectsRequireComp(app.project, effectByNameArgs[0]);
       return adobepyResult(request.id, adobepyAfterEffectsEffectByName(adobepyAfterEffectsRequireLayer(effectByNameComp, effectByNameArgs[1]), String(effectByNameArgs[2] || "")));
+    }
+    if (request.namespace === "effect" &&
+        (request.method === "addEffect" || request.method === "removeEffect" ||
+         request.method === "getParameter" || request.method === "setParameter")) {
+      return adobepyResult(request.id, adobepyAfterEffectsEffectRequest(app.project, request.method, request.args || []));
     }
     if (request.namespace === "text" && request.method === "getSourceText") {
       var textArgs = request.args || [];
@@ -1263,6 +1273,208 @@ function adobepyAfterEffectsEffect(effect, index) {
     propertyCount: adobepyNumberOrNull(adobepySafeValue(effect, "numProperties")),
     typename: "EffectPropertyGroup"
   };
+}
+
+// B2 targets require the actual composition and layer IDs, never a name or
+// positional layer index. A property path is a sequence of exact names,
+// match names, or explicit 1-based indices (e.g. duplicate effects).
+function adobepyAfterEffectsPropertyTarget(project, compId, layerId, writable) {
+  if ((typeof compId !== "number" && typeof compId !== "string") || compId === "") {
+    throw new Error("After Effects stable composition id required");
+  }
+  var comp = adobepyAfterEffectsFindItemById(project, compId);
+  if (!comp || adobepyAfterEffectsItemType(comp) !== "composition") {
+    throw new Error("After Effects stable composition id required");
+  }
+  var layer = adobepyAfterEffectsRequireLayerById(comp, layerId);
+  if (writable && layer.locked !== false) throw new Error("After Effects layer is locked or lock state unavailable");
+  return { comp: comp, layer: layer };
+}
+
+function adobepyAfterEffectsPropertySegment(group, segment) {
+  if (!group || typeof group.property !== "function") throw new Error("After Effects property group unavailable");
+  if (typeof segment === "number" && isFinite(segment) && segment >= 1 && Math.floor(segment) === segment) {
+    var indexed = adobepyPropertyGroup(group, segment);
+    if (indexed) return indexed;
+  } else if (typeof segment === "string" && segment.length > 0) {
+    var found = null;
+    var indexedGroup = typeof PropertyType !== "undefined" &&
+      typeof PropertyType.INDEXED_GROUP !== "undefined" && group.propertyType === PropertyType.INDEXED_GROUP;
+    // All children of indexed groups (effects, masks, shape contents) are
+    // enumerable. Do not silently select the first of two equal names.
+    var count = group.numProperties;
+    if (typeof count !== "number" || !isFinite(count) || count < 0 || Math.floor(count) !== count) {
+      throw new Error("After Effects property group children unavailable");
+    }
+    for (var index = 1; index <= count; index += 1) {
+      var child = adobepyPropertyGroup(group, index);
+      if (indexedGroup && (!child || typeof child.matchName !== "string" || typeof child.name !== "string")) {
+        throw new Error("After Effects indexed property group child unavailable: " + index);
+      }
+      if (child && (child.matchName === segment || child.name === segment)) {
+        if (found) throw new Error("Ambiguous After Effects property: " + segment + "; use an explicit index");
+        found = child;
+      }
+    }
+    if (found) return found;
+    // AE layers expose named groups, such as Transform, outside numProperties.
+    if (!indexedGroup) {
+      var named = adobepyPropertyGroup(group, segment);
+      if (named && (named.matchName === segment || named.name === segment)) return named;
+    }
+  } else {
+    throw new Error("Invalid After Effects property path segment");
+  }
+  throw new Error("After Effects property unavailable: " + String(segment));
+}
+
+function adobepyAfterEffectsPropertyPath(group, path) {
+  if (!adobepyAfterEffectsIsArray(path) || path.length === 0) {
+    throw new Error("After Effects property path must be a non-empty array");
+  }
+  for (var index = 0; index < path.length; index += 1) {
+    group = adobepyAfterEffectsPropertySegment(group, path[index]);
+  }
+  if (!group || typeof PropertyType === "undefined" || group.propertyType !== PropertyType.PROPERTY) {
+    throw new Error("After Effects property path must end at a value property");
+  }
+  return group;
+}
+
+// Only native JSON numeric values are supported by this static interface.
+// Complex host objects (Shape, TextDocument, MarkerValue, plugin-private
+// values) retain their dedicated APIs / raw escape hatch.
+function adobepyAfterEffectsPropertyValueType(property) {
+  if (typeof PropertyValueType !== "undefined") {
+    var types = ["OneD", "TwoD", "ThreeD", "TwoD_SPATIAL", "ThreeD_SPATIAL", "COLOR", "LAYER_INDEX", "MASK_INDEX"];
+    for (var index = 0; index < types.length; index += 1) {
+      var name = types[index];
+      if (typeof PropertyValueType[name] !== "undefined" && property.propertyValueType === PropertyValueType[name]) return name;
+    }
+  }
+  throw new Error("Unsupported After Effects property value type");
+}
+
+function adobepyAfterEffectsNumericPropertyValue(value, type) {
+  var size = type === "COLOR" ? 4 : (type === "TwoD" || type === "TwoD_SPATIAL" ? 2 :
+    (type === "ThreeD" || type === "ThreeD_SPATIAL" ? 3 : 0));
+  if (size === 0) {
+    adobepyAfterEffectsFiniteNumber(value, type);
+    if ((type === "LAYER_INDEX" || type === "MASK_INDEX") && (value < 0 || Math.floor(value) !== value)) {
+      throw new Error("Invalid After Effects " + type + " value");
+    }
+  } else {
+    if (!adobepyAfterEffectsIsArray(value) || value.length !== size) throw new Error("Invalid After Effects " + type + " value dimensions");
+    for (var index = 0; index < size; index += 1) adobepyAfterEffectsFiniteNumber(value[index], type);
+  }
+  return value;
+}
+
+function adobepyAfterEffectsReadProperty(property, comp) {
+  var type = adobepyAfterEffectsPropertyValueType(property);
+  var value = adobepyAfterEffectsNumericPropertyValue(property.value, type);
+  var baseValue = property.canSetExpression === true && property.expressionEnabled === true
+    ? adobepyAfterEffectsNumericPropertyValue(property.valueAtTime(comp.time, true), type) : value;
+  var numKeys = adobepyAfterEffectsFiniteNumber(property.numKeys, "numKeys");
+  return { name: String(property.name), matchName: String(property.matchName), valueType: type,
+    value: value, baseValue: baseValue, numKeys: numKeys };
+}
+
+function adobepyAfterEffectsWriteProperty(target, property, value) {
+  var before = adobepyAfterEffectsReadProperty(property, target.comp);
+  adobepyAfterEffectsNumericPropertyValue(value, before.valueType);
+  if (typeof property.setValue !== "function" || before.numKeys !== 0 ||
+      (property.isSeparationLeader === true && property.dimensionsSeparated === true)) {
+    throw new Error("After Effects static property write unavailable (keyframed, separated, or read-only property)");
+  }
+  if (before.valueType === "LAYER_INDEX" && value > target.comp.numLayers) {
+    throw new Error("After Effects Layer Control index out of range");
+  }
+  if (before.valueType === "MASK_INDEX") {
+    var masks = adobepyPropertyGroup(target.layer, "ADBE Mask Parade");
+    if (value > Number(adobepySafeValue(masks, "numProperties") || 0)) throw new Error("After Effects mask index out of range");
+  }
+  if (typeof value === "number" &&
+      ((property.hasMin === true && value < property.minValue) ||
+       (property.hasMax === true && value > property.maxValue))) {
+    throw new Error("After Effects property value out of range");
+  }
+  property.setValue(value);
+  return adobepyAfterEffectsReadProperty(property, target.comp);
+}
+
+function adobepyAfterEffectsReadExpression(property) {
+  if (property.canSetExpression !== true) throw new Error("After Effects property does not support expressions");
+  var expression = property.expression;
+  var enabled = property.expressionEnabled;
+  var error = property.expressionError;
+  if (typeof expression !== "string" || typeof enabled !== "boolean" || typeof error !== "string") {
+    throw new Error("After Effects expression state unavailable");
+  }
+  return { expression: expression, expressionEnabled: enabled, expressionError: error };
+}
+
+function adobepyAfterEffectsWriteExpression(property, expression) {
+  if (typeof expression !== "string") throw new Error("After Effects expression must be a string");
+  adobepyAfterEffectsReadExpression(property); // validate before the sole write
+  function sameText(actual) {
+    return actual.replace(/\r\n/g, "\n") === expression.replace(/\r\n/g, "\n");
+  }
+  try {
+    property.expression = expression;
+  } catch (error) {
+    // AE can store a syntactically invalid expression and disable it. Expose
+    // its native error if it really retained the requested text; otherwise
+    // preserve the host failure rather than claiming a successful write.
+    var failed = adobepyAfterEffectsReadExpression(property);
+    if (sameText(failed.expression) && failed.expressionError) return failed;
+    throw error;
+  }
+  var actual = adobepyAfterEffectsReadExpression(property);
+  if (!sameText(actual.expression)) {
+    throw new Error("After Effects expression readback mismatch");
+  }
+  return actual;
+}
+
+function adobepyAfterEffectsPropertyRequest(project, method, args) {
+  var writable = method === "setProperty" || method === "setExpression";
+  var target = adobepyAfterEffectsPropertyTarget(project, args[0], args[1], writable);
+  var property = adobepyAfterEffectsPropertyPath(target.layer, args[2]);
+  if (method === "getProperty") return adobepyAfterEffectsReadProperty(property, target.comp);
+  if (method === "setProperty") return adobepyAfterEffectsWriteProperty(target, property, args[3]);
+  if (method === "getExpression") return adobepyAfterEffectsReadExpression(property);
+  return adobepyAfterEffectsWriteExpression(property, args[3]);
+}
+
+function adobepyAfterEffectsEffectRequest(project, method, args) {
+  var writable = method !== "getParameter";
+  var target = adobepyAfterEffectsPropertyTarget(project, args[0], args[1], writable);
+  var group = adobepyAfterEffectsPropertySegment(target.layer, "ADBE Effect Parade");
+  if (method === "addEffect") {
+    var matchName = args[2];
+    if (typeof matchName !== "string" || !matchName ||
+        typeof group.canAddProperty !== "function" || typeof group.addProperty !== "function" ||
+        !group.canAddProperty(matchName)) throw new Error("After Effects effect cannot be added");
+    // addProperty may invalidate every previous reference in the indexed group.
+    var index = group.numProperties + 1;
+    group.addProperty(matchName);
+    group = adobepyAfterEffectsPropertySegment(target.layer, "ADBE Effect Parade");
+    if (group.numProperties !== index) throw new Error("After Effects effect addition did not take effect");
+    return adobepyAfterEffectsEffect(adobepyAfterEffectsPropertySegment(group, index), index);
+  }
+  var effect = adobepyAfterEffectsPropertySegment(group, args[2]);
+  if (method === "removeEffect") {
+    if (typeof effect.remove !== "function") throw new Error("After Effects effect cannot be removed");
+    var before = group.numProperties;
+    effect.remove();
+    group = adobepyAfterEffectsPropertySegment(target.layer, "ADBE Effect Parade");
+    if (group.numProperties !== before - 1) throw new Error("After Effects effect removal did not take effect");
+    return true;
+  }
+  var property = adobepyAfterEffectsPropertyPath(effect, args[3]);
+  if (method === "getParameter") return adobepyAfterEffectsReadProperty(property, target.comp);
+  return adobepyAfterEffectsWriteProperty(target, property, args[4]);
 }
 
 function adobepyAfterEffectsSourceText(layer) {

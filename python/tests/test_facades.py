@@ -1190,6 +1190,71 @@ class CapturingClient:
 
 
 class FacadeTests(unittest.TestCase):
+    def test_after_effects_segmented_properties_expressions_and_effects(self):
+        class PropertyClient(CapturingClient):
+            methods = {
+                "layer": ["getProperty", "setProperty", "getExpression", "setExpression"],
+                "effect": ["addEffect", "removeEffect", "getParameter", "setParameter"],
+            }
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {
+                    "host": "after-effects", "namespaces": list(self.methods), "methods": self.methods
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"host": host, "namespace": namespace, "method": method,
+                                   "args": list(args or []), "options": options or {}})
+                if method == "addEffect":
+                    return {"name": "Slider Control", "matchName": args[2], "index": 1}
+                if method == "removeEffect":
+                    return True
+                if method in ("getExpression", "setExpression"):
+                    return {"expression": "bad(", "expressionEnabled": False, "expressionError": "SyntaxError"}
+                return {"value": 0, "baseValue": 0, "numKeys": 0}
+
+        client = PropertyClient()
+        layer = LayerProxy(AfterEffects(client=client), {"id": 11, "compId": 101})
+        path = ["ADBE Effect Parade", "Control.With.Dots", 1]
+        self.assertEqual(layer.get_property(path)["value"], 0)
+        self.assertEqual(layer.getProperty(path, timeoutMs=123)["value"], 0)
+        self.assertEqual(client.calls[-1]["args"], [101, 11, path])
+        self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 123})
+        self.assertEqual(layer.set_property(path, 0)["baseValue"], 0)
+        self.assertEqual(layer.setProperty(path, 0)["value"], 0)
+        self.assertEqual(client.calls[-1]["args"], [101, 11, path, 0])
+        self.assertEqual(layer.get_expression(path)["expressionError"], "SyntaxError")
+        self.assertEqual(layer.getExpression(path)["expressionEnabled"], False)
+        self.assertEqual(layer.set_expression(path, "bad(")["expressionError"], "SyntaxError")
+        self.assertEqual(layer.setExpression(path, "")["expressionError"], "SyntaxError")
+        self.assertEqual(client.calls[-1]["args"], [101, 11, path, ""])
+        self.assertEqual(layer.add_effect("ADBE Slider Control").match_name, "ADBE Slider Control")
+        self.assertEqual(layer.addEffect("ADBE Slider Control").index, 1)
+        self.assertTrue(layer.remove_effect(1))
+        self.assertTrue(layer.removeEffect("Slider Control"))
+        self.assertEqual(layer.get_effect_parameter(1, ["Slider"])["value"], 0)
+        self.assertEqual(layer.getEffectParameter("Slider Control", [1])["value"], 0)
+        self.assertEqual(client.calls[-1]["args"], [101, 11, "Slider Control", [1]])
+        layer.set_effect_parameter(1, [1], [0, 1, 0, 1])
+        layer.setEffectParameter("Slider Control", [1], 0, timeoutMs=456)
+        self.assertEqual(client.calls[-1]["args"], [101, 11, "Slider Control", [1], 0])
+        self.assertEqual(client.calls[-1]["options"], {"modal": False, "timeoutMs": 456})
+        for index, expected in enumerate(["getProperty", "setProperty", "getExpression", "setExpression",
+                                          "addEffect", "removeEffect", "getParameter", "setParameter"]):
+            self.assertEqual([call["method"] for call in client.calls[2*index:2*index+2]], [expected, expected])
+
+        previous_count = len(client.calls)
+        for payload in ({"index": 1, "compId": 101}, {"id": 11}, {"id": True, "compId": 101}):
+            stale = LayerProxy(AfterEffects(client=client), payload)
+            with self.assertRaises(ValueError):
+                stale.set_property(path, 1)
+        client.methods = {"layer": ["getProperty"], "effect": ["getEffects"]}
+        with self.assertRaises(CapabilityError):
+            layer.set_property(path, 1)
+        with self.assertRaises(CapabilityError):
+            layer.add_effect("ADBE Slider Control")
+        self.assertEqual(len(client.calls), previous_count)
+
     def test_all_photoshop_layer_calls_preserve_document_scope(self):
         client = CapturingClient()
         session = PhotoshopSession(client)
