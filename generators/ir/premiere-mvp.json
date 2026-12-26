@@ -24,6 +24,7 @@
         {"name": "save", "returns": "Project", "mutates": true, "modal": true},
         {"name": "saveAs", "returns": "Project", "mutates": true, "modal": true},
         {"name": "createSequence", "returns": "Sequence", "mutates": true, "modal": true},
+        {"name": "deleteSequence", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true},
         {"name": "importFiles", "returns": "list[ProjectItem]", "mutates": true, "modal": true},
         {"name": "open", "returns": "Project", "mutates": true, "modal": true}
       ]
@@ -31,6 +32,7 @@
     {
       "name": "sequence",
       "methods": [
+        {"name": "open", "returns": "Sequence", "mutatesState": true, "requiresModalWhenMutating": true},
         {"name": "getVideoTracks", "returns": "list[Track]"},
         {"name": "getAudioTracks", "returns": "list[Track]"},
         {"name": "insertProjectItem", "returns": "dict", "mutates": true, "modal": true},
@@ -106,6 +108,7 @@
         {"name": "selected_items", "type": "list[ProjectItem]", "source": "projectItem.getSelected"}
       ],
       "methods": [
+        {"name": "deleteSequence", "returns": "dict", "source": "project.deleteSequence"},
         {"name": "getSequence", "returns": "Sequence | None"},
         {"name": "importFiles", "returns": "list[ProjectItem]"},
         {"name": "changeMediaPath", "returns": "dict"}
@@ -152,6 +155,7 @@
         {"name": "selected_clips", "type": "list[Clip]", "source": "clip.getSelected"}
       ],
       "methods": [
+        {"name": "open", "returns": "Sequence", "source": "sequence.open"},
         {"name": "createMarker", "returns": "Marker"},
         {"name": "export", "returns": "ExportJob"},
         {"name": "exportFrame", "returns": "ExportJob"},

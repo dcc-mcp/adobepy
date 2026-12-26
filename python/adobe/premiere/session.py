@@ -632,6 +632,35 @@ class ProjectProxy:
     def selectedItems(self) -> list["ProjectItemProxy"]:
         return self.selected_items
 
+    def _edit_scope(self) -> dict[str, str]:
+        scope = {}
+        if self.guid:
+            scope["guid"] = self.guid
+        if self.path:
+            scope["path"] = self.path
+        if not scope:
+            raise ValueError("A project GUID or path is required")
+        return scope
+
+    def delete_sequence(
+        self, sequence: "SequenceProxy | str | int", *, timeout_ms: int | None = None
+    ) -> dict[str, Any]:
+        """Delete an unused sequence by stable ID. Check readbackConfirmed before retrying."""
+        if isinstance(sequence, SequenceProxy) and sequence._session is not self._session:
+            raise ValueError("Sequence belongs to a different session")
+        key = _sequence_edit_id(sequence)
+        scope = self._edit_scope()
+        self._session.require_method("project", "deleteSequence")
+        return self._session.invoke(
+            "project", "deleteSequence", key, scope,
+            options=self._session.modal_options(command_name="Delete sequence", timeout_ms=timeout_ms),
+        )
+
+    def deleteSequence(
+        self, sequence: "SequenceProxy | str | int", *, timeoutMs: int | None = None
+    ) -> dict[str, Any]:
+        return self.delete_sequence(sequence, timeout_ms=timeoutMs)
+
     def get_sequence(self, id_or_name: Any) -> "SequenceProxy | None":
         if not _is_sequence_lookup_value(id_or_name):
             return None
@@ -1037,6 +1066,16 @@ class SequenceProxy:
     @property
     def audioTracks(self) -> list["TrackProxy"]:
         return self.audio_tracks
+
+    def open(self, *, timeout_ms: int | None = None) -> "SequenceProxy":
+        """Open this sequence in the active project and return the verified active sequence."""
+        key = _sequence_edit_id(self)
+        self._session.require_method("sequence", "open")
+        payload = self._session.invoke(
+            "sequence", "open", key,
+            options=self._session.modal_options(command_name="Open sequence", timeout_ms=timeout_ms),
+        )
+        return SequenceProxy(self._session, payload)
 
     def insert_project_item(
         self,
@@ -1961,6 +2000,14 @@ def _sequence_key(sequence: "SequenceProxy | str | None") -> Any:
     if isinstance(sequence, SequenceProxy):
         return sequence.id or sequence.sequence_id or sequence.guid or sequence.name
     return sequence
+
+
+def _sequence_edit_id(sequence: "SequenceProxy | str | int") -> str | int:
+    if isinstance(sequence, SequenceProxy):
+        sequence = next((v for v in (sequence.id, sequence.guid, sequence.sequence_id) if v is not None), None)
+    if (isinstance(sequence, str) and sequence.strip()) or type(sequence) is int:
+        return sequence
+    raise ValueError("A stable sequence ID is required")
 
 
 def _is_sequence_lookup_value(value: Any) -> bool:

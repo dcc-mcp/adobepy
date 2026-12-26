@@ -530,8 +530,9 @@
         features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit"],
         methods: {
           app: ["getVersion"],
-          project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "importFiles", "open"],
+          project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "deleteSequence", "importFiles", "open"],
           sequence: [
+            "open",
             "getVideoTracks",
             "getAudioTracks",
             "insertProjectItem",
@@ -561,6 +562,8 @@
       if (request.namespace === "project" && request.method === "save") return saveProject(request);
       if (request.namespace === "project" && request.method === "saveAs") return saveProjectAs(request);
       if (request.namespace === "project" && request.method === "createSequence") return createSequence(request);
+      if (request.namespace === "project" && request.method === "deleteSequence") return deleteSequence(request);
+      if (request.namespace === "sequence" && request.method === "open") return openSequence(request);
       if (request.namespace === "project" && request.method === "importFiles") return importFiles(request);
       if (request.namespace === "project" && request.method === "open") return openProject(request);
       if (request.namespace === "sequence" && request.method === "getVideoTracks") {
@@ -619,12 +622,12 @@
     if (getActiveProject) return await maybePromise(getActiveProject.call(projectApi));
     return property(premiere, "project") ?? property(property(premiere, "app"), "project");
   }
-  async function projectSequences(project) {
+  async function projectSequences(project, read = collectionItems) {
     if (!project) return [];
     const getSequences = property(project, "getSequences");
-    if (getSequences) return await collectionItems(await maybePromise(getSequences.call(project)), true);
+    if (getSequences) return await read(await maybePromise(getSequences.call(project)), true);
     const sequences = property(project, "sequences") ?? property(project, "sequenceCollection");
-    return await collectionItems(sequences, true);
+    return await read(sequences, true);
   }
   async function checkActiveProjectIdentity(project, action) {
     const before = await readProjectIdentity(project);
@@ -726,6 +729,153 @@
     if (!create) unavailable("Premiere project.createSequence");
     const created = presetPath ? create.call(project, name, presetPath) : create.call(project, name);
     return serializeSequence(await maybePromise(created));
+  }
+  function editId(value) {
+    if (typeof value === "string" && value.trim()) return value;
+    if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+    throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_UNAVAILABLE, "Premiere edit requires a stable ID");
+  }
+  async function checkProjectScope(project, scope) {
+    const actual = await checkActiveProjectIdentity(project, "project edit");
+    const guid = property(scope, "guid");
+    const path = property(scope, "path");
+    if (!guid && !path || guid !== void 0 && (!guid || guid !== actual.guid) || path !== void 0 && (!actual.path || !sameExpectedProjectPath(path, actual.path))) {
+      throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Premiere project GUID or path does not match");
+    }
+  }
+  async function sequenceIndex(project, read = collectionItems) {
+    const result = /* @__PURE__ */ new Map();
+    for (const sequence of await projectSequences(project, read)) {
+      const id = editId(sequenceId(sequence));
+      if (result.has(id)) throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_AMBIGUOUS, "Duplicate Premiere sequence ID");
+      result.set(id, sequence);
+    }
+    return result;
+  }
+  async function projectItemIndex(project, read = collectionItems) {
+    const result = /* @__PURE__ */ new Map();
+    const queue = [{ item: await rootProjectItem(project) }];
+    for (const entry of queue) {
+      const id = editId(await projectItemId(entry.item));
+      if (result.has(id)) throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_AMBIGUOUS, "Duplicate Premiere project item ID");
+      result.set(id, entry);
+      for (const child of await projectItemChildObjects(entry.item, read)) {
+        queue.push({ item: child, parent: entry.item });
+        validateCollectionCount(queue.length);
+      }
+    }
+    return result;
+  }
+  async function scanCollection(value) {
+    const raw = await maybePromise(value);
+    const items = await collectionItems(raw, true);
+    if (Array.isArray(raw)) return raw[Symbol.iterator] === Array.prototype[Symbol.iterator] ? items : items.slice();
+    if (isObject(raw)) {
+      for (const name of [...collectionCountNames, ...collectionCountMethods]) {
+        if (!(name in raw)) continue;
+        const count = asNumber(await readValue(raw, name));
+        validateCollectionCount(count);
+        if (count !== items.length) unavailable("Complete Premiere collection (count mismatch)");
+      }
+    }
+    return items;
+  }
+  async function requireUnusedItem(sequences, items, itemId, exceptSequence) {
+    const owners = /* @__PURE__ */ new Map();
+    for (const [id, sequence] of sequences) {
+      const linked = editId(await projectItemId(await readValue(sequence, "getProjectItem")));
+      if (owners.has(linked) || !items.get(linked)?.parent || linked === itemId !== (id === exceptSequence)) {
+        throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Conflicting Premiere sequence project item");
+      }
+      owners.set(linked, id);
+    }
+    for (const [key, { item, parent }] of items) {
+      if (!parent) continue;
+      const clip = await castProjectItem(item, "ClipProjectItem") ?? item;
+      const isSequence = await readValue(clip, "isSequence");
+      const owner = owners.get(key);
+      if (isSequence === void 0 && owner === void 0 && await castProjectItem(item, "FolderItem")) continue;
+      if (typeof isSequence !== "boolean" || isSequence !== (owner !== void 0)) {
+        unavailable("Complete Premiere sequence list");
+      }
+      if (isSequence && property(clip, "getSequence") && editId(sequenceId(await readValue(clip, "getSequence"))) !== owner) {
+        throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Conflicting Premiere sequence identity");
+      }
+    }
+    let scanned = 0;
+    for (const [id, sequence] of sequences) {
+      if (id === exceptSequence) continue;
+      for (const media of ["video", "audio"]) {
+        for (const track of await sequenceTracks(sequence, media, scanCollection)) {
+          for (const clip of await trackClipObjects(track, scanCollection)) {
+            validateCollectionCount(++scanned);
+            const item = await readValue(clip, "getProjectItem", "projectItem");
+            if (editId(await projectItemId(item)) === itemId) {
+              throw new BridgeRpcError(ERROR_CODES.ERROR_HOST_SCRIPT, "Premiere project item is referenced by a sequence");
+            }
+          }
+        }
+      }
+    }
+  }
+  async function openSequence(request) {
+    return withProjectEditLock(request, async (project, checkDeadline) => {
+      const id = editId(request.args?.[0]);
+      const sequence = (await sequenceIndex(project)).get(id);
+      if (!sequence) throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_STALE, "Premiere sequence ID not found");
+      const open = property(project, "openSequence");
+      const activate = property(project, "setActiveSequence");
+      if (!open) unavailable("Premiere project.openSequence");
+      await checkActiveProjectIdentity(project, "open sequence");
+      checkDeadline();
+      if (await maybePromise(open.call(project, sequence)) !== true) unavailable("Premiere openSequence failed");
+      let active = await activeSequence(project);
+      if (sequenceId(active)?.toString() !== id && activate) {
+        await checkActiveProjectIdentity(project, "activate sequence");
+        checkDeadline();
+        if (await maybePromise(activate.call(project, sequence)) !== true) unavailable("Premiere setActiveSequence failed");
+        active = await activeSequence(project);
+      }
+      await checkActiveProjectIdentity(project, "open sequence readback");
+      if (editId(sequenceId(active)) !== id) {
+        throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Premiere did not activate the requested sequence");
+      }
+      return serializeSequence(active);
+    });
+  }
+  async function deleteSequence(request) {
+    return withProjectEditLock(request, async (project, checkDeadline) => {
+      const id = editId(request.args?.[0]);
+      const scope = request.args?.[1];
+      await checkProjectScope(project, scope);
+      const remove = property(project, "deleteSequence");
+      if (!remove) unavailable("Premiere project.deleteSequence");
+      const sequences = await sequenceIndex(project, scanCollection);
+      const sequence = sequences.get(id);
+      if (!sequence) throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_STALE, "Premiere sequence ID not found");
+      const snapshot = await serializeSequence(sequence);
+      const itemId = editId(await projectItemId(await readValue(sequence, "getProjectItem")));
+      const items = await projectItemIndex(project, scanCollection);
+      await requireUnusedItem(sequences, items, itemId, id);
+      const current = await sequenceIndex(project, scanCollection);
+      const target = current.get(id);
+      if (current.size !== sequences.size || [...sequences.keys()].some((key) => !current.has(key)) || editId(await projectItemId(await readValue(target, "getProjectItem"))) !== itemId) {
+        throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_STALE, "Premiere sequences changed during reference scan");
+      }
+      await checkProjectScope(project, scope);
+      checkDeadline();
+      if (await maybePromise(remove.call(project, target)) !== true) unavailable("Premiere deleteSequence failed");
+      try {
+        const remaining = await sequenceIndex(project, scanCollection);
+        await checkProjectScope(project, scope);
+        if (remaining.size !== sequences.size - 1 || remaining.has(id) || [...remaining.keys()].some((key) => !sequences.has(key))) {
+          throw new Error("Unexpected sequence list after deleteSequence");
+        }
+        return { deleted: true, sequence: snapshot, readbackConfirmed: true };
+      } catch (error) {
+        return { deleted: false, sequence: snapshot, hostAccepted: true, readbackConfirmed: false, readbackWarnings: [errorMessage(error)] };
+      }
+    });
   }
   async function editProjectItem(request, overwrite) {
     const requestSeq = ++editRequestCounter;
@@ -3313,7 +3463,7 @@
   function sequenceId(sequence) {
     return serializeId(property(sequence, "id") ?? property(sequence, "guid") ?? property(sequence, "sequenceId") ?? property(sequence, "sequenceID"));
   }
-  async function sequenceTracks(sequence, mediaType) {
+  async function sequenceTracks(sequence, mediaType, read = collectionItems) {
     const prefix = mediaType === "video" ? "Video" : "Audio";
     const getCount = property(sequence, `get${prefix}TrackCount`);
     const getTrack = property(sequence, `get${prefix}Track`);
@@ -3330,7 +3480,7 @@
       return tracks;
     }
     const propertyName = mediaType === "video" ? "videoTracks" : "audioTracks";
-    return await collectionItems(property(sequence, propertyName), true);
+    return await read(property(sequence, propertyName), true);
   }
   async function serializeTracks(tracks, mediaType) {
     return Promise.all(tracks.map((track, index) => serializeTrack(track, index, mediaType)));
@@ -3388,15 +3538,15 @@
     }
     return index >= 0 && tracks[index] ? { track: tracks[index], index } : void 0;
   }
-  async function trackClipObjects(track) {
+  async function trackClipObjects(track, read = collectionItems) {
     const getTrackItems = property(track, "getTrackItems");
     if (getTrackItems) {
       const constants = property(premiereModule(), "Constants") ?? property(premiereModule(), "constants");
       const clipType = property(property(constants, "TrackItemType"), "CLIP");
       if (clipType === void 0) unavailable("Premiere TrackItemType.CLIP");
-      return await collectionItems(await maybePromise(getTrackItems.call(track, clipType, false)), true);
+      return await read(await maybePromise(getTrackItems.call(track, clipType, false)), true);
     }
-    return await collectionItems(property(track, "clips"), true);
+    return await read(property(track, "clips"), true);
   }
   async function serializeClip(clip, sequence, mediaType, trackIndex, clipIndex) {
     if (!isObject(clip)) unavailable("Premiere clip object");
@@ -4012,15 +4162,15 @@
     const cast = property(api, "cast");
     return cast && item ? await maybePromise(cast.call(api, item)) : void 0;
   }
-  async function projectItemChildObjects(item) {
+  async function projectItemChildObjects(item, read = collectionItems) {
     if (!isObject(item)) unavailable("Premiere project item object");
     const direct = await readValue(item, "getItems", "getChildren", "children", "items");
-    if (direct !== void 0 && direct !== null) return await collectionItems(direct, true);
+    if (direct !== void 0 && direct !== null) return await read(direct, true);
     const folder = await castProjectItem(item, "FolderItem");
     if (folder) {
       const getItems = property(folder, "getItems");
       if (!getItems) unavailable("Premiere FolderItem.getItems");
-      return await collectionItems(await maybePromise(getItems.call(folder)), true);
+      return await read(await maybePromise(getItems.call(folder)), true);
     }
     const clip = await castProjectItem(item, "ClipProjectItem");
     if (clip || await projectItemMediaPath(item) !== void 0 || /clip|sequence/i.test(asString(property(item, "typename")) ?? asString(property(item, "itemType")) ?? "")) return [];
@@ -4145,18 +4295,18 @@
     }
     return result;
   }
+  var collectionCountNames = ["numItems", "numTracks", "numMarkers", "length"];
+  var collectionCountMethods = ["getNumItems", "getNumTracks", "getNumMarkers", "getItemCount", "getCount", "getLength"];
   async function readCollectionCount(value) {
-    const countNames = ["numItems", "numTracks", "numMarkers", "length"];
-    const methodNames = ["getNumItems", "getNumTracks", "getNumMarkers", "getItemCount", "getCount", "getLength"];
     try {
-      for (const name of countNames) {
+      for (const name of collectionCountNames) {
         const raw = property(value, name);
         if (raw === void 0 || raw === null) continue;
         const resolved = typeof raw === "function" ? await maybePromise(raw.call(value)) : await maybePromise(raw);
         const count = asNumber(resolved);
         if (count !== void 0) return count;
       }
-      for (const name of methodNames) {
+      for (const name of collectionCountMethods) {
         const method = property(value, name);
         if (typeof method !== "function") continue;
         const count = asNumber(await maybePromise(method.call(value)));

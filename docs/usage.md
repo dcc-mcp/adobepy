@@ -291,6 +291,17 @@ sequence.overwrite_project_item(media, time=3.5, video_track=0, audio_track=0)
 project.save_as("C:/projects/dcc-mcp-intro.prproj")
 ```
 
+Use `sequence.open()` to activate a sequence and read back the active sequence.
+`project.delete_sequence(sequence)` (alias `deleteSequence`) takes a sequence
+proxy or its stable ID. Select by ID from `project.sequences` when names repeat.
+Deletion checks the project's GUID/path, the sequence's project item and all
+other sequences' video and audio clips. Unknown IDs, incomplete reads or scans
+over 10,000 project items (including the root) or clips block deletion.
+The scan cross-checks the sequence list against project items and rejects
+iterators that disagree with a declared collection count.
+Avoid concurrent manual edits during the scan. If the host accepted a delete
+but `readbackConfirmed` is false, inspect the project before retrying.
+
 Timeline edits use Premiere's `SequenceEditor`, `TickTime`, and undoable project
 transactions. Use `adobe.raw.RawSession("premiere").eval_js(...)` for long-tail
 host APIs that have not yet earned a typed facade method.
