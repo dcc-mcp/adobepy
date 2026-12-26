@@ -2222,8 +2222,6 @@ async function testPremiereClipEdits() {
   for (const method of ["setRange", "move", "clone", "remove", "edit"]) {
     assert.ok(capabilities.methods.clip.includes(method), `missing clip.${method} capability`);
   }
-  assert.ok(!capabilities.methods.projectItem.includes("move"));
-  assert.ok(!capabilities.methods.projectItem.includes("remove"));
   const txs = () => events.filter((event) => event.kind === "project.transaction");
   const lastTx = () => txs()[txs().length - 1];
   const expectsError = (message, code, pattern) => {
@@ -4140,6 +4138,7 @@ async function main() {
   await testPremiereBridge();
   await testPremiereClipEdits();
   await testPremiereSequenceOps();
+  await testPremiereMediaItems();
   await testPremiereBatchClipEdits();
   await testPremiereExportFrameFixes();
   await testPremiereNativeReadQueries();
@@ -4286,6 +4285,169 @@ async function testPremiereSequenceOps() {
   assert.strictEqual(confirmed.sequence.id, "seq-b");
   assert.deepStrictEqual(sequences, [other]);
   assert.deepStrictEqual(writes.filter(([op]) => op === "delete"), [["delete", target]]);
+}
+
+async function testPremiereMediaItems() {
+  let transactions = 0;
+  let added = 0;
+  let apply = true;
+  const bin = id => ({
+    id, children: [],
+    createMoveItemAction(item, target) {
+      return () => {
+        this.children.splice(this.children.indexOf(item), 1);
+        target.children.push(item);
+        item.parent = target;
+      };
+    },
+    createRemoveItemAction(item) {
+      return () => this.children.splice(this.children.indexOf(item), 1);
+    }
+  });
+  const root = bin("root");
+  const src = bin("src");
+  const dst = bin("dst");
+  root.children = [src, dst];
+  const item = {
+    name: "Take", getId: async () => "item", parent: src, getParentBin() { return this.parent; },
+    isSequence: () => false, isMergedClip: () => false, isMulticamClip: () => false,
+    getMediaFilePath: () => "C:/assets/take.mov"
+  };
+  const other = { ...item, getId: () => "other" };
+  src.children = [item, other];
+  const parent = { ...item, parent: root, getId: () => "parent-item", isSequence: () => true };
+  const seq = { guid: "seq", getProjectItem: () => parent, audioTracks: [], videoTracks: [] };
+  root.children.push(parent);
+  const scope = { guid: "project", path: "C:/demo.prproj" };
+  let onLock;
+  const project = {
+    ...scope, getRootItem: () => root, getSequences: async () => [seq],
+    lockedAccess(run) { onLock?.(); run(); return true; },
+    executeTransaction(run) {
+      transactions++;
+      const actions = [];
+      run({ addAction: action => { added++; actions.push(action); } });
+      assert.strictEqual(actions.length, 1);
+      if (apply) actions[0]();
+      return true;
+    }
+  };
+  let active = project;
+  const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
+    premierepro: {
+      Project: { getActiveProject: () => active },
+      FolderItem: { cast: value => value.children ? value : null },
+      ClipProjectItem: { cast: value => value.children ? null : value }
+    }
+  });
+  const methods = env.sent[0].capabilities.methods.projectItem;
+  assert.ok(methods.includes("move") && methods.includes("remove"));
+  const move = (target, id = "item") => rpc(env, "premiere", "projectItem", "move", [id, target, scope]);
+  const remove = (id = "item", guard = scope) => rpc(env, "premiere", "projectItem", "remove", [id, guard]);
+
+  // A skipped sibling can hide the selected ID and make a different clip appear unique.
+  const side = bin("side");
+  root.children.push(side);
+  const duplicate = { ...item, parent: side, getMediaFilePath: () => "C:/assets/another.mov" };
+  const conflict = { numItems: 0, length: 1, 0: duplicate };
+  for (const children of [conflict, { length: 1, 0: duplicate, *[Symbol.iterator]() {} }]) {
+    side.children = children;
+    assert.match(error(await move("dst")).message, /count mismatch/);
+  }
+  side.children = [duplicate];
+  side.children[Symbol.iterator] = function* () {};
+  assert.strictEqual(error(await move("dst")).code, -32012);
+  assert.deepStrictEqual([transactions, added], [0, 0]);
+  assert.strictEqual(item.parent, src);
+  side.children = { numItems: 0, length: 0 };
+  for (const bad of ["root", "src", "Take", "C:/assets/take.mov", null, ["item"], false]) {
+    error(await remove(bad));
+    error(await move("dst", bad));
+  }
+  for (const bad of ["src", "other", "missing", null]) error(await move(bad));
+  for (const flag of ["isSequence", "isMulticamClip", "isMergedClip", "getMediaFilePath"]) {
+    const original = item[flag];
+    item[flag] = () => flag === "getMediaFilePath" ? "" : true;
+    error(await remove());
+    error(await move("dst"));
+    item[flag] = original;
+  }
+  const path = item.getMediaFilePath;
+  for (const invalid of [false, 123, "   "]) {
+    item.getMediaFilePath = () => invalid;
+    error(await remove());
+    error(await move("dst"));
+  }
+  item.getMediaFilePath = path;
+  assert.strictEqual(error(await remove("item", { ...scope, path: "C:/copy.prproj" })).code, -32013);
+  onLock = () => { active = { ...project, guid: "switched" }; };
+  assert.strictEqual(error(await move("dst")).code, -32013);
+  onLock = null;
+  active = project;
+  const ref = { projectItem: { id: "item" } };
+  seq.audioTracks = [{ clips: [ref] }];
+  project.getSequences = async () => [];
+  assert.match(error(await remove()).message, /complete Premiere sequence list/i);
+  project.getSequences = async () => [seq];
+  assert.match(error(await remove()).message, /referenced/);
+  const indexed = { numItems: 1, 0: ref, at: async i => i === 0 ? ref : undefined };
+  seq.audioTracks = [{ clips: { ...indexed, length: 1 } }];
+  assert.match(error(await remove()).message, /referenced/);
+  for (const extra of [{ length: 1 }, { getNumItems: async () => 1 }]) {
+    seq.audioTracks = [{ clips: { ...indexed, numItems: 0, ...extra } }];
+    assert.match(error(await remove()).message, /count mismatch/);
+  }
+  seq.audioTracks = [{ clips: indexed }];
+  assert.match(error(await remove()).message, /referenced/);
+  indexed[Symbol.iterator] = function* () { yield ref; };
+  assert.match(error(await remove()).message, /referenced/);
+  indexed[Symbol.iterator] = function* () {};
+  assert.match(error(await remove()).message, /count mismatch/);
+  indexed.numItems = async () => { throw new Error("unreadable count"); };
+  error(await remove());
+  assert.deepStrictEqual([transactions, added], [0, 0]);
+  assert.strictEqual(item.parent, src);
+  assert.deepStrictEqual(src.children, [item, other]);
+  assert.deepStrictEqual(dst.children, []);
+  seq.audioTracks = [{ clips: [{}] }];
+  error(await remove());
+  seq.audioTracks = [];
+  seq.videoTracks = [{ clips: new Array(10001).fill(ref) }];
+  assert.match(error(await remove()).message, /10000/);
+  seq.videoTracks = [{ clips: [ref] }];
+  assert.match(error(await remove()).message, /referenced/);
+  assert.strictEqual(transactions, 0);
+
+  apply = false;
+  assert.strictEqual(result(await move("dst")).readbackConfirmed, false);
+  apply = true;
+  const moved = result(await move("dst"));
+  assert.ok(moved.moved && moved.readbackConfirmed);
+  assert.strictEqual(moved.targetBinId, "dst");
+  assert.deepStrictEqual(src.children, [other]);
+  assert.deepStrictEqual(dst.children, [item]);
+  assert.ok(result(await move("root")).moved);
+  assert.strictEqual(item.parent, root);
+  seq.videoTracks = [{ clips: { numItems: 0, length: 0 } }];
+  apply = false;
+  const uncertain = result(await remove());
+  assert.ok(uncertain.editCommitted && !uncertain.removed && !uncertain.readbackConfirmed);
+  apply = true;
+  const removed = result(await remove());
+  assert.ok(removed.removed && removed.readbackConfirmed);
+  assert.deepStrictEqual(root.children, [src, dst, parent, side]);
+  assert.deepStrictEqual(src.children, [other]);
+  assert.deepStrictEqual([transactions, added], [5, 5]);
+
+  // Only the post-commit tree is incomplete. The move must not be retried.
+  side.getItems = () => other.parent === dst ? conflict : side.children;
+  const unconfirmed = result(await move("dst", "other"));
+  assert.deepStrictEqual([transactions, added], [6, 6]);
+  assert.strictEqual(other.parent, dst);
+  assert.strictEqual(unconfirmed.editCommitted, true);
+  assert.strictEqual(unconfirmed.moved, false);
+  assert.strictEqual(unconfirmed.readbackConfirmed, false);
+  assert.match(unconfirmed.readbackWarnings[0], /count mismatch/);
 }
 
 async function testPremiereBatchClipEdits() {
