@@ -982,6 +982,7 @@ async function testPremiereBridge() {
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
   assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
   assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
+  assert.ok(env.sent[0].capabilities.features.includes("crossTrackMove"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("getActiveSequence"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("importFiles"));
   assert.ok(env.sent[0].capabilities.methods.project.includes("createSequence"));
@@ -3994,6 +3995,7 @@ async function testDomDispatchMemberBoundary() {
   assert.strictEqual(env.sent[0].capabilities.host, "premiere");
   assert.ok(env.sent[0].capabilities.features.includes("sourceRangeEdit"));
   assert.ok(env.sent[0].capabilities.features.includes("scaleToFrameSizeEdit"));
+  assert.ok(env.sent[0].capabilities.features.includes("crossTrackMove"));
 
   const moduleRef = result(await rpc(env, "premiere", "dom", "root", ["module"]));
   assert.ok(moduleRef && typeof moduleRef.$adobepyRef === "string");
@@ -4483,6 +4485,8 @@ async function testPremiereBatchClipEdits() {
     if (id !== undefined) clip.id = id;
     return clip;
   }
+  let applyNativeMoves = false;
+  let omitRemoval = false;
   let failCreateAt = -1;
   let throwOrNullCreate = "null";
   let nextCreateIndex = 0;
@@ -4565,6 +4569,21 @@ async function testPremiereBatchClipEdits() {
           return true;
         }
       });
+      if (applyNativeMoves) for (const action of actions) {
+        const tracks = action.mediaType === "AUDIO" ? sequenceA.audioTracks :
+          action.audioTrackOffset !== 0 && action.audioTrackOffset !== undefined ? sequenceA.audioTracks : sequenceA.videoTracks;
+        if (action.kind === "clip.clone") {
+          const index = tracks.findIndex(track => track.clips.some(c => c.id === action.clipId));
+          const source = tracks[index].clips.find(c => c.id === action.clipId);
+          assert.strictEqual(action.timeOffset.ticks, "0");
+          assert.strictEqual(action.insert, false);
+          tracks[index + (action.audioTrackOffset || action.videoTrackOffset)].clips.push({ ...source, id: source.id + "-copy" });
+        } else if (action.kind === "clip.remove" && !omitRemoval) {
+          for (const track of tracks) for (let i = track.clips.length - 1; i >= 0; i--) {
+            if (action.items.includes(track.clips[i].id)) track.clips.splice(i, 1);
+          }
+        }
+      }
       events.push({ kind: "project.transaction", commandName, actions });
       return txReturnValue;
     }
@@ -4869,6 +4888,46 @@ async function testPremiereBatchClipEdits() {
   assert.strictEqual(warned.editCommitted, true);
   assert.strictEqual(warned.sequence, null);
   assert.ok(Array.isArray(warned.readbackWarnings) && warned.readbackWarnings.some((item) => /sequence readback failed/i.test(item)));
+  resetHooks();
+  sequenceA.audioTracks.push(makeTrack("a2", "A2", 1, []));
+  const mv = { op: "moveToTrack", clip: nativeSnap, toTrack: 1 };
+  const ma = { op: "moveToTrack", clip: audioSnap, to_track: 1 };
+  const countBeforeMoves = txCount();
+  const callMoves = (ops, options = {}) => rpc(env, "premiere", "clip", "edit", ["seq-a", ops, options]);
+  for (const ops of [
+    [{ ...mv, toTrack: 0 }], [{ ...mv, toTrack: 2 }], [{ ...mv, overwrite: true }],
+    [mv, mv], [mv, { op: "remove", clips: [audioSnap] }], [{ ...mv, to_track: 0 }]
+  ]) assert.ok(error(await callMoves(ops)).message);
+  assert.match(error(await callMoves([mv], { expectedProjectGuid: "wrong" })).message, /GUID/i);
+  sequenceA.videoTracks[1].clips.push({ ...clipNative, id: "occupied-other" });
+  assert.match(error(await callMoves([mv])).message, /occupied/i);
+  sequenceA.videoTracks[1].clips.pop();
+  mutateBeforeWrite = () => { sequenceA.videoTracks[1].clips.push(clipDerived); };
+  assert.match(error(await callMoves([mv])).message, /destination changed/i);
+  sequenceA.videoTracks[1].clips.pop();
+  mutateBeforeWrite = null;
+  assert.strictEqual(txCount(), countBeforeMoves);
+  applyNativeMoves = true;
+  const moved = result(await callMoves([mv, ma]));
+  assert.strictEqual(moved.committed, true);
+  assert.strictEqual(moved.actionCount, 4);
+  assert.strictEqual(moved.readbackConfirmed, true);
+  assert.strictEqual(txCount(), countBeforeMoves + 1);
+  const moveTx = events.filter(e => e.kind === "project.transaction").slice(-1)[0];
+  assert.deepStrictEqual(moveTx.actions.map(a => a.kind), ["clip.clone", "clip.clone", "clip.remove", "clip.remove"]);
+  assert.strictEqual(sequenceA.videoTracks[0].clips.includes(clipNative), false);
+  assert.strictEqual(sequenceA.videoTracks[1].clips[0].id, "clip-native-v-copy");
+  assert.strictEqual(sequenceA.audioTracks[0].clips.length, 0);
+  assert.strictEqual(sequenceA.audioTracks[1].clips[0].id, "clip-audio-copy");
+  // A successful native transaction is not evidence of readback if a source remains.
+  const movedSnap = result(await rpc(env, "premiere", "track", "getClips", ["seq-a", "video", 1]))[0];
+  omitRemoval = true;
+  const incomplete = result(await callMoves([{ op: "moveToTrack", clip: movedSnap, toTrack: 0 }]));
+  assert.strictEqual(incomplete.committed, true);
+  assert.strictEqual(incomplete.readbackConfirmed, false);
+  assert.ok(incomplete.readbackWarnings.length);
+  assert.strictEqual(txCount(), countBeforeMoves + 2);
+
 }
 
 async function testPremiereExportFrameFixes() {

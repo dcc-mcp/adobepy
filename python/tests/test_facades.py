@@ -2145,6 +2145,11 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(camel_call["args"][2], {"expectedProjectGuid": "proj-1"})
         self.assertEqual(camel_call["options"]["commandName"], "Camel batch")
 
+        sequence.edit_clips([{"op": "moveToTrack", "clip": clip_a, "toTrack": 1}])
+        cross_track_call = client.calls[-1]
+        self.assertEqual(cross_track_call["args"][1][0]["clip"]["id"], "clip-v")
+        self.assertEqual(cross_track_call["args"][1][0]["toTrack"], 1)
+
         with self.assertRaises(ValueError):
             sequence.edit_clips([])
         with self.assertRaises(ValueError):

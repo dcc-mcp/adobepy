@@ -1558,7 +1558,14 @@ class SequenceProxy:
         and mutating the same clip in one batch is rejected. Avoid concurrent manual timeline
         edits while a batch runs.
 
-        Unlike single-clip edits, batch editing does not perform per-clip readback
+        A dedicated batch of ``{"op": "moveToTrack", "clip": clip, "toTrack": 1}``
+        (zero-based) moves ordinary-speed clips vertically within their own media type,
+        at the same time, to an existing unoccupied track. It cannot be mixed with
+        other edits. Include each intended video/audio clip explicitly. Native clone
+        and non-ripple remove actions are submitted together; check
+        ``readbackConfirmed`` and never retry an unconfirmed committed result blindly.
+
+        Unlike single-clip edits, generic batch editing does not perform per-clip readback
         confirmation; it returns ``committed``, ``editCommitted``, ``operations``,
         ``actionCount``, ``project``, and ``sequence`` (post-commit readback failures are
         reported in ``readbackWarnings`` instead of turning a committed transaction into an
