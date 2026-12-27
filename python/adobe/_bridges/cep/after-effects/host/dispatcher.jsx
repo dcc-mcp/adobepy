@@ -36,8 +36,10 @@ function adobepyDispatch(payload) {
     if (request.namespace === "project" && request.method === "save") {
       var savePath = String((request.args || [])[0] || "");
       if (!app.project) throw new Error("After Effects project unavailable");
-      app.project.save(savePath ? new File(savePath) : undefined);
-      return adobepyResult(request.id, adobepyAfterEffectsProject(app.project));
+      return adobepyResult(request.id, adobepyAfterEffectsSaveProject(app.project, savePath));
+    }
+    if (request.namespace === "project" && request.method === "editItems") {
+      return adobepyResult(request.id, adobepyAfterEffectsEditItems((request.args || [])[0]));
     }
     if (request.namespace === "project" && request.method === "importFile") {
       return adobepyResult(request.id, adobepyAfterEffectsImportFile(app.project, (request.args || [])[0] || {}));
@@ -291,8 +293,249 @@ function adobepyAfterEffectsProject(project) {
   return {
     name: file ? String(file.name || "") : "Untitled Project",
     path: file ? String(file.fsName || file.fullName || "") : null,
-    itemCount: Number(project.numItems || 0)
+    itemCount: Number(project.numItems || 0),
+    dirty: adobepyAfterEffectsDirty(project)
   };
+}
+
+function adobepyAfterEffectsDirty(project) {
+  var dirty = adobepySafeValue(project, "dirty");
+  return typeof dirty === "boolean" ? dirty : null;
+}
+
+function adobepyAfterEffectsSameFile(a, b) {
+  var aPath = adobepySafeValue(a, "fsName");
+  var bPath = adobepySafeValue(b, "fsName");
+  return typeof aPath === "string" && aPath !== "" && aPath === bPath;
+}
+
+function adobepyAfterEffectsSaveProject(project, path) {
+  var target = path ? new File(path) : project.file;
+  var saved = path ? project.save(target) : project.save();
+  var active = app.project;
+  var snapshot = adobepyAfterEffectsProject(active);
+  if (!snapshot) throw new Error("After Effects project unavailable after save; inspect before retrying");
+  var file = active.file;
+  snapshot.saveVerified = saved !== false && (!target || adobepyAfterEffectsSameFile(target, file)) &&
+    snapshot.dirty === false && adobepySafeValue(file, "exists") === true &&
+    typeof adobepySafeValue(file, "length") === "number" && file.length > 0;
+  return snapshot;
+}
+
+function adobepyAfterEffectsRequireEditProject(expectedPath) {
+  var project = app.project;
+  if (typeof expectedPath !== "string" || !expectedPath || !project ||
+      !adobepyAfterEffectsSameFile(project.file, new File(expectedPath))) {
+    throw new Error("After Effects saved project path mismatch; nothing changed");
+  }
+  return project;
+}
+
+function adobepyAfterEffectsRequireEditId(id, label) {
+  if ((typeof id !== "number" && typeof id !== "string") || !/^[1-9][0-9]*$/.test(String(id)) ||
+      !isFinite(Number(id)) || Number(id) > 9007199254740991) {
+    throw new Error("After Effects stable " + label + " id required");
+  }
+  return id;
+}
+
+function adobepyAfterEffectsRequireEditItem(project, id) {
+  adobepyAfterEffectsRequireEditId(id, "item");
+  var item = adobepyAfterEffectsFindItemById(project, id);
+  if (!item) throw new Error("After Effects item unavailable for stable id: " + id);
+  return item;
+}
+
+function adobepyAfterEffectsSameItem(a, b) {
+  if (!a || !b) return false;
+  var aId = adobepySafeValue(a, "id");
+  var bId = adobepySafeValue(b, "id");
+  return a === b || (aId !== null && typeof aId !== "undefined" &&
+    bId !== null && typeof bId !== "undefined" && String(aId) === String(bId));
+}
+
+function adobepyAfterEffectsEditFields(edit, allowed) {
+  if (!edit || typeof edit !== "object" || edit instanceof Array) throw new Error("After Effects edit object required");
+  for (var key in edit) {
+    if (Object.prototype.hasOwnProperty.call(edit, key) && (key.indexOf("|") >= 0 || allowed.indexOf("|" + key + "|") < 0)) {
+      throw new Error("Unsupported After Effects project edit field: " + key);
+    }
+  }
+}
+
+function adobepyAfterEffectsEditBoolean(edit, key, fallback) {
+  if (!Object.prototype.hasOwnProperty.call(edit, key)) return fallback;
+  if (typeof edit[key] !== "boolean") throw new Error("After Effects " + key + " must be boolean");
+  return edit[key];
+}
+
+function adobepyAfterEffectsRequireUnused(project, item) {
+  var kind = adobepyAfterEffectsItemType(item);
+  if (kind === "folder") {
+    if (adobepySafeValue(item, "numItems") !== 0) throw new Error("Refusing to remove nonempty After Effects folder");
+    return;
+  }
+  var usedIn = adobepySafeValue(item, "usedIn");
+  if ((kind !== "footage" && kind !== "composition") || !usedIn || usedIn.length !== 0) {
+    throw new Error("Refusing to remove After Effects item in use or with unknown usage");
+  }
+  if (kind === "composition") {
+    var queue = adobepyAfterEffectsRequireRenderQueue(project);
+    var count = adobepySafeValue(queue, "numItems");
+    if (typeof count !== "number" || count < 0) throw new Error("After Effects render queue usage unavailable");
+    for (var i = 1; i <= count; i += 1) {
+      var queuedComp = adobepySafeValue(queue.item(i), "comp");
+      if (!queuedComp || adobepyAfterEffectsSameItem(queuedComp, item)) {
+        throw new Error("Refusing to remove After Effects queued composition or unknown queue usage");
+      }
+    }
+  }
+}
+
+// One typed dispatcher, used for preflight and again immediately before each native edit.
+// A single script invocation matters: AE automatically closes an undo group at script end.
+function adobepyAfterEffectsProjectEdit(project, edit, apply) {
+  var kind = edit && edit.operation;
+  var item, target, layer, file, result, sequence, alphabetical, method, parent, limit;
+  if (kind === "replaceSource") {
+    adobepyAfterEffectsEditFields(edit, "|operation|compositionId|layerId|sourceItemId|fixExpressions|");
+    item = adobepyAfterEffectsRequireEditItem(project, edit.compositionId);
+    if (adobepyAfterEffectsItemType(item) !== "composition") throw new Error("After Effects composition id required");
+    adobepyAfterEffectsRequireEditId(edit.layerId, "layer");
+    layer = adobepyAfterEffectsRequireLayerById(item, edit.layerId);
+    target = adobepyAfterEffectsRequireEditItem(project, edit.sourceItemId);
+    var fix = adobepyAfterEffectsEditBoolean(edit, "fixExpressions", false);
+    var sourceKind = adobepyAfterEffectsItemType(target);
+    if ((sourceKind !== "footage" && sourceKind !== "composition") || adobepyAfterEffectsSameItem(item, target) ||
+        typeof layer.replaceSource !== "function" || !adobepySafeValue(layer, "source") ||
+        adobepySafeValue(layer, "locked") !== false || adobepySafeValue(layer, "nullLayer") === true) {
+      throw new Error("After Effects unlocked AV layer and imported footage or composition source required");
+    }
+    if (!apply) return;
+    layer.replaceSource(target, fix);
+    layer = adobepyAfterEffectsRequireLayerById(item, edit.layerId);
+    if (!adobepyAfterEffectsSameItem(adobepySafeValue(layer, "source"), target)) {
+      throw new Error("After Effects replaceSource readback not confirmed");
+    }
+    return adobepyAfterEffectsLayer(layer, item);
+  }
+  if (kind === "rename") adobepyAfterEffectsEditFields(edit, "|operation|itemId|name|");
+  else if (kind === "move") adobepyAfterEffectsEditFields(edit, "|operation|itemId|parentFolderId|");
+  else if (kind === "remove") adobepyAfterEffectsEditFields(edit, "|operation|itemId|");
+  else if (kind === "replaceFootage") adobepyAfterEffectsEditFields(edit, "|operation|itemId|path|sequence|forceAlphabetical|");
+  else throw new Error("Unsupported After Effects project edit operation");
+  item = adobepyAfterEffectsRequireEditItem(project, edit.itemId);
+  if (kind === "rename") {
+    if (typeof edit.name !== "string" || !/\S/.test(edit.name) || edit.name.length > 512) {
+      throw new Error("After Effects item name required");
+    }
+    if (!apply) return;
+    item.name = edit.name;
+    if (item.name !== edit.name) throw new Error("After Effects rename readback not confirmed");
+  } else if (kind === "move") {
+    target = edit.parentFolderId === null ? project.rootFolder : adobepyAfterEffectsRequireEditItem(project, edit.parentFolderId);
+    if (!target || adobepyAfterEffectsItemType(target) !== "folder") throw new Error("After Effects destination folder required");
+    // Walking the destination's ancestry rejects moving a folder into itself/its descendants.
+    if (adobepyAfterEffectsItemType(item) === "folder") {
+      parent = target;
+      limit = project.numItems + 1;
+      while (parent && !adobepyAfterEffectsSameItem(parent, project.rootFolder) && limit > 0) {
+        if (adobepyAfterEffectsSameItem(parent, item)) throw new Error("After Effects folder move would create a cycle");
+        parent = adobepySafeValue(parent, "parentFolder");
+        limit -= 1;
+      }
+      if (!adobepyAfterEffectsSameItem(parent, project.rootFolder)) throw new Error("After Effects folder ancestry unavailable");
+    }
+    if (!apply) return;
+    item.parentFolder = target;
+    if (!adobepyAfterEffectsSameItem(item.parentFolder, target)) throw new Error("After Effects folder move readback not confirmed");
+  } else if (kind === "remove") {
+    adobepyAfterEffectsRequireUnused(project, item);
+    if (typeof item.remove !== "function") throw new Error("After Effects Item.remove unavailable");
+    if (!apply) return;
+    var count = project.numItems;
+    item.remove();
+    if (adobepyAfterEffectsFindItemById(project, edit.itemId) || project.numItems !== count - 1) {
+      throw new Error("After Effects item removal readback not confirmed");
+    }
+    return {id: edit.itemId, removed: true};
+  } else {
+    sequence = adobepyAfterEffectsEditBoolean(edit, "sequence", false);
+    alphabetical = adobepyAfterEffectsEditBoolean(edit, "forceAlphabetical", false);
+    if (alphabetical && !sequence) throw new Error("After Effects forceAlphabetical requires sequence");
+    var oldFile = adobepySafeValue(item, "file");
+    var oldPath = adobepySafeValue(oldFile, "fsName");
+    if (!oldPath && adobepySafeValue(item, "footageMissing") === true) {
+      oldPath = adobepySafeValue(adobepySafeValue(item, "mainSource"), "missingFootagePath");
+    }
+    if (adobepyAfterEffectsItemType(item) !== "footage" || typeof oldPath !== "string" || !oldPath ||
+        typeof edit.path !== "string" || !/\S/.test(edit.path)) throw new Error("After Effects file-backed footage and replacement path required");
+    file = new File(edit.path);
+    if (file.exists !== true) throw new Error("After Effects replacement file unavailable");
+    if (/\.(psd|psb|ai)$/i.test(oldPath) || /\.(psd|psb|ai)$/i.test(String(file.fsName))) {
+      throw new Error("For layered PSD/PSB/AI sources, import layers separately and use replaceSource by stable source id");
+    }
+    method = sequence ? "replaceWithSequence" : "replace";
+    if (typeof item[method] !== "function") throw new Error("After Effects " + method + " unavailable");
+    if (!apply) return;
+    if (sequence) item.replaceWithSequence(file, alphabetical);
+    else item.replace(file);
+    result = adobepyAfterEffectsRequireEditItem(project, edit.itemId);
+    if (!adobepyAfterEffectsSameFile(adobepySafeValue(result, "file"), file) ||
+        adobepySafeValue(result, "footageMissing") !== false ||
+        (sequence && adobepySafeValue(adobepySafeValue(result, "mainSource"), "isStill") !== false)) {
+      throw new Error("After Effects footage replacement readback not confirmed");
+    }
+  }
+  return adobepyAfterEffectsItem(adobepyAfterEffectsRequireEditItem(project, edit.itemId), project);
+}
+
+function adobepyAfterEffectsEditItems(options) {
+  adobepyAfterEffectsEditFields(options, "|expectedProjectPath|undoName|edits|");
+  var project = adobepyAfterEffectsRequireEditProject(options.expectedProjectPath);
+  var edits = options.edits;
+  if (!(edits instanceof Array) || edits.length < 1 || edits.length > 100 ||
+      typeof options.undoName !== "string" || !/\S/.test(options.undoName) || options.undoName.length > 128) {
+    throw new Error("After Effects 1-100 project edits and undo name required");
+  }
+  if (typeof app.beginUndoGroup !== "function" || typeof app.endUndoGroup !== "function") {
+    throw new Error("After Effects undo groups unavailable");
+  }
+  var removed = {};
+  for (var i = 0; i < edits.length; i += 1) {
+    var edit = edits[i];
+    adobepyAfterEffectsProjectEdit(project, edit, false);
+    // Preflight sees the original project. Layer IDs are separate from project item IDs.
+    var itemIds = [edit.itemId, edit.parentFolderId, edit.compositionId, edit.sourceItemId];
+    for (var k = 0; k < itemIds.length; k += 1) {
+      var id = itemIds[k];
+      if (id !== null && typeof id !== "undefined" && Object.prototype.hasOwnProperty.call(removed, String(id))) {
+        throw new Error("After Effects project item removed earlier in this batch: " + id);
+      }
+    }
+    if (edit.operation === "remove") removed[String(edit.itemId)] = true;
+  }
+  var results = [], failure = null, closeFailure = null;
+  app.beginUndoGroup(options.undoName);
+  try {
+    for (var j = 0; j < edits.length; j += 1) {
+      project = adobepyAfterEffectsRequireEditProject(options.expectedProjectPath);
+      results.push(adobepyAfterEffectsProjectEdit(project, edits[j], true));
+    }
+  } catch (error) {
+    failure = String(error && error.message ? error.message : error);
+  } finally {
+    try { app.endUndoGroup(); } catch (closeError) {
+      closeFailure = String(closeError && closeError.message ? closeError.message : closeError);
+    }
+  }
+  if (results.length !== edits.length || closeFailure !== null) {
+    throw new Error("After Effects project edits incomplete (" + results.length +
+      " confirmed of " + edits.length + "); edits may remain; inspect before undoing or retrying" +
+      (failure !== null ? "; " + failure : "") +
+      (closeFailure !== null ? "; endUndoGroup failed: " + closeFailure : ""));
+  }
+  return {results: results, undoGroupClosed: true, project: adobepyAfterEffectsProject(project)};
 }
 
 function adobepyAfterEffectsImportFile(project, options) {

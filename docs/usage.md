@@ -363,6 +363,57 @@ Advanced text styling, custom color creation, print presets, and specialized
 export option objects remain available through structured DOM access or raw
 ExtendScript until they are promoted into typed facades.
 
+## After Effects project edits
+
+Read a fresh `ae.project` to inspect `dirty`; the flag is an optional host
+property and is `None` when unavailable. `project.save(path)` retains its
+existing behavior (including the native prompt for a previously unsaved project
+without a path). The returned project's `save_verified` is true only when
+After Effects reports a clean project at the intended path and its file exists
+with nonzero length. This is a readback check, not a byte-for-byte save proof.
+Older bridges may return no verification flag.
+
+For project-item writes, use a fresh saved project proxy and IDs from its
+`items` and composition layers, never list positions or names:
+
+```python
+from adobe.after_effects import AfterEffects
+
+ae = AfterEffects()
+project = ae.project
+project.edit_items([
+    {"operation": "rename", "itemId": 42, "name": "Plate"},
+    {"operation": "move", "itemId": 42, "parentFolderId": 10},
+], undo_name="Organize plates")
+```
+
+The supported operation dictionaries are:
+
+- `rename`: `itemId`, `name`.
+- `move`: `itemId`, `parentFolderId` (null for the project root).
+- `remove`: `itemId`; only an empty folder or an item with no composition
+  usages (and no render queue references for compositions). This removes a
+  project item, not files on disk.
+- `replaceFootage`: `itemId`, `path`, optionally `sequence` and
+  `forceAlphabetical` (for sequences). Uses native footage replacement to
+  retain interpretation rather than re-importing or replacing layers.
+- `replaceSource`: `compositionId`, `layerId`, `sourceItemId`, optionally
+  `fixExpressions`. Supply an existing, correctly imported footage item or
+  composition. For layered PSD/PSB/AI artwork, import the layers separately and
+  select the matching item by ID; direct file replacement of layered formats
+  is refused. This changes the existing AV layer's source, not a flattened
+  import, and does not promise automatic matching of artwork layers.
+
+The single-operation helpers are `rename_item`, `move_item`, `remove_item`,
+`replace_footage` and `replace_layer_source`. These use the same bounded RPC.
+The bridge checks the saved project path and stable IDs before edits, opens
+and closes one native undo group in the same ExtendScript call, and verifies
+each operation's observable identity or source readback. A native failure can
+leave earlier changes in the group; this is not an atomic rollback transaction.
+Inspect the project before retrying or using Undo. The group does not span
+separate RPC calls. A saved project's path guards against editing another open
+project; reopen/refresh a proxy when the project changes.
+
 ## Complete official DOM access
 
 InDesign, Premiere, After Effects, and Illustrator expose their complete installed

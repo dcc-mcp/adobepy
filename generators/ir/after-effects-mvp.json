@@ -27,6 +27,7 @@
         {"name": "getActiveItem", "returns": "ProjectItem | None"},
         {"name": "getSelectedItems", "returns": "list[ProjectItem]"},
         {"name": "save", "returns": "Project", "mutates": true},
+        {"name": "editItems", "returns": "dict[str, Any]", "mutatesState": true, "requiresModalWhenMutating": true},
         {"name": "importFile", "returns": "FootageItem", "mutates": true},
         {"name": "createComposition", "returns": "Composition", "mutates": true}
       ]
@@ -148,6 +149,8 @@
       "properties": [
         {"name": "name", "type": "str | None"},
         {"name": "path", "type": "str | None"},
+        {"name": "dirty", "type": "bool | None"},
+        {"name": "save_verified", "type": "bool | None"},
         {"name": "item_count", "type": "int | None"},
         {"name": "items", "type": "list[ProjectItem]", "source": "project.getItems"},
         {"name": "compositions", "type": "list[Composition]", "source": "project.getCompositions"},
@@ -161,6 +164,12 @@
         {"name": "getItemById", "returns": "ProjectItem | None"},
         {"name": "getItemsByName", "returns": "list[ProjectItem]"},
         {"name": "save", "returns": "Project"},
+        {"name": "editItems", "returns": "dict[str, Any]", "source": "project.editItems"},
+        {"name": "renameItem", "returns": "dict[str, Any]", "source": "project.editItems"},
+        {"name": "moveItem", "returns": "dict[str, Any]", "source": "project.editItems"},
+        {"name": "removeItem", "returns": "dict[str, Any]", "source": "project.editItems"},
+        {"name": "replaceFootage", "returns": "dict[str, Any]", "source": "project.editItems"},
+        {"name": "replaceLayerSource", "returns": "dict[str, Any]", "source": "project.editItems"},
         {"name": "importFile", "returns": "FootageItem"},
         {"name": "createComposition", "returns": "Composition"}
       ]

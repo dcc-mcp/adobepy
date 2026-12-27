@@ -2083,6 +2083,90 @@ class FacadeTests(unittest.TestCase):
             self.assertIs(entry["mutatesState"], True)
             self.assertIs(entry["requiresModalWhenMutating"], True)
 
+    def test_ae_project_edits_dirty_save_and_aliases(self):
+        class ProjectClient(CapturingClient):
+            methods = ["getActive", "save", "editItems"]
+            save_payload = {"path": "C:/saved.aep", "dirty": False, "saveVerified": True}
+            project_path = "C:/demo.aep"
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {
+                    "host": "after-effects", "namespaces": ["project"],
+                    "methods": {"project": self.methods},
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"host": host, "namespace": namespace, "method": method,
+                                   "args": list(args or []), "options": options or {}})
+                if method == "getActive":
+                    return {"path": self.project_path, "dirty": True}
+                if method == "save":
+                    return self.save_payload
+                if method == "editItems":
+                    return {"results": [{"id": 42}], "undoGroupClosed": True}
+                raise AssertionError(method)
+
+        client = ProjectClient()
+        ae = AfterEffects(client=client)
+        project = ae.project
+        self.assertIs(project.dirty, True)
+        self.assertIsNone(project.save_verified)
+        saved = project.save("C:/saved.aep")
+        self.assertIs(saved.dirty, False)
+        self.assertIs(saved.save_verified, True)
+        self.assertIs(saved.saveVerified, True)
+        client.save_payload = {}
+        # A silent/old bridge cannot reuse a previous save's confirmation.
+        unconfirmed = saved.save()
+        self.assertIsNone(unconfirmed.save_verified)
+        self.assertIsNone(unconfirmed.dirty)
+        client.save_payload = {"path": "C:/demo.aep", "saveVerified": False}
+        self.assertIs(project.save().save_verified, False)
+        edits = [{"operation": "rename", "itemId": 42, "name": "Plate"}]
+        result = project.edit_items(edits, undo_name="Batch", timeout_ms=1200)
+        self.assertTrue(result["undoGroupClosed"])
+        first = client.calls[-1]
+        self.assertEqual(first["method"], "editItems")
+        self.assertEqual(first["args"], [{"expectedProjectPath": "C:/demo.aep", "undoName": "Batch",
+                                         "edits": edits}])
+        self.assertEqual(first["options"], {"modal": True, "commandName": "Batch", "timeoutMs": 1200})
+        project.editItems(edits, undoName="Batch", timeoutMs=1200)
+        self.assertEqual(client.calls[-1], first)
+
+        for snake, camel, expected in (
+            (lambda: project.rename_item(42, "Plate"), lambda: project.renameItem(42, "Plate"),
+             {"operation": "rename", "itemId": 42, "name": "Plate"}),
+            (lambda: project.move_item(42, None), lambda: project.moveItem(42, None),
+             {"operation": "move", "itemId": 42, "parentFolderId": None}),
+            (lambda: project.remove_item(42), lambda: project.removeItem(42),
+             {"operation": "remove", "itemId": 42}),
+            (lambda: project.replace_footage(42, "C:/seq.exr", sequence=True, force_alphabetical=True),
+             lambda: project.replaceFootage(42, "C:/seq.exr", sequence=True, forceAlphabetical=True),
+             {"operation": "replaceFootage", "itemId": 42, "path": "C:/seq.exr",
+              "sequence": True, "forceAlphabetical": True}),
+            (lambda: project.replace_layer_source(1, 17, 42, fix_expressions=False),
+             lambda: project.replaceLayerSource(1, 17, 42, fixExpressions=False),
+             {"operation": "replaceSource", "compositionId": 1, "layerId": 17, "sourceItemId": 42,
+              "fixExpressions": False}),
+        ):
+            snake()
+            previous = client.calls[-1]
+            self.assertEqual(previous["args"][0]["edits"], [expected])
+            camel()
+            self.assertEqual(client.calls[-1], previous)
+
+        client.methods = ["getActive", "save"]
+        before = len(client.calls)
+        with self.assertRaises(CapabilityError):
+            project.remove_item(42)
+        self.assertEqual(len(client.calls), before)
+        client.project_path = None
+        untitled = ae.project
+        before = len(client.calls)
+        with self.assertRaises(ValueError):
+            untitled.rename_item(42, "Not saved")
+        self.assertEqual(len(client.calls), before)
+
     def test_legacy_cep_facades(self):
         ae_client = CapturingClient()
         ae = AfterEffects(client=ae_client)

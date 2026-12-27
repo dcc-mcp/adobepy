@@ -144,6 +144,7 @@ async function main() {
   testExtendScriptDispatchers();
   testAfterEffectsPropertiesAndEffects();
   testAfterEffectsFontsAndTextStyles();
+  testAfterEffectsProjectEdits();
   console.log("CEP bridge protocol test passed");
 }
 
@@ -823,7 +824,7 @@ function testExtendScriptDispatchers() {
   }
   assert.deepStrictEqual(dispatch(ae, "ae_app", "app", "getVersion").result, "24.4.1");
   assert.strictEqual(dispatch(ae, "ae_open", "app", "openProject", ["C:/templates/intro.aep"]).result.path, "C:/templates/intro.aep");
-  assert.deepStrictEqual(dispatch(ae, "ae_project", "project", "getActive").result, { name: "intro.aep", path: "C:/templates/intro.aep", itemCount: 3 });
+  assert.deepStrictEqual(dispatch(ae, "ae_project", "project", "getActive").result, { name: "intro.aep", path: "C:/templates/intro.aep", itemCount: 3, dirty: null });
   assert.strictEqual(dispatch(ae, "ae_items", "project", "getItems").result[0].itemType, "composition");
   assert.strictEqual(dispatch(ae, "ae_comps", "project", "getCompositions").result[0].numLayers, 2);
   assert.strictEqual(dispatch(ae, "ae_footage", "project", "getFootageItems").result[0].filePath, "C:/plates/plate.mov");
@@ -2359,6 +2360,189 @@ function testAfterEffectsFontsAndTextStyles() {
     assert.deepStrictEqual(writes, []);
     assert.strictEqual(keys[0][apply], false);
   }
+}
+
+function testAfterEffectsProjectEdits() {
+  const events = [];
+  const availableFiles = new Set(["C:/test.aep", "C:/saved.aep", "C:/shot.mov", "C:/replacement.mov",
+    "C:/seq0001.exr", "C:/layers.psd", "C:/replacement.ai"]);
+  function File(filePath) {
+    this.fsName = String(filePath);
+    this.name = this.fsName.split("/").pop();
+    this.exists = availableFiles.has(this.fsName);
+    this.length = this.exists ? 100 : 0;
+  }
+  const rootFolder = {id: 100, name: "Root", typeName: "Folder", numItems: 5};
+  const folder = {id: 21, name: "Assets", typeName: "Folder", numItems: 1, parentFolder: rootFolder};
+  const childFolder = {id: 22, name: "Child", typeName: "Folder", numItems: 0, parentFolder: folder};
+  const footage = {id: 23, name: "Plate", typeName: "Footage", parentFolder: rootFolder,
+    file: new File("C:/shot.mov"), mainSource: {isStill: false, interpretation: "preserve"},
+    footageMissing: false, usedIn: [],
+    replace(file) { events.push("replace"); this.file = file; },
+    replaceWithSequence(file, alphabetical) {
+      events.push(["sequence", alphabetical]); this.file = file; this.mainSource.isStill = false;
+    }};
+  const psd = {id: 24, name: "Imported PSD layer", typeName: "Footage", parentFolder: rootFolder,
+    file: new File("C:/layers.psd"), mainSource: {}, footageMissing: false, usedIn: [1],
+    replace() { assert.fail("Layered artwork must not be flattened"); }};
+  const unused = {id: 25, name: "Unused", typeName: "Footage", parentFolder: rootFolder,
+    file: new File("C:/shot.mov"), mainSource: {}, usedIn: []};
+  const layer = {id: 77, index: 1, name: "Preserve layer", source: footage, locked: false,
+    opacity: 70, replaceSource(source, fix) { events.push(["replaceSource", source.id, fix]); this.source = source; }};
+  const comp = {id: 26, name: "Comp", typeName: "Composition", numLayers: 1, usedIn: [],
+    parentFolder: rootFolder, layer: () => layer};
+  const items = [folder, childFolder, footage, psd, unused, comp];
+  for (const item of items) item.remove = function () { events.push(["remove", this.id]); items.splice(items.indexOf(this), 1); };
+  const queued = [];
+  const project = {file: new File("C:/test.aep"), dirty: true, rootFolder,
+    get numItems() { return items.length; }, item(i) { return items[i - 1]; },
+    renderQueue: {get numItems() { return queued.length; }, item(i) { return queued[i - 1]; }},
+    save() {
+      // AE 25.6 rejects save(undefined); native no-path save needs zero arguments.
+      assert.strictEqual(arguments.length, 0);
+      this.dirty = false;
+    }};
+  const app = {project, beginUndoGroup(name) { events.push(["begin", name]); },
+    endUndoGroup() { events.push("end"); }};
+  const context = loadDispatcher(afterEffectsDispatcherPath, {app, File});
+  const call = (edits, expectedProjectPath = "C:/test.aep") => dispatch(context, "edit", "project", "editItems",
+    [{expectedProjectPath, undoName: "Batch", edits}]);
+  const failed = (edits, pattern, projectPath) => {
+    const n = events.length;
+    const result = call(edits, projectPath);
+    assert.match(result.error.message, pattern);
+    assert.strictEqual(events.length, n, "preflight must not open an undo group or mutate");
+  };
+  const rename = {operation: "rename", itemId: 23, name: "New name"};
+  const move = {operation: "move", itemId: 23, parentFolderId: 21};
+  const replace = {operation: "replaceFootage", itemId: 23, path: "C:/replacement.mov"};
+  const sequence = {operation: "replaceFootage", itemId: 23, path: "C:/seq0001.exr", sequence: true, forceAlphabetical: true};
+  const source = {operation: "replaceSource", compositionId: 26, layerId: 77, sourceItemId: 24};
+  const remove = {operation: "remove", itemId: 25};
+
+  assert.strictEqual(dispatch(context, "dirty", "project", "getActive").result.dirty, true);
+  assert.strictEqual(dispatch(context, "save", "project", "save").result.saveVerified, true);
+  assert.strictEqual(project.dirty, false);
+  project.save = () => false;
+  assert.strictEqual(dispatch(context, "cancel", "project", "save", ["C:/saved.aep"]).result.saveVerified, false);
+  project.save = function () { this.dirty = true; };
+  assert.strictEqual(dispatch(context, "dirtysave", "project", "save").result.saveVerified, false);
+  project.save = function () { this.dirty = false; this.file.length = 0; };
+  assert.strictEqual(dispatch(context, "emptyfile", "project", "save").result.saveVerified, false);
+  project.file.length = 100;
+  delete project.dirty;
+  project.save = () => {};
+  assert.strictEqual(dispatch(context, "unknown", "project", "getActive").result.dirty, null);
+  assert.strictEqual(dispatch(context, "unknownsave", "project", "save").result.saveVerified, false);
+  project.dirty = true;
+  project.save = function (file) {
+    assert.strictEqual(arguments.length, 1);
+    assert.strictEqual(file.fsName, "C:/saved.aep");
+    this.file = file;
+    this.dirty = false;
+  };
+  assert.strictEqual(dispatch(context, "saveas", "project", "save", ["C:/saved.aep"]).result.saveVerified, true);
+  // A pathless unsaved project still delegates the filename choice to AE.
+  project.file = null;
+  project.dirty = true;
+  project.save = function () {
+    assert.strictEqual(arguments.length, 0);
+    this.file = new File("C:/saved.aep");
+    this.dirty = false;
+  };
+  assert.strictEqual(dispatch(context, "unsaved_prompt", "project", "save").result.saveVerified, true);
+  project.file = new File("C:/test.aep");
+
+  failed([rename], /project path mismatch/, "C:/different.aep");
+  failed([rename, {...move, parentFolderId: 999}], /stable id/);
+  assert.strictEqual(footage.name, "Plate");
+  failed([{...rename, itemId: true}], /stable item id/);
+  failed([{...rename, itemId: "Plate"}], /stable item id/);
+  failed([{...rename, itemId: 3}], /stable id/);
+  failed([{...rename, nonsense: true}], /Unsupported.*field/);
+  failed([{...rename, name: ""}], /item name required/);
+  failed([{operation: "move", itemId: 21, parentFolderId: 22}], /cycle/);
+  failed([{operation: "remove", itemId: 21}], /nonempty/);
+  failed([{operation: "remove", itemId: 24}], /in use/);
+  queued.push({comp});
+  failed([{operation: "remove", itemId: 26}], /queued composition/);
+  queued.length = 0;
+  failed([{...replace, path: "C:/replacement.ai"}], /layered PSD/);
+  failed([{...replace, itemId: 24}], /layered PSD/);
+  failed([{...replace, path: "C:/missing.mov"}], /file unavailable/);
+  failed([{...sequence, sequence: "true"}], /must be boolean/);
+  failed([{...source, layerId: 1}], /stable id/);
+  layer.locked = true;
+  failed([source], /unlocked AV layer/);
+  layer.locked = false;
+  failed([{...source, fixExpressions: 1}], /must be boolean/);
+  failed([{operation: "openProject", path: "C:/other.aep"}], /Unsupported.*operation/);
+
+  // A later reference to a removed item must reject the entire batch before beginUndoGroup.
+  for (const edits of [
+    [remove, {...source, sourceItemId: "25"}],
+    [remove, {...remove, itemId: "25"}],
+    [{...remove, itemId: "22"}, {...move, parentFolderId: 22}],
+    [{...remove, itemId: 26}, {...source, compositionId: "26"}],
+  ]) {
+    const ids = items.map(item => item.id);
+    failed(edits, /removed earlier/);
+    assert.deepStrictEqual(items.map(item => item.id), ids);
+    assert.strictEqual(layer.source, footage);
+    assert.strictEqual(footage.parentFolder, rootFolder);
+  }
+
+  let result = call([rename, move, replace, sequence, source, remove]).result;
+  assert.strictEqual(result.undoGroupClosed, true);
+  assert.strictEqual(result.results.length, 6);
+  assert.strictEqual(result.results[0].id, 23);
+  assert.strictEqual(result.results[0].name, rename.name);
+  assert.strictEqual(result.results[1].id, 23);
+  assert.strictEqual(result.results[1].parentFolderId, 21);
+  assert.strictEqual(result.results[2].filePath, "C:/replacement.mov");
+  assert.strictEqual(result.results[3].filePath, "C:/seq0001.exr");
+  assert.strictEqual(result.results[4].sourceId, 24);
+  assert.strictEqual(layer.id, 77);
+  assert.strictEqual(layer.opacity, 70);
+  assert.strictEqual(footage.mainSource.interpretation, "preserve");
+  assert.strictEqual(items.includes(unused), false);
+  assert.deepStrictEqual(events, [["begin", "Batch"], "replace", ["sequence", true],
+    ["replaceSource", 24, false], ["remove", 25], "end"]);
+
+  result = call([{operation: "move", itemId: 23, parentFolderId: null}]).result;
+  assert.strictEqual(result.results[0].parentFolderId, 100);
+  assert.strictEqual(footage.parentFolder, rootFolder);
+  assert.deepStrictEqual(events.slice(-2), [["begin", "Batch"], "end"]);
+
+  footage.file = null;
+  footage.mainSource.missingFootagePath = "C:/lost.psd";
+  footage.footageMissing = true;
+  failed([replace], /layered PSD/);
+  footage.mainSource.missingFootagePath = "C:/lost.mov";
+  footage.replace = function (file) { events.push("replace"); this.file = file; this.footageMissing = false; };
+  assert.strictEqual(call([replace]).result.results[0].filePath, "C:/replacement.mov");
+  // Put the source back on an ordinary sequence to test a silent replace no-op below.
+  assert.strictEqual(call([sequence]).result.results[0].filePath, "C:/seq0001.exr");
+
+  footage.replace = () => { throw new Error("native write failed"); };
+  const err = call([{...rename, name: "Applied before failure"}, replace]).error;
+  assert.match(err.message, /1 confirmed of 2/);
+  assert.match(err.message, /edits may remain/);
+  assert.match(err.message, /native write failed/);
+  assert.strictEqual(footage.name, "Applied before failure");
+  assert.deepStrictEqual(events.slice(-2), [["begin", "Batch"], "end"]);
+  footage.replace = () => {}; // Native false success; resulting path remains the sequence.
+  assert.match(call([replace]).error.message, /replacement readback not confirmed/);
+  assert.deepStrictEqual(events.slice(-2), [["begin", "Batch"], "end"]);
+  layer.replaceSource = () => {};
+  assert.match(call([{...source, sourceItemId: 23}]).error.message, /replaceSource readback not confirmed/);
+  assert.deepStrictEqual(events.slice(-2), [["begin", "Batch"], "end"]);
+  app.endUndoGroup = () => { throw new Error("cannot close"); };
+  assert.match(call([rename]).error.message, /endUndoGroup failed: cannot close/);
+  const count = events.length;
+  app.beginUndoGroup = () => { throw new Error("cannot begin"); };
+  assert.match(call([rename]).error.message, /cannot begin/);
+  assert.strictEqual(events.length, count);
 }
 
 function loadDispatcher(file, globals) {

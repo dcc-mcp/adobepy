@@ -160,6 +160,22 @@ class ProjectProxy:
         return self._payload.get("path")
 
     @property
+    def dirty(self) -> bool | None:
+        """Snapshot of AE's dirty flag, or None when the host cannot report it."""
+        value = self._payload.get("dirty")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def save_verified(self) -> bool | None:
+        """Whether a save read back a clean project at the intended nonempty file."""
+        value = _payload_value(self._payload, "saveVerified", "save_verified")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def saveVerified(self) -> bool | None:
+        return self.save_verified
+
+    @property
     def item_count(self) -> int | None:
         return _optional_int(_payload_value(self._payload, "itemCount", "item_count"))
 
@@ -236,7 +252,80 @@ class ProjectProxy:
         payload = self._session.invoke(
             "project", "save", path, options=_modal_options(timeout_ms=timeout_ms)
         )
-        return ProjectProxy(self._session, payload or self._payload)
+        # An older bridge may return no verification metadata. Never reuse
+        # a previous save confirmation or dirty flag as evidence of this call.
+        return ProjectProxy(self._session, payload or {**self._payload, "saveVerified": None, "dirty": None})
+
+    def edit_items(
+        self,
+        edits: list[dict[str, Any]],
+        *,
+        undo_name: str = "Edit project items",
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Run typed item/layer edits in one native undo group, not a rollback transaction.
+
+        Use a fresh saved project proxy and stable native IDs. See the AE guide
+        for supported edit dictionaries. A failed host write can leave edits
+        in the group; inspect and undo intentionally rather than retrying.
+        """
+        if not self.path:
+            raise ValueError("A saved After Effects project path is required for item edits")
+        self._session.require_method("project", "editItems")
+        return self._session.invoke(
+            "project", "editItems",
+            {"expectedProjectPath": self.path, "undoName": undo_name, "edits": edits},
+            options=_modal_options(command_name=undo_name, timeout_ms=timeout_ms),
+        )
+
+    def editItems(self, edits: list[dict[str, Any]], *, undoName: str = "Edit project items",
+                  timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.edit_items(edits, undo_name=undoName, timeout_ms=timeoutMs)
+
+    def rename_item(self, item_id: Any, name: str, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self.edit_items([{"operation": "rename", "itemId": item_id, "name": name}],
+                               undo_name="Rename project item", timeout_ms=timeout_ms)
+
+    def renameItem(self, itemId: Any, name: str, *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.rename_item(itemId, name, timeout_ms=timeoutMs)
+
+    def move_item(self, item_id: Any, parent_folder_id: Any, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self.edit_items([{"operation": "move", "itemId": item_id, "parentFolderId": parent_folder_id}],
+                               undo_name="Move project item", timeout_ms=timeout_ms)
+
+    def moveItem(self, itemId: Any, parentFolderId: Any, *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.move_item(itemId, parentFolderId, timeout_ms=timeoutMs)
+
+    def remove_item(self, item_id: Any, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self.edit_items([{"operation": "remove", "itemId": item_id}],
+                               undo_name="Remove unused project item", timeout_ms=timeout_ms)
+
+    def removeItem(self, itemId: Any, *, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.remove_item(itemId, timeout_ms=timeoutMs)
+
+    def replace_footage(self, item_id: Any, path: str, *, sequence: bool = False,
+                        force_alphabetical: bool = False, timeout_ms: int | None = None) -> dict[str, Any]:
+        return self.edit_items([{"operation": "replaceFootage", "itemId": item_id, "path": path,
+                                 "sequence": sequence, "forceAlphabetical": force_alphabetical}],
+                               undo_name="Replace footage", timeout_ms=timeout_ms)
+
+    def replaceFootage(self, itemId: Any, path: str, *, sequence: bool = False,
+                       forceAlphabetical: bool = False, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.replace_footage(itemId, path, sequence=sequence, force_alphabetical=forceAlphabetical,
+                                    timeout_ms=timeoutMs)
+
+    def replace_layer_source(self, composition_id: Any, layer_id: Any, source_item_id: Any, *,
+                             fix_expressions: bool = False, timeout_ms: int | None = None) -> dict[str, Any]:
+        """Replace an existing AV layer's source with a previously imported item."""
+        return self.edit_items([{"operation": "replaceSource", "compositionId": composition_id,
+                                 "layerId": layer_id, "sourceItemId": source_item_id,
+                                 "fixExpressions": fix_expressions}],
+                               undo_name="Replace layer source", timeout_ms=timeout_ms)
+
+    def replaceLayerSource(self, compositionId: Any, layerId: Any, sourceItemId: Any, *,
+                           fixExpressions: bool = False, timeoutMs: int | None = None) -> dict[str, Any]:
+        return self.replace_layer_source(compositionId, layerId, sourceItemId,
+                                         fix_expressions=fixExpressions, timeout_ms=timeoutMs)
 
     def import_file(
         self,

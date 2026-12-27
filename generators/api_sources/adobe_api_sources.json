@@ -264,6 +264,14 @@
           "url": "https://ae-scripting.docsforadobe.dev/general/project/"
         },
         {
+          "name": "After Effects Application object",
+          "url": "https://ae-scripting.docsforadobe.dev/general/application/"
+        },
+        {
+          "name": "After Effects FootageItem object",
+          "url": "https://ae-scripting.docsforadobe.dev/item/footageitem/"
+        },
+        {
           "name": "After Effects Item object",
           "url": "https://ae-scripting.docsforadobe.dev/item/item/"
         },
@@ -358,7 +366,7 @@
           "name": "Compositions and footage items",
           "level": "mvp",
           "trackedBy": 18,
-          "docRefs": ["After Effects Project object", "After Effects Item object", "After Effects AVItem object", "After Effects CompItem object", "After Effects FolderItem object"],
+          "docRefs": ["After Effects Project object", "After Effects Application object", "After Effects FootageItem object", "After Effects Item object", "After Effects AVItem object", "After Effects CompItem object", "After Effects FolderItem object"],
           "irNamespaces": ["project", "item"],
           "facadeObjects": ["ProjectItemProxy", "CompositionProxy", "FootageItemProxy", "FolderItemProxy"]
         },
