@@ -1658,8 +1658,12 @@ function adobepyAfterEffectsVerifyTextStyle(doc, text, style) {
   for (var key in style) {
     if (!Object.prototype.hasOwnProperty.call(style, key)) continue;
     if (key !== "justification" && text.length > 1 && !range) range = doc.characterRange(0, -1);
-    var actual = key === "justification" || !range ? doc[key] : range[key];
-    if (!adobepyAfterEffectsTextStyleMatches(actual, style[key], key)) {
+    var target = key === "justification" || !range ? doc : range;
+    if ((key === "fillColor" && target.applyFill !== true) ||
+        (key === "strokeColor" && target.applyStroke !== true)) {
+      throw new Error("After Effects " + key + " did not read back as enabled");
+    }
+    if (!adobepyAfterEffectsTextStyleMatches(target[key], style[key], key)) {
       throw new Error("After Effects " + key + " did not read back as requested");
     }
   }
@@ -1678,20 +1682,27 @@ function adobepyAfterEffectsPrepareTextStyle(doc, style) {
       range = doc.characterRange(0, -1);
       if (!range) throw new Error("After Effects character range unavailable");
     }
-    var current = key === "justification" || !range ? doc[key] : range[key];
-    // Color setters can enable fill/stroke. Never flatten a mixture of enabled
-    // and disabled characters as an unintended side effect.
-    if (range && ((key === "fillColor" && typeof range.applyFill !== "boolean") ||
-        (key === "strokeColor" && typeof range.applyStroke !== "boolean"))) {
-      throw new Error("After Effects mixed fill or stroke state");
+    var target = key === "justification" || !range ? doc : range;
+    if (key === "fillColor" || key === "strokeColor") {
+      var enabled = key === "fillColor" ? target.applyFill : target.applyStroke;
+      if (typeof enabled !== "boolean") throw new Error("After Effects mixed fill or stroke state");
+      // A uniformly disabled channel has no active color to compare.
+      if (!enabled) continue;
     }
+    var current = target[key];
     if (current === null || typeof current === "undefined" ||
         (key === "justification" && String(current) === String(ParagraphJustification.MULTIPLE_JUSTIFICATIONS))) {
       throw new Error("After Effects mixed or unavailable text style: " + key);
     }
   }
   // Prepare every detached, layer-associated value before making any host write.
-  for (var field in style) if (Object.prototype.hasOwnProperty.call(style, field)) doc[field] = style[field];
+  for (var field in style) {
+    if (!Object.prototype.hasOwnProperty.call(style, field)) continue;
+    // Do not rely on color assignment to enable a disabled channel.
+    if (field === "fillColor" && doc.applyFill === false) doc.applyFill = true;
+    if (field === "strokeColor" && doc.applyStroke === false) doc.applyStroke = true;
+    doc[field] = style[field];
+  }
   adobepyAfterEffectsVerifyTextStyle(doc, text, style);
   return { doc: doc, text: text };
 }

@@ -2193,20 +2193,34 @@ function testAfterEffectsFontsAndTextStyles() {
     getFontsByPostScriptName(name) { return this.allFonts.flat().filter((item) => item.postScriptName === name); },
   };
   const makeState = (text, fontSize, selectedFont = real) => ({
-    text, fontObject: selectedFont, fontSize, fillColor: [1, 1, 1], strokeColor: [0, 0, 0],
+    text, fontObject: selectedFont, fontSize, fillRGB: [1, 1, 1], strokeRGB: [0, 0, 0],
     tracking: 9, justification: 1, applyFill: true, applyStroke: false, untouched: "preserved", mixed: [],
   });
   function documentFrom(state) {
-    const doc = { ...state, fillColor: state.fillColor.slice(), strokeColor: state.strokeColor.slice() };
+    const doc = { ...state };
+    for (const [color, apply, rgb] of [["fillColor", "applyFill", "fillRGB"], ["strokeColor", "applyStroke", "strokeRGB"]]) {
+      Object.defineProperty(doc, color, {
+        get() {
+          if (!this[apply]) throw new Error("Disabled TextDocument." + color);
+          return this[rgb];
+        },
+        set(value) {
+          // Exercise hosts that need the channel enabled before assignment.
+          if (!this[apply]) throw new Error("Cannot set disabled " + color);
+          this[rgb] = value.slice();
+          if (this.disableAfterSet === color) this[apply] = false;
+          this.mixed = this.mixed.filter((key) => key !== color);
+        },
+      });
+    }
     Object.defineProperty(doc, "font", { get() { return this.fontObject.postScriptName; }, set(name) {
       this.fontObject = fonts.getFontsByPostScriptName(name)[0];
     }});
     doc.characterRange = function (start, end) {
       assert.strictEqual(start, 0); assert.strictEqual(end, -1);
-      const range = {};
-      for (const key of ["fontObject", "fontSize", "fillColor", "strokeColor", "tracking", "applyFill", "applyStroke"]) {
-        range[key] = this.mixed.includes(key) ? undefined : this[key];
-      }
+      // CharacterRange can expose hidden colors without invoking TextDocument getters.
+      const range = { ...this, fillColor: this.fillRGB, strokeColor: this.strokeRGB };
+      for (const key of this.mixed) range[key] = undefined;
       return range;
     };
     return doc;
@@ -2298,6 +2312,53 @@ function testAfterEffectsFontsAndTextStyles() {
   assert.ok(/attempting 2 of 2.*inspect.*retry/i.test(partial.message), partial.message);
   assert.deepStrictEqual(writes, [1, 2]);
   assert.deepStrictEqual(keys.map((key) => key.text), ["First key", "Second key"]);
+
+  failKey = 0;
+  keys = [];
+  staticState = { ...makeState("X", 31), applyFill: false, applyStroke: false };
+  assert.ifError(edit({ tracking: 17 }).error);
+  assert.strictEqual(staticState.applyFill, false);
+  assert.strictEqual(staticState.applyStroke, false);
+  for (const [color, apply] of [["strokeColor", "applyStroke"], ["fillColor", "applyFill"]]) {
+    const other = apply === "applyFill" ? "applyStroke" : "applyFill";
+    const disabled = (text) => ({ ...makeState(text, 20), applyFill: false, applyStroke: false });
+    const rgb = [0.25, 0.5, 1];
+    keys = [];
+    writes = [];
+    staticState = disabled("X");
+    const single = edit({ [color]: rgb });
+    assert.ifError(single.error);
+    assert.deepStrictEqual(single.result[color], rgb);
+    assert.strictEqual(staticState[apply], true);
+    assert.strictEqual(staticState[other], false);
+    assert.deepStrictEqual(writes, ["static"]);
+
+    keys = [{ ...makeState("A", 21), [apply]: true }, disabled("B"), disabled("CD")];
+    keys[2].mixed = [color]; // Different hidden colors, uniformly disabled.
+    times = [0, 1, 2];
+    writes = [];
+    const keyed = edit({ [color]: rgb });
+    assert.ifError(keyed.error);
+    assert.deepStrictEqual(keyed.result.keyframes.map((k) => [k.time, k.value.text, k.value[color]]),
+      [[0, "A", rgb], [1, "B", rgb], [2, "CD", rgb]]);
+    assert.ok(keys.every((key) => key[apply]));
+    assert.ok(!keys[1][other] && !keys[2][other]);
+    assert.deepStrictEqual(writes, [1, 2, 3]);
+
+    writes = [];
+    keys[0] = disabled("A");
+    for (const mixed of [apply, color]) {
+      keys[2].mixed = [mixed];
+      assert.match(edit({ [color]: rgb }).error.message, /mixed/i);
+      assert.deepStrictEqual(writes, [], "a mixed final key must prevent every write");
+      assert.strictEqual(keys[0][apply], false);
+    }
+    // A range can expose the requested RGB even if its channel stayed off.
+    keys[2] = { ...disabled("CD"), disableAfterSet: color };
+    assert.match(edit({ [color]: rgb }).error.message, /enabled/i);
+    assert.deepStrictEqual(writes, []);
+    assert.strictEqual(keys[0][apply], false);
+  }
 }
 
 function loadDispatcher(file, globals) {
