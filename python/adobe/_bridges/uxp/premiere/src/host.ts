@@ -71,7 +71,7 @@ export const premiereAdapter: HostAdapter = {
       bridgeVersion: "0.1.0",
       hostVersion: premiereVersion(),
       namespaces: ["app", "project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-      features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit"],
+      features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove"],
       methods: {
         app: ["getVersion"],
         project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "deleteSequence", "importFiles", "open"],
@@ -2298,6 +2298,169 @@ type PlannedBatchOp =
 // Apply multiple clip edits as ONE Premiere transaction (one undo step). Every clip reference is resolved and
 // validated against the timeline as it exists BEFORE the transaction starts, so a bad reference, stale snapshot,
 // or mismatched project guard changes nothing.
+// Cross-track movement is a single, explicitly paired native clone/remove transaction.
+async function moveClipsToTracks(
+  project: unknown, identity: ProjectIdentity, sequence: unknown, sequenceIds: string[],
+  operations: unknown[], checkDeadline: () => void, commandName: string,
+  claim: (target: ClipTarget, snapshot: ClipSnapshot, role: "mutate", label: string) => void
+) {
+  type Move = { target: ClipTarget; snapshot: ClipSnapshot; nativeReference: boolean; to: number };
+  const moves: Move[] = [];
+  const key = (media: ClipMediaType, track: number) => `${media}:${track}`;
+  const fingerprint = (s: ClipSnapshot) => JSON.stringify([clipRecognitionKey(s), s.speed, s.speedReversed, s.isEnabled]);
+  const materialFingerprint = (s: ClipSnapshot) => JSON.stringify([
+    s.projectItemId, s.name, s.mediaPath, clipTimeKey(s.start), clipTimeKey(s.end),
+    clipTimeKey(s.inPoint), clipTimeKey(s.outPoint), clipTimeKey(s.duration),
+    s.speed, s.speedReversed, s.isEnabled
+  ]);
+  const bounds = (s: ClipSnapshot) => {
+    const start = clipTickCount(s.start), end = clipTickCount(s.end);
+    if (start === undefined || end === undefined || start < BigInt(0) || end <= start) {
+      unavailable("Premiere cross-track move requires a readable non-empty time range");
+    }
+    return { start, end };
+  };
+  const overlap = (a: ClipSnapshot, b: ClipSnapshot) => {
+    const x = bounds(a), y = bounds(b);
+    return x.start < y.end && y.start < x.end;
+  };
+  const snapshotTracks = async () => {
+    const result = new Map<string, ClipSnapshot[]>();
+    let count = 0;
+    for (const media of ["video", "audio"] as const) {
+      const tracks = await sequenceTracks(sequence, media, scanCollection);
+      for (let i = 0; i < tracks.length; i++) {
+        const clips = await trackClipObjects(tracks[i], scanCollection);
+        validateCollectionCount(count += clips.length);
+        const snapshots: ClipSnapshot[] = [];
+        for (let j = 0; j < clips.length; j++) snapshots.push(await serializeClip(clips[j], sequence, media, i, j));
+        result.set(key(media, i), snapshots);
+      }
+    }
+    return result;
+  };
+  for (const op of operations) {
+    if (!isObject(op) || Array.isArray(op) || property(op, "op") !== "moveToTrack" ||
+        Object.keys(op).some(k => !["op", "clip", "toTrack", "to_track"].includes(k))) {
+      unavailable("Premiere moveToTrack batch accepts only moveToTrack, clip, and toTrack; no mixed edits");
+    }
+    const to = agreeAliases(op, ["toTrack", "to_track"], "moveToTrack destination", sameScalarAlias);
+    if (typeof to !== "number" || !Number.isSafeInteger(to) || to < 0) unavailable("Premiere moveToTrack requires a zero-based destination track index");
+    const ref = property(op, "clip");
+    const initial = await resolveClipTarget(sequence, ref);
+    claim(initial.target, initial.snapshot, "mutate", "moveToTrack");
+    const rechecked = await revalidateClipBeforeLock(sequence, ref, initial.snapshot);
+    const s = rechecked.snapshot;
+    if (s.projectItemId == null || s.speed !== 1 || s.speedReversed !== false ||
+        [s.inPoint, s.outPoint, s.duration].some(v => clipTickCount(v) === undefined)) {
+      unavailable("Premiere moveToTrack requires a readable ordinary-speed clip and source range");
+    }
+    bounds(s);
+    if (to === rechecked.target.trackIndex) unavailable("Premiere moveToTrack requires a different track");
+    moves.push({ ...rechecked, to });
+  }
+  const before = await snapshotTracks();
+  const destinations = new Map<string, Move[]>();
+  const removed = new Map<string, Set<number>>();
+  for (const m of moves) {
+    const src = key(m.target.mediaType, m.target.trackIndex), dest = key(m.target.mediaType, m.to);
+    const current = before.get(src)?.[m.target.clipIndex];
+    const resident = before.get(dest);
+    if (!current || fingerprint(current) !== fingerprint(m.snapshot)) clipIdentityStale("Premiere moveToTrack source changed before transaction");
+    if (!resident) unavailable("Premiere moveToTrack destination track does not exist");
+    const other = destinations.get(dest) ?? [];
+    if (resident.some(s => overlap(s, m.snapshot)) || other.some(s => overlap(s.snapshot, m.snapshot))) {
+      unavailable("Premiere moveToTrack destination is occupied; nothing was changed");
+    }
+    other.push(m);
+    destinations.set(dest, other);
+    const indices = removed.get(src) ?? new Set<number>();
+    indices.add(m.target.clipIndex);
+    removed.set(src, indices);
+  }
+  const editor = sequenceEditor(sequence);
+  const clone = property<Callable>(editor, "createCloneTrackItemAction");
+  const remove = property<Callable>(editor, "createRemoveItemsAction");
+  if (!clone || !remove) unavailable("Premiere native cross-track move actions");
+  const zero = premiereTickTime({ ticks: "0" });
+  const creators = moves.map(m => () => {
+    const vertical = m.to - m.target.trackIndex;
+    return clone.call(editor, m.target.clip, zero,
+      m.target.mediaType === "video" ? vertical : 0, m.target.mediaType === "audio" ? vertical : 0, false, false);
+  });
+  const mediaTypes = property(property(premiereModule(), "Constants"), "MediaType");
+  const selections: Array<{ clips: unknown[]; selection?: unknown }> = [];
+  for (const media of ["video", "audio"] as const) {
+    const clips = moves.filter(m => m.target.mediaType === media).map(m => m.target.clip);
+    if (!clips.length) continue;
+    const nativeType = property(mediaTypes, media === "video" ? "VIDEO" : "AUDIO");
+    if (nativeType === undefined) unavailable("Premiere MediaType constant");
+    const group: { clips: unknown[]; selection?: unknown } = { clips };
+    selections.push(group);
+    creators.push(() => remove.call(editor, group.selection, false, nativeType, false));
+  }
+  const finalSequences = await projectSequences(project);
+  if (!finalSequences.some(s => s === sequence || sequenceIds.some(id => sequenceIdentityMatches(s, id))) ||
+      !sequenceIds.every(id => sequenceIdentityStrings(sequence).includes(id))) {
+    clipIdentityMismatch("Premiere moveToTrack sequence changed; nothing was written");
+  }
+  const finalIdentity = await checkActiveProjectIdentity(project, "cross-track move");
+  if (identity.key !== finalIdentity.key) clipIdentityMismatch("Premiere moveToTrack project changed; nothing was written");
+  const guard: BatchWriteGuard = { project, projectIdentity: finalIdentity, sequence, sequenceIds, targetSequences: [], clips: moves };
+  await withTrackItemSelections(selections, () => executeProjectActions(project, creators, commandName, () => {
+    verifyBatchWriteUnderLock(guard, checkDeadline);
+    // Recheck destinations under the existing synchronous-lock contract where UXP permits it.
+    for (const [dest, planned] of destinations) {
+      const m = planned[0], expected = before.get(dest)!;
+      const tracks = syncSequenceTracks(sequence, m.target.mediaType);
+      if (!tracks.ok) {
+        if (tracks.kind === "error") clipIdentityUnavailable("Premiere moveToTrack destination track read failed");
+        continue;
+      }
+      const track = tracks.tracks[m.to];
+      if (!track) clipIdentityStale("Premiere moveToTrack destination disappeared");
+      const clips = syncTrackClips(track);
+      if (!clips.ok) {
+        if (clips.kind === "error") clipIdentityUnavailable("Premiere moveToTrack destination clips read failed");
+        continue;
+      }
+      if (clips.clips.length !== expected.length) clipIdentityStale("Premiere moveToTrack destination changed");
+      clips.clips.forEach((clip, i) => syncVerifyClipSnapshot(clip, expected[i]));
+    }
+  }));
+  const warnings: string[] = [];
+  let readbackConfirmed = false;
+  try {
+    const after = await snapshotTracks();
+    if (after.size !== before.size) throw new Error("track count changed");
+    for (const [track, unchanged] of before) {
+      const actual = after.get(track)?.slice();
+      if (!actual) throw new Error("track disappeared");
+      const take = (match: (s: ClipSnapshot) => boolean) => {
+        const index = actual.findIndex(match);
+        if (index < 0) throw new Error(`clip readback mismatch on ${track}`);
+        actual.splice(index, 1);
+      };
+      unchanged.forEach((s, i) => {
+        if (!removed.get(track)?.has(i)) take(a => fingerprint(a) === fingerprint(s));
+      });
+      for (const m of destinations.get(track) ?? []) take(a => materialFingerprint(a) === materialFingerprint(m.snapshot));
+      if (actual.length) throw new Error(`unexpected clip readback on ${track}`);
+    }
+    readbackConfirmed = true;
+  } catch (error) {
+    warnings.push(`cross-track move readback failed: ${errorMessage(error)}`);
+  }
+  let projectPayload: unknown = null, sequencePayload: unknown = null;
+  try { projectPayload = serializeProject(project); }
+  catch (error) { warnings.push(`project readback failed: ${errorMessage(error)}`); }
+  try { sequencePayload = await serializeSequence(sequence); }
+  catch (error) { warnings.push(`sequence readback failed: ${errorMessage(error)}`); }
+  return { committed: true, editCommitted: true, operations: moves.length, actionCount: creators.length,
+    readbackConfirmed, project: projectPayload, sequence: sequencePayload,
+    ...(warnings.length ? { readbackWarnings: warnings } : {}) };
+}
+
 async function editClips(request: RpcRequest) {
   return withProjectEditLock(request, async (project, checkDeadline) => {
     const operations = request.args?.[1];
@@ -2402,6 +2565,11 @@ async function editClips(request: RpcRequest) {
         unavailable(`Premiere clip edits (at most ${MAX_BATCH_CLIP_REFERENCES} clip references per batch)`);
       }
     };
+
+    if (operations.some(op => property(op, "op") === "moveToTrack")) {
+      return moveClipsToTracks(project, projectIdentity, sequence, sequenceIds, operations,
+        checkDeadline, asString(request.options?.commandName) ?? "Move clips to tracks", claimClipUsage);
+    }
 
     for (let index = 0; index < operations.length; index += 1) {
       const operation = operations[index];
