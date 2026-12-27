@@ -2222,8 +2222,6 @@ async function testPremiereClipEdits() {
   for (const method of ["setRange", "move", "clone", "remove", "edit"]) {
     assert.ok(capabilities.methods.clip.includes(method), `missing clip.${method} capability`);
   }
-  assert.ok(!capabilities.methods.sequence.includes("open"));
-  assert.ok(!capabilities.methods.project.includes("deleteSequence"));
   assert.ok(!capabilities.methods.projectItem.includes("move"));
   assert.ok(!capabilities.methods.projectItem.includes("remove"));
   const txs = () => events.filter((event) => event.kind === "project.transaction");
@@ -4141,6 +4139,7 @@ async function main() {
   await testInDesignBridge();
   await testPremiereBridge();
   await testPremiereClipEdits();
+  await testPremiereSequenceOps();
   await testPremiereBatchClipEdits();
   await testPremiereExportFrameFixes();
   await testPremiereNativeReadQueries();
@@ -4149,6 +4148,144 @@ async function main() {
   await testDomDispatchMemberBoundary();
   testRuntimeMemberBoundary();
   console.log("UXP bridge protocol test passed");
+}
+
+async function testPremiereSequenceOps() {
+  const writes = [];
+  const item = { getId: async () => "nested-item", name: "Cut", isSequence: true, children: [] };
+  const parent = { id: "parent-item", name: "Cut", isSequence: async () => true, children: [] };
+  const root = { id: "root", children: [item, parent] };
+  const target = { guid: { toString: () => "seq-b" }, name: "Cut", getProjectItem: async () => item };
+  const other = { guid: "seq-a", name: "Cut", getProjectItem: async () => parent, videoTracks: [], audioTracks: [] };
+  const scope = { guid: "project", path: "C:/edits/demo.prproj" };
+  let sequences = [other, target];
+  let active = other;
+  const project = {
+    ...scope, getSequences: async () => sequences, getRootItem: async () => root,
+    getActiveSequence: async () => active,
+    openSequence(seq) { writes.push(["open", seq]); return true; },
+    setActiveSequence(seq) { writes.push(["activate", seq]); active = seq; return true; },
+    deleteSequence(seq) { writes.push(["delete", seq]); sequences = sequences.filter(s => s !== seq); return true; }
+  };
+  let current = project;
+  const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
+    premierepro: {
+      Project: { getActiveProject: async () => current },
+      Constants: { TrackItemType: { CLIP: 1 } }
+    }
+  });
+  const methods = env.sent[0].capabilities.methods;
+  assert.ok(methods.sequence.includes("open") && methods.project.includes("deleteSequence"));
+  const open = id => rpc(env, "premiere", "sequence", "open", [id]);
+  const remove = (id = "seq-b", guard = scope) => rpc(env, "premiere", "project", "deleteSequence", [id, guard]);
+  for (const bad of [null, "", "Cut", "missing", {}, true]) {
+    error(await open(bad));
+    error(await remove(bad));
+  }
+  sequences.push({ guid: "seq-b" });
+  assert.strictEqual(error(await remove()).code, -32012);
+  sequences.pop();
+  for (const guard of [{}, { ...scope, guid: "other" }, { ...scope, path: "C:/copy.prproj" }]) {
+    assert.strictEqual(error(await remove("seq-b", guard)).code, -32013);
+  }
+  const nested = { getProjectItem: async () => ({ getId: () => "nested-item" }) };
+  for (const key of ["videoTracks", "audioTracks"]) {
+    other[key] = [{ getTrackItems: (kind, empty) => {
+      assert.strictEqual(kind, 1);
+      assert.strictEqual(empty, false);
+      return [nested];
+    } }];
+    assert.match(error(await remove()).message, /referenced/);
+    other[key] = [];
+  }
+  other.audioTracks = [{ clips: [nested] }];
+  sequences = [target]; // Both lists omit the parent that is still visible in the tree.
+  for (active of [other, target]) {
+    assert.match(error(await remove()).message, /complete Premiere sequence list/i);
+  }
+  active = other;
+  sequences = [other, target];
+  parent.getSequence = () => target;
+  assert.strictEqual(error(await remove()).code, -32013);
+  parent.getSequence = () => other;
+  other.getProjectItem = () => item;
+  assert.strictEqual(error(await remove()).code, -32013);
+  other.getProjectItem = () => parent;
+
+  const indexed = { numItems: 1, 0: nested, at: async i => i === 0 ? nested : undefined };
+  other.audioTracks = [{ clips: { ...indexed, length: 1 } }];
+  assert.match(error(await remove()).message, /referenced/);
+  for (const extra of [{ length: 1 }, { getNumItems: async () => 1 }]) {
+    other.audioTracks = [{ clips: { ...indexed, numItems: 0, ...extra } }];
+    assert.match(error(await remove()).message, /count mismatch/);
+  }
+  other.audioTracks = [{ clips: { numItems: 0, getNumItems: async () => 10001 } }];
+  assert.match(error(await remove()).message, /10000/);
+  other.audioTracks = [{ clips: { numItems: 0, getNumItems: async () => undefined } }];
+  error(await remove());
+  const array = [nested];
+  array[Symbol.iterator] = function* () {};
+  other.audioTracks = [{ clips: array }];
+  assert.match(error(await remove()).message, /referenced/);
+  other.audioTracks = [{ clips: indexed }];
+  assert.match(error(await remove()).message, /referenced/);
+  indexed[Symbol.iterator] = function* () { yield nested; };
+  assert.match(error(await remove()).message, /referenced/);
+  indexed[Symbol.iterator] = function* () {};
+  assert.match(error(await remove()).message, /count mismatch/);
+  indexed.numItems = async () => undefined;
+  error(await remove());
+  indexed.numItems = async () => 10001;
+  assert.match(error(await remove()).message, /10000/);
+  const short = { numItems: 2, *[Symbol.iterator]() { yield item; } };
+  root.children = short;
+  assert.match(error(await remove()).message, /count mismatch/);
+  root.children = [item, parent];
+  other.audioTracks = { numTracks: 1, *[Symbol.iterator]() {} };
+  assert.match(error(await remove()).message, /count mismatch/);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual(sequences, [other, target]);
+  assert.deepStrictEqual(root.children, [item, parent]);
+  other.audioTracks = [{ clips: [{}] }];
+  error(await remove());
+  other.audioTracks = [{ clips: new Array(10001).fill(nested) }];
+  assert.match(error(await remove()).message, /10000/);
+  other.audioTracks = [{ getTrackItems: () => { current = { ...project, path: "C:/copy.prproj" }; return []; } }];
+  assert.strictEqual(error(await remove()).code, -32013);
+  current = project;
+  other.audioTracks = [];
+  root.children = [{ ...item, getId: () => "wrong" }];
+  error(await remove());
+  root.children = [item, { ...item }];
+  assert.strictEqual(error(await remove()).code, -32012);
+  root.children = [...new Array(10000).fill({}), item];
+  assert.match(error(await remove()).message, /10000/);
+  root.children = [item, parent];
+  other.audioTracks = [
+    { clips: { numItems: async () => 0, *[Symbol.iterator]() {} } },
+    { clips: { numItems: 0, length: 0 } },
+    { clips: { numItems: 1, length: 1, at: async () => ({ projectItem: parent }) } }
+  ];
+  assert.deepStrictEqual(writes, []);
+
+  assert.strictEqual(result(await open("seq-b")).guid, "seq-b");
+  assert.deepStrictEqual(writes, [["open", target], ["activate", target]]);
+  project.setActiveSequence = () => true;
+  assert.match(error(await open("seq-a")).message, /did not activate/);
+  const realDelete = project.deleteSequence;
+  project.deleteSequence = () => false;
+  error(await remove());
+  project.deleteSequence = () => true;
+  const uncertain = result(await remove());
+  assert.strictEqual(uncertain.deleted, false);
+  assert.strictEqual(uncertain.readbackConfirmed, false);
+  assert.ok(uncertain.hostAccepted && uncertain.readbackWarnings.length);
+  project.deleteSequence = realDelete;
+  const confirmed = result(await remove());
+  assert.ok(confirmed.deleted && confirmed.readbackConfirmed);
+  assert.strictEqual(confirmed.sequence.id, "seq-b");
+  assert.deepStrictEqual(sequences, [other]);
+  assert.deepStrictEqual(writes.filter(([op]) => op === "delete"), [["delete", target]]);
 }
 
 async function testPremiereBatchClipEdits() {

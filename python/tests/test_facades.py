@@ -1952,6 +1952,48 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(ref["parent_sequence_id"], "seq-1")
         self.assertNotIn("sequenceId", ref)
 
+    def test_premiere_sequence_operations(self):
+        from adobe.premiere.session import ProjectProxy, SequenceProxy
+
+        class Client(CapturingClient):
+            methods = {"sequence": ["open"], "project": ["deleteSequence"]}
+
+            def capabilities(self):
+                return [{"capabilities": {"host": "premiere", "namespaces": list(self.methods), "methods": self.methods}}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append((host, namespace, method, list(args), options))
+                return {"id": args[0], "name": "Active"} if method == "open" else {"deleted": True}
+
+        client = Client()
+        session = Premiere(client=client)
+        scope = {"guid": "project", "path": "C:/edits/demo.prproj"}
+        project = ProjectProxy(session, scope)
+        sequence = SequenceProxy(session, {"guid": "seq", "name": "Cut"})
+        self.assertEqual(sequence.open(timeout_ms=5000).name, "Active")
+        self.assertEqual(client.calls[-1][:4], ("premiere", "sequence", "open", ["seq"]))
+        self.assertTrue(client.calls[-1][-1]["modal"])
+        self.assertEqual(client.calls[-1][-1]["timeoutMs"], 5000)
+        self.assertTrue(project.delete_sequence(sequence)["deleted"])
+        project.deleteSequence("seq", timeoutMs=7000)
+        for call in client.calls[1:]:
+            self.assertEqual(call[:4], ("premiere", "project", "deleteSequence", ["seq", scope]))
+        self.assertEqual(client.calls[-1][-1]["timeoutMs"], 7000)
+        no_id = SequenceProxy(session, {"name": "Cut"})
+        with self.assertRaises(ValueError):
+            no_id.open()
+        for bad in [no_id, "", None, True, SequenceProxy(Premiere(client=client), {"id": "seq"})]:
+            with self.assertRaises(ValueError):
+                project.delete_sequence(bad)
+        with self.assertRaises(ValueError):
+            ProjectProxy(session, {}).delete_sequence(sequence)
+        client.methods = {"sequence": [], "project": []}
+        with self.assertRaises(CapabilityError):
+            sequence.open()
+        with self.assertRaises(CapabilityError):
+            project.delete_sequence(sequence)
+        self.assertEqual(len(client.calls), 3)
+
     def test_premiere_batch_clip_edits_facade(self) -> None:
         from adobe.premiere import Premiere
         from adobe.premiere.session import ClipProxy, SequenceProxy
