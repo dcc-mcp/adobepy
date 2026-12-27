@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.19.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.18.0...adobepy-v0.19.0) (2026-12-27)
+
+
+### Features
+
+* **after-effects:** add guarded project edits and save readback ([bcc6624](https://github.com/dcc-mcp/adobepy/commit/bcc662487b6ab1a1bf88c13a11f98439d61cfb5d))
+* **after-effects:** add guarded project edits, media relinking and save verification ([e28ad91](https://github.com/dcc-mcp/adobepy/commit/e28ad919e034ce8bba857d3aaf240a8a92c9ea97))
+* **after-effects:** add property, expression and effect primitives ([fc944a5](https://github.com/dcc-mcp/adobepy/commit/fc944a529c233600d36315112899f7cd554b6a48))
+* **after-effects:** add property, expression and effect primitives ([d5cfaf1](https://github.com/dcc-mcp/adobepy/commit/d5cfaf1af3248c1d810f80178a4af81d867928a3))
+* **after-effects:** inspect fonts and preserve Source Text styling ([90b331e](https://github.com/dcc-mcp/adobepy/commit/90b331eeef4ca56725814d353421d92be7f11e62))
+* **premiere:** move individual media items and remove unused clips ([#163](https://github.com/dcc-mcp/adobepy/issues/163)) ([fa3ad6d](https://github.com/dcc-mcp/adobepy/commit/fa3ad6d90cbc085bc12ffcce4439e042c17123ac)), closes [#155](https://github.com/dcc-mcp/adobepy/issues/155)
+* **premiere:** open and guard deletion of sequences by ID ([#162](https://github.com/dcc-mcp/adobepy/issues/162)) ([d091971](https://github.com/dcc-mcp/adobepy/commit/d091971f8a7530854652e7a830db6a3e0120b2ed)), closes [#154](https://github.com/dcc-mcp/adobepy/issues/154)
+
+
+### Bug Fixes
+
+* **after-effects:** set Source Text colors when fill or stroke is disabled ([2fcdc22](https://github.com/dcc-mcp/adobepy/commit/2fcdc22b0568d6097bdfdf36cfa833b52e7e2d3d))
+
+
+### Documentation
+
+* **after-effects:** resolve current Layer Control target index ([1f32edb](https://github.com/dcc-mcp/adobepy/commit/1f32edbb1fc0c62cd422c59044869a2d5ff352d6))
+
 ## [0.18.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.17.0...adobepy-v0.18.0) (2026-12-25)
 
 
