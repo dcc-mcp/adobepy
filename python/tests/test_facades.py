@@ -1994,6 +1994,51 @@ class FacadeTests(unittest.TestCase):
             project.delete_sequence(sequence)
         self.assertEqual(len(client.calls), 3)
 
+    def test_premiere_media_items(self):
+        from adobe.premiere.session import ProjectItemProxy, ProjectProxy
+
+        class Client(CapturingClient):
+            methods = ["move", "remove"]
+
+            def capabilities(self):
+                return [{"capabilities": {
+                    "host": "premiere", "namespaces": ["projectItem"], "methods": {"projectItem": self.methods}
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append((host, namespace, method, list(args), options))
+                return {"readbackConfirmed": True}
+
+        client = Client()
+        session = Premiere(client=client)
+        scope = {"guid": "project", "path": "C:/demo.prproj"}
+        project = ProjectProxy(session, scope)
+        item = ProjectItemProxy(session, {"id": "clip", "name": "Take"})
+        target = ProjectItemProxy(session, {"id": "dst"})
+        self.assertTrue(project.move_item(item, target)["readbackConfirmed"])
+        project.moveItem("clip", targetBin="dst", timeoutMs=6000)
+        self.assertTrue(project.remove_item(item)["readbackConfirmed"])
+        project.removeItem("clip", timeoutMs=7000)
+        for call in client.calls[:2]:
+            self.assertEqual(call[:4], ("premiere", "projectItem", "move", ["clip", "dst", scope]))
+            self.assertTrue(call[-1]["modal"])
+        for call in client.calls[2:]:
+            self.assertEqual(call[:4], ("premiere", "projectItem", "remove", ["clip", scope]))
+        self.assertEqual(client.calls[1][-1]["timeoutMs"], 6000)
+        self.assertEqual(client.calls[3][-1]["timeoutMs"], 7000)
+        other = ProjectItemProxy(Premiere(client=client), {"id": "clip"})
+        for bad in [None, True, "", ["clip"], other, ProjectItemProxy(session, {"name": "Take"})]:
+            with self.assertRaises(ValueError):
+                project.remove_item(bad)
+            with self.assertRaises(ValueError):
+                project.move_item(item, bad)
+        client.methods = []
+        with self.assertRaises(CapabilityError):
+            project.move_item(item, target)
+        with self.assertRaises(CapabilityError):
+            project.remove_item(item)
+        self.assertEqual(len(client.calls), 4)
+
     def test_premiere_batch_clip_edits_facade(self) -> None:
         from adobe.premiere import Premiere
         from adobe.premiere.session import ClipProxy, SequenceProxy

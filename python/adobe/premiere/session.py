@@ -661,6 +661,51 @@ class ProjectProxy:
     ) -> dict[str, Any]:
         return self.delete_sequence(sequence, timeout_ms=timeoutMs)
 
+    def _media_item_id(self, item: "ProjectItemProxy | str | int") -> str | int:
+        if isinstance(item, ProjectItemProxy):
+            if item._session is not self._session:
+                raise ValueError("Project item belongs to a different session")
+            item = item.id
+        if (isinstance(item, str) and item.strip()) or type(item) is int:
+            return item
+        raise ValueError("A stable project item ID is required")
+
+    def move_item(
+        self, item: "ProjectItemProxy | str | int", target_bin: "ProjectItemProxy | str | int",
+        *, timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Move one media clip into an explicit project bin. Source files are untouched."""
+        source, destination = self._media_item_id(item), self._media_item_id(target_bin)
+        scope = self._edit_scope()
+        self._session.require_method("projectItem", "move")
+        return self._session.invoke(
+            "projectItem", "move", source, destination, scope,
+            options=self._session.modal_options(command_name="Move project item", timeout_ms=timeout_ms),
+        )
+
+    def moveItem(
+        self, item: "ProjectItemProxy | str | int", targetBin: "ProjectItemProxy | str | int",
+        *, timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.move_item(item, targetBin, timeout_ms=timeoutMs)
+
+    def remove_item(
+        self, item: "ProjectItemProxy | str | int", *, timeout_ms: int | None = None
+    ) -> dict[str, Any]:
+        """Remove one unused media clip from the project only. Inspect readbackConfirmed."""
+        source = self._media_item_id(item)
+        scope = self._edit_scope()
+        self._session.require_method("projectItem", "remove")
+        return self._session.invoke(
+            "projectItem", "remove", source, scope,
+            options=self._session.modal_options(command_name="Remove project item", timeout_ms=timeout_ms),
+        )
+
+    def removeItem(
+        self, item: "ProjectItemProxy | str | int", *, timeoutMs: int | None = None
+    ) -> dict[str, Any]:
+        return self.remove_item(item, timeout_ms=timeoutMs)
+
     def get_sequence(self, id_or_name: Any) -> "SequenceProxy | None":
         if not _is_sequence_lookup_value(id_or_name):
             return None

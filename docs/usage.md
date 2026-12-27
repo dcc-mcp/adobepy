@@ -302,6 +302,16 @@ iterators that disagree with a declared collection count.
 Avoid concurrent manual edits during the scan. If the host accepted a delete
 but `readbackConfirmed` is false, inspect the project before retrying.
 
+Use `project.move_item(media, target_bin)` (`moveItem`) to move one media
+clip, including a clip in use, to a different bin. Pass the root item explicitly
+to move to the root. `project.remove_item(media)` (`removeItem`) removes one
+unused clip from the project only. Neither operation modifies files on disk.
+Pass project item proxies or stable IDs. Bins, sequences, merged or multicam
+clips and items without a media path cannot be edited. Removal checks audio
+and video references across all sequences with the scan limits above. Avoid
+concurrent edits. Inspect `readbackConfirmed` and any `readbackWarnings` before
+retrying a transaction.
+
 Timeline edits use Premiere's `SequenceEditor`, `TickTime`, and undoable project
 transactions. Use `adobe.raw.RawSession("premiere").eval_js(...)` for long-tail
 host APIs that have not yet earned a typed facade method.

@@ -49,7 +49,9 @@
         {"name": "getChildren", "returns": "list[ProjectItem]"},
         {"name": "getSelected", "returns": "list[ProjectItem]"},
         {"name": "findByMediaPath", "returns": "list[ProjectItem]"},
-        {"name": "changeMediaPath", "returns": "dict", "mutates": true, "modal": true}
+        {"name": "changeMediaPath", "returns": "dict", "mutates": true, "modal": true},
+        {"name": "move", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "remove", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}
       ]
     },
     {"name": "bin", "methods": [{"name": "create", "returns": "ProjectItem", "mutates": true, "modal": true}]},
@@ -109,6 +111,8 @@
       ],
       "methods": [
         {"name": "deleteSequence", "returns": "dict", "source": "project.deleteSequence"},
+        {"name": "moveItem", "returns": "dict", "source": "projectItem.move"},
+        {"name": "removeItem", "returns": "dict", "source": "projectItem.remove"},
         {"name": "getSequence", "returns": "Sequence | None"},
         {"name": "importFiles", "returns": "list[ProjectItem]"},
         {"name": "changeMediaPath", "returns": "dict"}

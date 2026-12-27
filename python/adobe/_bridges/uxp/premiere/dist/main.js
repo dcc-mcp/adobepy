@@ -542,7 +542,7 @@
           ],
           track: ["getClips"],
           clip: ["getSelected", "setRange", "move", "clone", "remove", "edit"],
-          projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath"],
+          projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath", "move", "remove"],
           bin: ["create"],
           marker: ["getMarkers", "create"],
           encoder: ["getManager", "getPresets", "getExportFileExtension", "encodeFile", "encodeProjectItem", "exportSequence"],
@@ -589,6 +589,8 @@
       if (request.namespace === "projectItem" && request.method === "getSelected") return selectedProjectItems();
       if (request.namespace === "projectItem" && request.method === "findByMediaPath") return projectItemsByMediaPath(request);
       if (request.namespace === "projectItem" && request.method === "changeMediaPath") return changeProjectItemMediaPath(request);
+      if (request.namespace === "projectItem" && request.method === "move") return editMediaItem(request, true);
+      if (request.namespace === "projectItem" && request.method === "remove") return editMediaItem(request, false);
       if (request.namespace === "bin" && request.method === "create") return createBin(request);
       if (request.namespace === "marker" && request.method === "getMarkers") return sequenceMarkers(await requireSequence(request.args?.[0]));
       if (request.namespace === "marker" && request.method === "create") return createMarker(request);
@@ -742,6 +744,7 @@
     if (!guid && !path || guid !== void 0 && (!guid || guid !== actual.guid) || path !== void 0 && (!actual.path || !sameExpectedProjectPath(path, actual.path))) {
       throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Premiere project GUID or path does not match");
     }
+    return actual;
   }
   async function sequenceIndex(project, read = collectionItems) {
     const result = /* @__PURE__ */ new Map();
@@ -3414,6 +3417,73 @@
     if (directFind) return serializeProjectItems(await collectionItems(await maybePromise(directFind.call(root, matchString, ignoreSubclips))));
     if (ignoreSubclips) unavailable("Premiere media path search excluding subclips");
     return serializeProjectItems(await findProjectItemsMatchingMediaPath(root, matchString));
+  }
+  async function editMediaItem(request, move) {
+    return withProjectEditLock(request, async (project, checkDeadline) => {
+      const id = editId(request.args?.[0]);
+      const destination = move ? editId(request.args?.[1]) : void 0;
+      const scope = request.args?.[move ? 2 : 1];
+      await checkProjectScope(project, scope);
+      const items = await projectItemIndex(project, scanCollection);
+      const source = items.get(id);
+      if (!source?.parent) unavailable("Premiere non-root project item");
+      const { item, parent } = source;
+      const clip = await castProjectItem(item, "ClipProjectItem");
+      const direct = await readValue(item, "getMediaFilePath", "mediaPath");
+      const mediaPath = direct === void 0 ? await readValue(clip, "getMediaFilePath") : direct;
+      if (!clip || await castProjectItem(item, "FolderItem") || await readValue(clip, "isSequence") !== false || await readValue(clip, "isMulticamClip") !== false || await readValue(clip, "isMergedClip") !== false || typeof mediaPath !== "string" || !mediaPath.trim()) {
+        unavailable("Premiere ordinary file-backed media clip");
+      }
+      const folder = await castProjectItem(parent, "FolderItem");
+      const parentId = editId(await projectItemId(parent));
+      const action = move ? "createMoveItemAction" : "createRemoveItemAction";
+      const create = property(folder, action);
+      if (!create) unavailable(`Premiere FolderItem.${action}`);
+      let target;
+      if (destination !== void 0) {
+        target = await castProjectItem(items.get(destination)?.item, "FolderItem");
+        if (!target || destination === parentId) unavailable("Premiere different destination bin");
+      } else {
+        const sequences = await sequenceIndex(project, scanCollection);
+        await requireUnusedItem(sequences, items, id);
+        const current = await sequenceIndex(project, scanCollection);
+        if (current.size !== sequences.size || [...sequences.keys()].some((key) => !current.has(key))) {
+          throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_STALE, "Premiere sequences changed during reference scan");
+        }
+      }
+      const currentParent = await readValue(item, "getParentBin");
+      if (editId(await projectItemId(currentParent)) !== parentId || editId(await projectItemId(item)) !== id) {
+        throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_STALE, "Premiere media item or parent changed");
+      }
+      const identity = await checkProjectScope(project, scope);
+      const createAction = () => move ? create.call(folder, item, target) : create.call(folder, item);
+      await executeProjectActions(project, [createAction], move ? "Move project item" : "Remove project item", () => {
+        const active = syncActiveProject();
+        if (!active.ok && active.kind !== "promise" || active.ok && syncProjectIdentityCompare(active.value, identity) !== "matched") {
+          throw new BridgeRpcError(ERROR_CODES.ERROR_IDENTITY_MISMATCH, "Premiere project changed before transaction");
+        }
+        checkDeadline();
+      });
+      const result = { projectItemId: id, previousParentId: parentId, targetBinId: destination };
+      try {
+        const after = await projectItemIndex(project, scanCollection);
+        const entry = after.get(id);
+        const confirmed = move ? entry && editId(await projectItemId(entry.parent)) === destination : !entry;
+        await checkProjectScope(project, scope);
+        if (!confirmed || after.size !== items.size - (move ? 0 : 1) || [...after.keys()].some((key) => !items.has(key))) {
+          throw new Error("Unexpected project tree after media edit");
+        }
+        return { ...result, [move ? "moved" : "removed"]: true, readbackConfirmed: true };
+      } catch (error) {
+        return {
+          ...result,
+          [move ? "moved" : "removed"]: false,
+          editCommitted: true,
+          readbackConfirmed: false,
+          readbackWarnings: [errorMessage(error)]
+        };
+      }
+    });
   }
   async function createBin(request) {
     const project = await activeProject();
