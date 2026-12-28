@@ -291,6 +291,19 @@ sequence.overwrite_project_item(media, time=3.5, video_track=0, audio_track=0)
 project.save_as("C:/projects/dcc-mcp-intro.prproj")
 ```
 
+Use a fresh audio track or clip snapshot from the selected sequence. Both
+operations require a matching project and bridge, and accept only booleans.
+`project.set_audio_track_mute(sequence, track, muted=True)` calls
+`AudioTrack.setMute` directly. No transaction or Undo is promised.
+`project.set_audio_clip_enabled(sequence, clip, enabled=False)` disables the
+clip with one `createSetDisabledAction` transaction. Use the opposite boolean
+to restore either state. Avoid concurrent timeline changes.
+`before` and `after` use the requested property (muted or enabled).
+Check `readbackConfirmed` first. When true, `changed=False` means the state
+already matched and no native write was needed. If confirmation fails,
+`changed` reports the observed difference or `None` when readback was lost.
+On an error or unconfirmed result, inspect the project before another edit.
+
 Use `sequence.open()` to activate a sequence and read back the active sequence.
 `project.delete_sequence(sequence)` (alias `deleteSequence`) takes a sequence
 proxy or its stable ID. Select by ID from `project.sequences` when names repeat.

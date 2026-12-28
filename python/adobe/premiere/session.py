@@ -709,6 +709,65 @@ class ProjectProxy:
     ) -> dict[str, Any]:
         return self.delete_sequence(sequence, timeout_ms=timeoutMs)
 
+    def set_audio_track_mute(
+        self, sequence: "SequenceProxy | str | int", track: "TrackProxy", muted: bool, *, timeout_ms: int | None = None
+    ) -> dict[str, Any]:
+        """Set an audio track's mute state directly. The host offers no Undo guarantee."""
+        if not isinstance(muted, bool):
+            raise TypeError("muted must be a boolean")
+        if isinstance(sequence, SequenceProxy) and sequence._session is not self._session:
+            raise ValueError("Sequence belongs to a different session")
+        key = _sequence_edit_id(sequence)
+        if (
+            not isinstance(track, TrackProxy) or track._session is not self._session
+            or track._media_type != "audio" or track.media_type != "audio"
+        ):
+            raise ValueError("An audio track from this session is required")
+        if not _sequence_value_matches(key, track._sequence_id):
+            raise ValueError("Audio track belongs to a different sequence")
+        index = track._payload.get("index")
+        valid_id = type(track.id) is int or (isinstance(track.id, str) and track.id.strip())
+        if type(index) is not int or index < 0 or not valid_id:
+            raise ValueError("Audio track ID and index are required")
+        ref = {"id": track.id, "index": index, "mediaType": "audio"}
+        scope = self._edit_scope()
+        self._session.require_method("track", "setMute")
+        return self._session.invoke(
+            "track", "setMute", key, ref, muted, scope,
+            options=self._session.modal_options(command_name="Set audio track mute", timeout_ms=timeout_ms),
+        )
+
+    def setAudioTrackMute(
+        self, sequence: "SequenceProxy | str | int", track: "TrackProxy", muted: bool, *, timeoutMs: int | None = None
+    ) -> dict[str, Any]:
+        return self.set_audio_track_mute(sequence, track, muted, timeout_ms=timeoutMs)
+
+    def set_audio_clip_enabled(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", enabled: bool, *, timeout_ms: int | None = None
+    ) -> dict[str, Any]:
+        """Enable or disable an audio clip in one transaction. Inspect readbackConfirmed before further edits."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a boolean")
+        if isinstance(sequence, SequenceProxy) and sequence._session is not self._session:
+            raise ValueError("Sequence belongs to a different session")
+        key = _sequence_edit_id(sequence)
+        if not isinstance(clip, ClipProxy):
+            raise ValueError("An audio clip snapshot is required")
+        ref = _clip_reference(clip)
+        if ref.get("mediaType", ref.get("media_type", "audio")) != "audio":
+            raise ValueError("An audio clip is required")
+        scope = self._edit_scope()
+        self._session.require_method("clip", "setEnabled")
+        return self._session.invoke(
+            "clip", "setEnabled", key, ref, enabled, scope,
+            options=self._session.modal_options(command_name="Set audio clip enabled", timeout_ms=timeout_ms),
+        )
+
+    def setAudioClipEnabled(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", enabled: bool, *, timeoutMs: int | None = None
+    ) -> dict[str, Any]:
+        return self.set_audio_clip_enabled(sequence, clip, enabled, timeout_ms=timeoutMs)
+
     def _media_item_id(self, item: "ProjectItemProxy | str | int") -> str | int:
         if isinstance(item, ProjectItemProxy):
             if item._session is not self._session:
