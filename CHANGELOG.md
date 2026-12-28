@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.19.0...adobepy-v0.20.0) (2026-12-28)
+
+
+### Features
+
+* **premiere:** move clips between existing tracks in one transaction ([7d77361](https://github.com/dcc-mcp/adobepy/commit/7d773612952f2d8e56eca58a62b71c74c0464b9d))
+
 ## [0.19.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.18.0...adobepy-v0.19.0) (2026-12-27)
 
 
