@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.1](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.20.0...adobepy-v0.20.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **premiere:** use native sequence export contract and accurate acknowledgment ([#167](https://github.com/dcc-mcp/adobepy/issues/167)) ([591453a](https://github.com/dcc-mcp/adobepy/commit/591453a57d888f9c2f11549a2438eb1d9cd4ba8f))
+
 ## [0.20.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.19.0...adobepy-v0.20.0) (2026-12-28)
 
 
