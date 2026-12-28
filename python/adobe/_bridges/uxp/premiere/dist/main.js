@@ -4046,6 +4046,7 @@
     const exportSequenceMethod = property(manager, "exportSequence");
     if (!exportSequenceMethod) unavailable("Premiere EncoderManager.exportSequence");
     const exportType = resolveExportType(property(payload, "exportType") ?? property(payload, "export_type"));
+    const immediate = exportType !== void 0 && exportType === property(premiereExportTypes(), "IMMEDIATELY");
     const result = await maybePromise(
       exportSequenceMethod.call(
         manager,
@@ -4053,12 +4054,21 @@
         exportType,
         outputPath,
         presetPath,
-        booleanValue(property(payload, "exportFull") ?? property(payload, "export_full")) ?? true,
-        booleanValue(property(payload, "removeUponCompletion") ?? property(payload, "removeOnCompletion") ?? property(payload, "remove_on_completion")) ?? true,
-        booleanValue(property(payload, "startQueueImmediately") ?? property(payload, "start_queue_immediately")) ?? true
+        booleanValue(property(payload, "exportFull") ?? property(payload, "export_full")) ?? true
       )
     );
-    return serializeExportJob(result, { ...payload, outputPath, presetPath, exportType: exportTypeName(exportType) }, "exportSequence", sequence);
+    const receipt = await serializeExportJob(result, {
+      ...payload,
+      outputPath,
+      presetPath,
+      exportType: exportTypeName(exportType),
+      removeUponCompletion: void 0,
+      removeOnCompletion: void 0,
+      remove_on_completion: void 0
+    }, "exportSequence", sequence);
+    receipt.started = typeof result === "boolean" ? result : void 0;
+    receipt.status = result === true ? immediate ? "accepted" : "queued" : result === false ? "failed" : "unknown";
+    return receipt;
   }
   var exportFrameCounter = 0;
   async function exportFrame(request) {
@@ -4346,11 +4356,15 @@
   function optionalPath(value) {
     return asString(value);
   }
+  function premiereExportTypes() {
+    const premiere = premiereModule();
+    return property(property(premiere, "Constants") ?? property(premiere, "constants"), "ExportType");
+  }
   function resolveExportType(value) {
-    if (value === void 0 || value === null) return value;
+    if (value === void 0 || value === null || typeof value === "number") return value;
     const name = asString(value);
+    const exportTypes = premiereExportTypes();
     if (!name) return value;
-    const exportTypes = property(property(premiereModule(), "constants"), "ExportType");
     return property(exportTypes, name) ?? property(exportTypes, name.toUpperCase()) ?? value;
   }
   function exportTypeName(value) {

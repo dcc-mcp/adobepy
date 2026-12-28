@@ -353,6 +353,13 @@ class PremiereEncoder:
         command_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> "ExportJob":
+        """Request a sequence export using Adobe's native five-argument API.
+
+        remove_on_completion and start_queue_immediately are retained for
+        caller compatibility; Adobe only supports those controls for encoding
+        files/project items, not sequence exports. A Boolean ACK does not
+        prove render completion.
+        """
         payload = _export_payload(
             options,
             sequence=_sequence_key(sequence),
