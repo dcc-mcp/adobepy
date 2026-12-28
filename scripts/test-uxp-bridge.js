@@ -868,9 +868,12 @@ async function testPremiereBridge() {
       events.push({ kind: "encoder.encodeProjectItem", projectItem: projectItem.id, outputPath, presetPath, workArea, removeUponCompletion, startQueueImmediately });
       return { jobId: "job-item", status: "queued" };
     },
-    exportSequence(sequenceToExport, exportType, outputPath, presetPath, exportFull, removeUponCompletion, startQueueImmediately) {
-      events.push({ kind: "encoder.exportSequence", sequence: sequenceToExport.id, exportType, outputPath, presetPath, exportFull, removeUponCompletion, startQueueImmediately });
-      return { jobId: "job-sequence", status: "queued" };
+    exportSequence(sequenceToExport, exportType, outputPath, presetPath, exportFull) {
+      // Adobe's public sequence export returns a Boolean, not an AME job ID.
+      assert.strictEqual(arguments.length, 5);
+      assert.ok([0, 1, 2].includes(exportType), "must pass the host enum value, not a free-form string");
+      events.push({ kind: "encoder.exportSequence", sequence: sequenceToExport.id, exportType, outputPath, presetPath, exportFull });
+      return !outputPath.endsWith("declined.mp4");
     }
   };
   const exporter = {
@@ -903,13 +906,6 @@ async function testPremiereBridge() {
           return this;
         }
       },
-      constants: {
-        ExportType: {
-          IMMEDIATELY: "IMMEDIATELY",
-          QUEUE_TO_AME: "QUEUE_TO_AME",
-          QUEUE_TO_APP: "QUEUE_TO_APP"
-        }
-      },
       EncoderManager: {
         getManager() {
           return encoderManager;
@@ -921,7 +917,10 @@ async function testPremiereBridge() {
       },
       Exporter: exporter,
       ClipProjectItem: { cast: (item) => item.typename === "ClipProjectItem" ? item : undefined },
-      Constants: { MediaType: { VIDEO: "VIDEO", AUDIO: "AUDIO" } },
+      Constants: {
+        MediaType: { VIDEO: "VIDEO", AUDIO: "AUDIO" },
+        ExportType: { QUEUE_TO_AME: 0, QUEUE_TO_APP: 1, IMMEDIATELY: 2 }
+      },
       TickTime: tickTimeMock,
       SequenceEditor: {
         getEditor(sequenceToEdit) {
@@ -1927,7 +1926,19 @@ async function testPremiereBridge() {
   const itemJob = result(await rpc(env, "premiere", "encoder", "encodeProjectItem", [{ projectItemId: "media-1", outputPath: "C:/out/shot.mp4", presetPath: "C:/presets/h264.epr" }]));
   assert.strictEqual(itemJob.sourceName, "shot.mov");
   const sequenceJob = result(await rpc(env, "premiere", "encoder", "exportSequence", [{ sequence: "seq-1", outputPath: "C:/out/main.mp4", presetPath: "C:/presets/h264.epr", exportType: "QUEUE_TO_AME" }]));
-  assert.strictEqual(sequenceJob.exportType, "QUEUE_TO_AME");
+  assert.strictEqual(sequenceJob.exportType, "0");
+  assert.strictEqual(sequenceJob.status, "queued");
+  assert.strictEqual(sequenceJob.started, true);
+  assert.strictEqual(sequenceJob.jobId, undefined);
+  assert.strictEqual(sequenceJob.removeUponCompletion, undefined);
+  const directJob = result(await rpc(env, "premiere", "encoder", "exportSequence", [{ sequence:"seq-1", outputPath:"C:/out/direct.mp4", presetPath:"C:/presets/h264.epr", exportType:"IMMEDIATELY" }]));
+  assert.strictEqual(directJob.exportType, "2");
+  assert.strictEqual(directJob.status, "accepted");
+  assert.strictEqual(directJob.started, true);
+  const rejectedJob = result(await rpc(env, "premiere", "encoder", "exportSequence", [{ sequence:"seq-1", outputPath:"C:/out/declined.mp4", presetPath:"C:/presets/h264.epr", exportType:"IMMEDIATELY", startQueueImmediately:false, removeUponCompletion:false }]));
+  assert.strictEqual(rejectedJob.status, "failed");
+  assert.strictEqual(rejectedJob.started, false);
+  assert.strictEqual(rejectedJob.removeUponCompletion, undefined);
   const frameJob = result(await rpc(env, "premiere", "export", "exportFrame", [{ sequence: "seq-1", outputPath: "C:/out/frame.png", time: 42, width: 1920, height: 1080 }]));
   assert.strictEqual(frameJob.status, "exported");
   assert.strictEqual(error(await rpc(env, "premiere", "encoder", "encodeFile", [{ sourcePath: "C:/media/source.mov" }])).code, -32004);
@@ -1949,7 +1960,7 @@ async function testPremiereBridge() {
   assert.ok(events.some((event) => event.kind === "encoder.extension" && event.presetPath === "C:/presets/h264.epr"));
   assert.ok(events.some((event) => event.kind === "encoder.encodeFile" && event.workArea === 0 && event.removeUponCompletion === false));
   assert.ok(events.some((event) => event.kind === "encoder.encodeProjectItem" && event.projectItem === "media-1"));
-  assert.ok(events.some((event) => event.kind === "encoder.exportSequence" && event.exportType === "QUEUE_TO_AME"));
+  assert.ok(events.some((event) => event.kind === "encoder.exportSequence" && event.exportType === 0));
   assert.ok(events.some((event) => event.kind === "export.frame" && event.filename === "frame.png" && event.filepath === "C:\\out"));
 
   const unavailableEnv = await loadBundle("bridges/uxp/premiere/dist/main.js", {

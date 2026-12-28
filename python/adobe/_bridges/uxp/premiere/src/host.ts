@@ -4018,6 +4018,8 @@ async function exportSequence(request: RpcRequest) {
   const exportSequenceMethod = property<Callable>(manager, "exportSequence");
   if (!exportSequenceMethod) unavailable("Premiere EncoderManager.exportSequence");
   const exportType = resolveExportType(property(payload, "exportType") ?? property(payload, "export_type"));
+  // Adobe's sequence export accepts five parameters. The two queue-control flags belong to encodeFile/encodeProjectItem.
+  const immediate = exportType !== undefined && exportType === property(premiereExportTypes(), "IMMEDIATELY");
   const result = await maybePromise(
     exportSequenceMethod.call(
       manager,
@@ -4025,12 +4027,16 @@ async function exportSequence(request: RpcRequest) {
       exportType,
       outputPath,
       presetPath,
-      booleanValue(property(payload, "exportFull") ?? property(payload, "export_full")) ?? true,
-      booleanValue(property(payload, "removeUponCompletion") ?? property(payload, "removeOnCompletion") ?? property(payload, "remove_on_completion")) ?? true,
-      booleanValue(property(payload, "startQueueImmediately") ?? property(payload, "start_queue_immediately")) ?? true
+      booleanValue(property(payload, "exportFull") ?? property(payload, "export_full")) ?? true
     )
   );
-  return serializeExportJob(result, { ...payload, outputPath, presetPath, exportType: exportTypeName(exportType) }, "exportSequence", sequence);
+  const receipt = await serializeExportJob(result, {
+    ...payload, outputPath, presetPath, exportType: exportTypeName(exportType),
+    removeUponCompletion: undefined, removeOnCompletion: undefined, remove_on_completion: undefined
+  }, "exportSequence", sequence);
+  // Boolean success is an acknowledgment, not proof that a direct export has finished writing.
+  if (immediate && result === true) receipt.status = "accepted";
+  return receipt;
 }
 
 let exportFrameCounter = 0;
@@ -4371,11 +4377,16 @@ function optionalPath(value: unknown): string | undefined {
   return asString(value);
 }
 
+function premiereExportTypes() {
+  const premiere = premiereModule();
+  return property(property(premiere, "Constants") ?? property(premiere, "constants"), "ExportType");
+}
+
 function resolveExportType(value: unknown): unknown {
-  if (value === undefined || value === null) return value;
+  if (value === undefined || value === null || typeof value === "number") return value;
   const name = asString(value);
+  const exportTypes = premiereExportTypes();
   if (!name) return value;
-  const exportTypes = property(property(premiereModule(), "constants"), "ExportType");
   return property(exportTypes, name) ?? property(exportTypes, name.toUpperCase()) ?? value;
 }
 
