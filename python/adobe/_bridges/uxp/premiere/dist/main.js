@@ -4066,7 +4066,8 @@
       removeOnCompletion: void 0,
       remove_on_completion: void 0
     }, "exportSequence", sequence);
-    if (immediate && result === true) receipt.status = "accepted";
+    receipt.started = typeof result === "boolean" ? result : void 0;
+    receipt.status = result === true ? immediate ? "accepted" : "queued" : result === false ? "failed" : "unknown";
     return receipt;
   }
   var exportFrameCounter = 0;

@@ -4034,8 +4034,9 @@ async function exportSequence(request: RpcRequest) {
     ...payload, outputPath, presetPath, exportType: exportTypeName(exportType),
     removeUponCompletion: undefined, removeOnCompletion: undefined, remove_on_completion: undefined
   }, "exportSequence", sequence);
-  // Boolean success is an acknowledgment, not proof that a direct export has finished writing.
-  if (immediate && result === true) receipt.status = "accepted";
+  // Sequence export returns a Boolean acknowledgment, not a completed file or a job ID.
+  receipt.started = typeof result === "boolean" ? result : undefined;
+  receipt.status = result === true ? (immediate ? "accepted" : "queued") : result === false ? "failed" : "unknown";
   return receipt;
 }
 

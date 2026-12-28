@@ -873,6 +873,7 @@ async function testPremiereBridge() {
       assert.strictEqual(arguments.length, 5);
       assert.ok([0, 1, 2].includes(exportType), "must pass the host enum value, not a free-form string");
       events.push({ kind: "encoder.exportSequence", sequence: sequenceToExport.id, exportType, outputPath, presetPath, exportFull });
+      if (outputPath.endsWith("unknown.mp4")) return undefined;
       return !outputPath.endsWith("declined.mp4");
     }
   };
@@ -1939,6 +1940,15 @@ async function testPremiereBridge() {
   assert.strictEqual(rejectedJob.status, "failed");
   assert.strictEqual(rejectedJob.started, false);
   assert.strictEqual(rejectedJob.removeUponCompletion, undefined);
+  const unknownDirectJob = result(await rpc(env, "premiere", "encoder", "exportSequence", [{ sequence:"seq-1", outputPath:"C:/out/unknown.mp4", presetPath:"C:/presets/h264.epr", exportType:"IMMEDIATELY" }]));
+  assert.strictEqual(unknownDirectJob.status, "unknown");
+  assert.strictEqual(unknownDirectJob.started, undefined);
+  const unknownQueueJob = result(await rpc(env, "premiere", "encoder", "exportSequence", [{ sequence:"seq-1", outputPath:"C:/out/unknown.mp4", presetPath:"C:/presets/h264.epr", exportType:"QUEUE_TO_AME" }]));
+  assert.strictEqual(unknownQueueJob.status, "unknown");
+  assert.strictEqual(unknownQueueJob.started, undefined);
+  const rejectedQueueJob = result(await rpc(env, "premiere", "encoder", "exportSequence", [{ sequence:"seq-1", outputPath:"C:/out/declined.mp4", presetPath:"C:/presets/h264.epr", exportType:"QUEUE_TO_AME" }]));
+  assert.strictEqual(rejectedQueueJob.status, "failed");
+  assert.strictEqual(rejectedQueueJob.started, false);
   const frameJob = result(await rpc(env, "premiere", "export", "exportFrame", [{ sequence: "seq-1", outputPath: "C:/out/frame.png", time: 42, width: 1920, height: 1080 }]));
   assert.strictEqual(frameJob.status, "exported");
   assert.strictEqual(error(await rpc(env, "premiere", "encoder", "encodeFile", [{ sourcePath: "C:/media/source.mov" }])).code, -32004);
