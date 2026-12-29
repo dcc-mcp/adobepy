@@ -622,6 +622,134 @@ async function testInDesignBridge() {
   assert.ok(events.some((event) => event.kind === "document.packageForPrint" && event.copyingFonts === true));
 }
 
+async function testPremiereAudioSwitches() {
+  const writes = [];
+  let transactions = 0;
+  const makeClip = (id) => ({
+    projectItem: { id }, start: { seconds: 0 }, end: { seconds: 1 }, inPoint: { seconds: 0 }, outPoint: { seconds: 1 },
+    disabled: false,
+    async isDisabled() { return this.disabled; },
+    createSetDisabledAction(value) {
+      writes.push([id, value]);
+      return () => { this.disabled = value; };
+    }
+  });
+  const makeTrack = (id, index, clips) => ({
+    id, clips, muted: false, async getIndex() { return index; }, async isMuted() { return this.muted; },
+    async setMute(value) { writes.push([id, value]); this.muted = value; return true; }
+  });
+  const clip = makeClip("audio");
+  const audio = makeTrack(2, 0, [clip, makeClip("other")]);
+  const other = makeTrack(3, 1, [makeClip("other-track")]);
+  const video = makeTrack(2, 0, [makeClip("video")]);
+  const sequence = { guid: "seq", audioTracks: [audio, other], videoTracks: [video] };
+  const scope = { guid: "project", path: "C:/audio.prproj" };
+  const project = {
+    ...scope, getSequences: async () => [sequence],
+    lockedAccess(fn) { fn(); },
+    executeTransaction(fn) {
+      transactions++;
+      const actions = [];
+      fn({ addAction(action) { actions.push(action); return true; } });
+      assert.strictEqual(actions.length, 1);
+      actions[0]();
+      return true;
+    }
+  };
+  const env = await loadBundle("bridges/uxp/premiere/dist/main.js", {
+    premierepro: { version: "25.6.3", Project: { getActiveProject: async () => project } }
+  });
+  const track = result(await rpc(env, "premiere", "sequence", "getAudioTracks", ["seq"]))[0];
+  const snapshot = result(await rpc(env, "premiere", "track", "getClips", ["seq", "audio", 2]))[0];
+  const videoRef = result(await rpc(env, "premiere", "track", "getClips", ["seq", "video", 2]))[0];
+  const mute = (value, ref = track, guard = scope) => rpc(env, "premiere", "track", "setMute", ["seq", ref, value, guard]);
+  const enable = (value, ref = snapshot, guard = scope) => rpc(env, "premiere", "clip", "setEnabled", ["seq", ref, value, guard]);
+  for (const invalid of ["false", 0, null]) {
+    error(await mute(invalid));
+    error(await enable(invalid));
+  }
+  error(await mute(true, { ...track, index: 1 }));
+  error(await mute(true, { ...track, mediaType: "video" }));
+  error(await enable(false, videoRef));
+  error(await enable(false, { ...snapshot, outPoint: { seconds: 2 } }));
+  error(await mute(true, track, { guid: "another" }));
+  error(await enable(false, snapshot, { path: "C:/another.prproj" }));
+  audio.locked = true;
+  error(await mute(true));
+  error(await enable(false));
+  delete audio.locked;
+  const { setMute, isMuted } = audio;
+  const { createSetDisabledAction, isDisabled } = clip;
+  audio.isMuted = () => "false";
+  clip.isDisabled = () => 0;
+  error(await mute(true));
+  error(await enable(false));
+  Object.assign(audio, { isMuted, setMute: undefined });
+  Object.assign(clip, { isDisabled, createSetDisabledAction: undefined });
+  error(await mute(true));
+  error(await enable(false));
+  audio.setMute = setMute;
+  clip.createSetDisabledAction = createSetDisabledAction;
+  assert.deepStrictEqual(writes, []);
+  assert.strictEqual(transactions, 0);
+
+  for (const value of [true, false]) {
+    assert.deepStrictEqual(result(await mute(value)), {
+      trackIndex: 0, before: !value, after: value, nativeResult: true, changed: true, readbackConfirmed: true
+    });
+    assert.strictEqual(audio.muted, value);
+    assert.deepStrictEqual(result(await mute(value)), {
+      trackIndex: 0, before: value, after: value, nativeResult: null, changed: false, readbackConfirmed: true
+    });
+    assert.deepStrictEqual(result(await enable(!value)), {
+      trackIndex: 0, before: value, after: !value, committed: true, editCommitted: true, changed: true, readbackConfirmed: true
+    });
+    assert.strictEqual(clip.disabled, value);
+    assert.deepStrictEqual(result(await enable(!value)), {
+      trackIndex: 0, before: !value, after: !value, committed: false, editCommitted: false, changed: false, readbackConfirmed: true
+    });
+    assert.deepStrictEqual([other.muted, video.muted, other.clips[0].disabled, video.clips[0].disabled, audio.clips[1].disabled],
+      [false, false, false, false, false]);
+  }
+  assert.deepStrictEqual(writes, [[2, true], ["audio", true], [2, false], ["audio", false]]);
+  assert.strictEqual(transactions, 2);
+
+  let calls = 0;
+  for (const receipt of [false, undefined, true]) {
+    audio.setMute = () => { calls++; return receipt; };
+    const rejected = result(await mute(true));
+    assert.strictEqual(rejected.readbackConfirmed, false);
+    assert.strictEqual(rejected.changed, false);
+  }
+  audio.setMute = () => { calls++; throw new Error("lost reply"); };
+  error(await mute(true));
+  assert.strictEqual(calls, 4);
+  audio.setMute = value => { audio.muted = value; return false; };
+  const refused = result(await mute(true));
+  assert.strictEqual(refused.changed, true);
+  assert.strictEqual(refused.nativeResult, false);
+  assert.strictEqual(refused.readbackConfirmed, false);
+  audio.setMute = value => { audio.muted = value; audio.id = 42; return true; };
+  const lost = result(await mute(false));
+  assert.strictEqual(lost.after, null);
+  assert.strictEqual(lost.changed, null);
+  assert.strictEqual(lost.readbackConfirmed, false);
+  audio.id = 2;
+  clip.createSetDisabledAction = () => () => {};
+  const unconfirmed = result(await enable(false));
+  assert.strictEqual(unconfirmed.readbackConfirmed, false);
+  assert.strictEqual(unconfirmed.committed, true);
+  assert.strictEqual(unconfirmed.changed, false);
+  assert.strictEqual(transactions, 3);
+  for (const receipt of [false, undefined, true]) {
+    project.executeTransaction = () => { transactions++; return receipt; };
+    error(await enable(false));
+  }
+  project.executeTransaction = () => { transactions++; throw new Error("lost reply"); };
+  error(await enable(false));
+  assert.strictEqual(transactions, 7);
+}
+
 async function testPremiereBridge() {
   const events = [];
   const videoClip = {
@@ -4159,6 +4287,7 @@ async function main() {
   await testPhotoshopBridge();
   await testInDesignBridge();
   await testPremiereBridge();
+  await testPremiereAudioSwitches();
   await testPremiereClipEdits();
   await testPremiereSequenceOps();
   await testPremiereMediaItems();

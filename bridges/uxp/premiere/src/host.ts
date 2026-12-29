@@ -85,8 +85,8 @@ export const premiereAdapter: HostAdapter = {
           "insertProjectItemWithOptions",
           "overwriteProjectItemWithOptions"
         ],
-        track: ["getClips"],
-        clip: ["getSelected", "setRange", "move", "clone", "remove", "edit"],
+        track: ["getClips", "setMute"],
+        clip: ["getSelected", "setRange", "move", "clone", "remove", "edit", "setEnabled"],
         effect: ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
         projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath", "move", "remove"],
         bin: ["create"],
@@ -124,6 +124,8 @@ export const premiereAdapter: HostAdapter = {
     if (request.namespace === "sequence" && (request.method === "overwriteProjectItem" || request.method === "overwriteProjectItemWithOptions")) {
       return editProjectItem(request, true);
     }
+    if (request.namespace === "track" && request.method === "setMute") return setAudioTrackMute(request);
+    if (request.namespace === "clip" && request.method === "setEnabled") return setAudioClipEnabled(request);
     if (request.namespace === "track" && request.method === "getClips") return trackClips(request);
     if (request.namespace === "clip" && request.method === "getSelected") return selectedClips(await requireSequence(request.args?.[0]));
     if (request.namespace === "clip" && request.method === "setRange") return setClipRange(request);
@@ -3369,7 +3371,7 @@ async function executeProjectAction(project: unknown, createAction: () => unknow
 
 // All actions go into one compound action (one undo step); they are created inside the transaction, in order.
 async function executeProjectActions(
-  project: unknown, createActions: Array<() => unknown>, commandName: string, beforeWrite?: () => void
+  project: unknown, createActions: Array<() => unknown>, commandName: string, beforeWrite?: () => void, requireConfirmation = false
 ) {
   const execute = property<Callable>(project, "executeTransaction");
   if (!execute) unavailable("Premiere project.executeTransaction");
@@ -3417,7 +3419,9 @@ async function executeProjectActions(
   } else {
     run();
   }
-  if (await maybePromise(result) === false) unavailable("Premiere transaction failed");
+  const committed = await maybePromise(result);
+  if (committed === false) unavailable("Premiere transaction failed");
+  if (requireConfirmation && committed !== true) unavailable("Premiere transaction outcome unknown. Inspect the clip before any further edit");
 }
 
 async function activeSequence(project?: unknown) {
@@ -3713,6 +3717,94 @@ async function serializeTrack(track: unknown, index: number, mediaType: "video" 
     isTargeted: booleanValue(await readValue(track, "isTargeted", "targeted")),
     typename: asString(property(track, "typename")) ?? asString(property(track, "typeName"))
   };
+}
+
+// AudioTrack.setMute is a direct call. Only the clip operation uses a host action.
+async function audioBoolean(receiver: unknown, getter: "isMuted" | "isDisabled") {
+  const read = property<Callable>(receiver, getter);
+  if (typeof read !== "function") unavailable("Premiere audio " + getter);
+  const value = await maybePromise(read.call(receiver));
+  if (typeof value !== "boolean") unavailable("Premiere audio " + getter + " boolean");
+  return value;
+}
+
+async function audioSequence(project: unknown, key: unknown, scope: unknown) {
+  await checkProjectScope(project, scope);
+  const sequence = (await sequenceIndex(project)).get(editId(key));
+  if (!sequence) clipIdentityMismatch("Premiere audio sequence ID does not match");
+  return sequence;
+}
+
+async function setAudioTrackMute(request: RpcRequest) {
+  return withProjectEditLock(request, async (project, checkDeadline) => {
+    const [key, ref, muted, scope] = request.args ?? [];
+    if (typeof muted !== "boolean" || !isObject(ref) || ref.mediaType !== "audio") unavailable("Premiere audio track and boolean mute state");
+    const index = ref.index;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) unavailable("Premiere audio track index");
+    const read = async () => {
+      const sequence = await audioSequence(project, key, scope);
+      const track = (await sequenceTracks(sequence, "audio"))[index];
+      const id = serializeId(property(track, "id") ?? property(track, "trackID") ?? property(track, "trackId"));
+      if (!track || editId(id) !== editId(ref.id) || (await readValue(track, "getIndex", "index") ?? index) !== index) {
+        clipIdentityMismatch("Premiere audio track ID or index changed");
+      }
+      const value = await audioBoolean(track, "isMuted");
+      await checkProjectScope(project, scope);
+      return { track, value };
+    };
+    const { track, value: before } = await read();
+    if (before === muted) return { trackIndex: index, before, after: before, changed: false, nativeResult: null, readbackConfirmed: true };
+    const set = property<Callable>(track, "setMute");
+    if (typeof set !== "function") unavailable("Premiere audio track.setMute");
+    if (booleanValue(await readValue(track, "isLocked", "locked")) === true) unavailable("Premiere audio track is locked");
+    await checkProjectScope(project, scope);
+    checkDeadline();
+    const result = await maybePromise(set.call(track, muted));
+    const nativeResult = typeof result === "boolean" ? result : null;
+    const after = await read().then(state => state.value, () => null);
+    const changed = after === null ? null : after !== before;
+    return { trackIndex: index, before, after, changed, nativeResult, readbackConfirmed: nativeResult === true && after === muted };
+  });
+}
+
+async function setAudioClipEnabled(request: RpcRequest) {
+  return withProjectEditLock(request, async (project, checkDeadline) => {
+    const [key, ref, enabled, scope] = request.args ?? [];
+    if (typeof enabled !== "boolean" || !isObject(ref)) unavailable("Premiere audio clip snapshot and boolean enabled state");
+    const sequence = await audioSequence(project, key, scope);
+    const { target, snapshot } = await resolveClipTarget(sequence, ref);
+    if (target.mediaType !== "audio") clipIdentityMismatch("Premiere audio clip required");
+    const { trackIndex, clipIndex } = target;
+    const read = async (parent: unknown) => {
+      const current = await revalidateClipBeforeLock(parent, ref, snapshot);
+      const item = current.target;
+      if (item.mediaType !== "audio" || item.trackIndex !== trackIndex || item.clipIndex !== clipIndex) {
+        clipIdentityStale("Premiere audio clip moved");
+      }
+      if (booleanValue(await readValue(item.track, "isLocked", "locked")) === true) unavailable("Premiere audio track is locked");
+      const value = !(await audioBoolean(item.clip, "isDisabled"));
+      if (current.snapshot.isEnabled !== value) unavailable("Premiere audio clip state is inconsistent");
+      const projectIdentity = await checkProjectScope(project, scope);
+      return { current, value, projectIdentity };
+    };
+    const { current, value: before, projectIdentity } = await read(sequence);
+    if (before === enabled) {
+      return { trackIndex, before, after: before, changed: false, committed: false, editCommitted: false, readbackConfirmed: true };
+    }
+    const create = property<Callable>(current.target.clip, "createSetDisabledAction");
+    if (typeof create !== "function") unavailable("Premiere audio clip.createSetDisabledAction");
+    const guard = { project, projectIdentity, sequence, sequenceIds: sequenceIdentityStrings(sequence), ...current };
+    let created = false;
+    await executeProjectActions(project, [() => {
+      const action = create.call(current.target.clip, !enabled);
+      created = Boolean(action);
+      return action;
+    }], "Set audio clip enabled", () => verifyClipWriteUnderLock(guard, checkDeadline), true);
+    if (!created) unavailable("Premiere audio clip edit outcome unknown. Inspect the clip before any further edit");
+    const after = await audioSequence(project, key, scope).then(read).then(state => state.value, () => null);
+    const changed = after === null ? null : after !== before;
+    return { trackIndex, before, after, changed, committed: true, editCommitted: true, readbackConfirmed: after === enabled };
+  });
 }
 
 async function trackClips(request: RpcRequest) {

@@ -1994,6 +1994,62 @@ class FacadeTests(unittest.TestCase):
             project.delete_sequence(sequence)
         self.assertEqual(len(client.calls), 3)
 
+    def test_premiere_audio_switches(self):
+        from adobe.premiere.session import ClipProxy, ProjectProxy, SequenceProxy, TrackProxy
+
+        class Client(CapturingClient):
+            methods = {"track": ["setMute"], "clip": ["setEnabled"]}
+
+            def capabilities(self):
+                return [{"capabilities": {
+                    "host": "premiere", "namespaces": ["track", "clip"], "methods": self.methods
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append((host, namespace, method, list(args), options))
+                return {"readbackConfirmed": True}
+
+        client = Client()
+        session = Premiere(client=client)
+        scope = {"guid": "project", "path": "C:/audio.prproj"}
+        project = ProjectProxy(session, scope)
+        seq = SequenceProxy(session, {"id": "seq"})
+        track_ref = {"id": 2, "index": 0, "mediaType": "audio"}
+        track = TrackProxy(session, "seq", "audio", track_ref)
+        clip_ref = {"id": "seq/audio/0/0", "sequenceId": "seq", "idSource": "derived", "projectItemId": "take",
+                    "inPoint": 0, "outPoint": 1, "start": 2, "end": 3}
+        clip = ClipProxy(dict(clip_ref, isEnabled=True))
+        self.assertTrue(project.set_audio_track_mute(seq, track, True)["readbackConfirmed"])
+        project.setAudioTrackMute("seq", track, False, timeoutMs=6000)
+        self.assertTrue(project.set_audio_clip_enabled(seq, clip, False)["readbackConfirmed"])
+        project.setAudioClipEnabled("seq", clip, True, timeoutMs=7000)
+        for i, call in enumerate(client.calls):
+            name, method, ref = ("track", "setMute", track_ref) if i < 2 else ("clip", "setEnabled", clip_ref)
+            self.assertEqual(call[:4], ("premiere", name, method, ["seq", ref, i in (0, 3), scope]))
+            self.assertTrue(call[-1]["modal"])
+        self.assertEqual(client.calls[1][-1]["timeoutMs"], 6000)
+        self.assertEqual(client.calls[3][-1]["timeoutMs"], 7000)
+        for method, target in [(project.set_audio_track_mute, track), (project.set_audio_clip_enabled, clip)]:
+            for invalid in ["false", None, 0, 1]:
+                with self.assertRaises(TypeError):
+                    method(seq, target, invalid)
+            with self.assertRaises(ValueError):
+                method(SequenceProxy(Premiere(client=client), {"id": "seq"}), target, True)
+        for invalid in [None, TrackProxy(session, "seq", "video", track_ref),
+                        TrackProxy(session, "other", "audio", track_ref),
+                        TrackProxy(session, "seq", "audio", {"id": 2, "index": False})]:
+            with self.assertRaises(ValueError):
+                project.set_audio_track_mute(seq, invalid, True)
+        for invalid in [None, clip_ref, ClipProxy(dict(clip_ref, mediaType="video"))]:
+            with self.assertRaises(ValueError):
+                project.set_audio_clip_enabled(seq, invalid, False)
+        client.methods = {}
+        with self.assertRaises(CapabilityError):
+            project.set_audio_track_mute(seq, track, True)
+        with self.assertRaises(CapabilityError):
+            project.set_audio_clip_enabled(seq, clip, False)
+        self.assertEqual(len(client.calls), 4)
+
     def test_premiere_media_items(self):
         from adobe.premiere.session import ProjectItemProxy, ProjectProxy
 

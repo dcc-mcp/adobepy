@@ -41,8 +41,8 @@
         {"name": "overwriteProjectItemWithOptions", "returns": "dict", "mutates": true, "modal": true}
       ]
     },
-    {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}]},
-    {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}, {"name": "edit", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
+    {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}, {"name": "setMute", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
+    {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}, {"name": "edit", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}, {"name": "setEnabled", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
     {
       "name": "effect",
       "methods": [
@@ -121,6 +121,8 @@
       ],
       "methods": [
         {"name": "deleteSequence", "returns": "dict", "source": "project.deleteSequence"},
+        {"name": "setAudioTrackMute", "returns": "dict", "source": "track.setMute"},
+        {"name": "setAudioClipEnabled", "returns": "dict", "source": "clip.setEnabled"},
         {"name": "moveItem", "returns": "dict", "source": "projectItem.move"},
         {"name": "removeItem", "returns": "dict", "source": "projectItem.remove"},
         {"name": "getSequence", "returns": "Sequence | None"},
