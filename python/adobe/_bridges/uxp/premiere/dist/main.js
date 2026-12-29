@@ -38,8 +38,8 @@
       this.data = data;
     }
   };
-  function methodNotFound(namespace, method) {
-    throw new BridgeRpcError(ERROR_METHOD_NOT_FOUND, `unsupported method ${namespace}.${method}`);
+  function methodNotFound(namespace, method2) {
+    throw new BridgeRpcError(ERROR_METHOD_NOT_FOUND, `unsupported method ${namespace}.${method2}`);
   }
   function unavailable(feature) {
     throw new BridgeRpcError(ERROR_HOST_SCRIPT, `${feature} is unavailable in this host runtime`);
@@ -765,9 +765,9 @@
     return effects;
   }
   async function readStringArray(factory, methodName, label, deps) {
-    const method = property(factory, methodName);
-    if (!method) unavailable(`Premiere ${label}.${methodName}`);
-    const raw = await maybePromise(method.call(factory));
+    const method2 = property(factory, methodName);
+    if (!method2) unavailable(`Premiere ${label}.${methodName}`);
+    const raw = await maybePromise(method2.call(factory));
     if (!Array.isArray(raw)) unavailable(`Premiere ${label}.${methodName} array`);
     deps.validateCollectionCount(raw.length);
     return raw.map((item) => {
@@ -1523,6 +1523,174 @@
     });
   }
 
+  // bridges/uxp/premiere/src/video-transitions.ts
+  function method(receiver, name) {
+    const fn = property(receiver, name);
+    if (typeof fn !== "function") unavailable(`Premiere ${name}`);
+    return fn.bind(receiver);
+  }
+  async function videoTransitionMatchNames(ppro) {
+    const names = await method(property(ppro, "TransitionFactory"), "getVideoTransitionMatchNames")();
+    if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && name.trim())) {
+      unavailable("Premiere video transition match names");
+    }
+    return names;
+  }
+  async function transitionCount(track, constants, host) {
+    const type = property(property(constants, "TrackItemType"), "TRANSITION");
+    if (type == null) unavailable("Premiere TrackItemType.TRANSITION");
+    const entries = await method(track, "getTrackItems")(type, false);
+    if (!Array.isArray(entries)) unavailable("Premiere transition array");
+    return (await host.collectionItems(entries, true)).length;
+  }
+  function clipSpan(snapshot, host) {
+    const start = host.clipTickCount(snapshot.start);
+    const end = host.clipTickCount(snapshot.end);
+    if (start === void 0 || end === void 0 || start < 0n || end <= start) {
+      unavailable("Premiere video clip boundaries");
+    }
+    return { start, end };
+  }
+  async function prepareAdd(ppro, payload, atStart, sequence, initial, host) {
+    const { matchName, durationFrames, forceSingleSided, alignment } = payload;
+    if (durationFrames !== void 0 && (typeof durationFrames !== "number" || !Number.isSafeInteger(durationFrames) || durationFrames <= 0)) {
+      unavailable("Premiere transition durationFrames (positive integer required)");
+    }
+    if (forceSingleSided !== void 0 && typeof forceSingleSided !== "boolean") {
+      unavailable("Premiere transition forceSingleSided (boolean required)");
+    }
+    if (alignment !== void 0 && (typeof alignment !== "number" || !Number.isFinite(alignment) || alignment < 0 || alignment > 1)) {
+      unavailable("Premiere transition alignment");
+    }
+    if (typeof matchName !== "string" || !(await videoTransitionMatchNames(ppro)).includes(matchName)) {
+      unavailable("Premiere video transition matchName");
+    }
+    const { target, snapshot } = initial;
+    const { start, end } = clipSpan(snapshot, host);
+    if (typeof property(sequence, "getTimebase") !== "function" && property(sequence, "timebase") == null) {
+      unavailable("Premiere sequence timebase");
+    }
+    const frame = await host.clipSnapTolerance(sequence);
+    const ticks = durationFrames === void 0 ? void 0 : BigInt(durationFrames) * frame;
+    if (frame <= 0n || (atStart ? start : end) % frame !== 0n || ticks !== void 0 && ticks > end - start) {
+      unavailable("Premiere transition duration or frame boundary");
+    }
+    let neighbor;
+    if (!forceSingleSided) {
+      const index = target.clipIndex + (atStart ? -1 : 1);
+      const adjacent = (await host.trackClipObjects(target.track))[index];
+      if (!adjacent) unavailable("Premiere shared cut (use forceSingleSided for an isolated edge)");
+      neighbor = await host.serializeClip(adjacent, sequence, "video", target.trackIndex, index);
+      const other = clipSpan(neighbor, host);
+      if ((atStart ? other.end !== start : other.start !== end) || ticks !== void 0 && ticks > other.end - other.start) {
+        unavailable("Premiere shared cut (requires touching clips long enough for the transition)");
+      }
+    }
+    const factory = property(ppro, "TransitionFactory");
+    const transition = await method(factory, "createVideoTransition")(matchName);
+    if (!transition) unavailable("Premiere video transition");
+    const options = method(ppro, "AddTransitionOptions")();
+    method(options, "setApplyToStart")(atStart);
+    if (forceSingleSided !== void 0) method(options, "setForceSingleSided")(forceSingleSided);
+    if (ticks !== void 0) method(options, "setDuration")(host.premiereTickTime({ ticks: ticks.toString() }));
+    if (alignment !== void 0) method(options, "setTransitionAlignment")(alignment);
+    const verifyOptions = () => {
+      if (property(options, "applyToStart") !== atStart || forceSingleSided !== void 0 && property(options, "forceSingleSided") !== forceSingleSided || ticks !== void 0 && property(property(options, "duration"), "ticks") !== ticks.toString() || alignment !== void 0 && property(options, "transitionAlignment") !== alignment) {
+        unavailable("Premiere transition options do not match the requested edge, duration or alignment");
+      }
+    };
+    return { transition, options, neighbor, frame, verifyOptions };
+  }
+  async function editVideoTransition(request, host) {
+    return host.withProjectEditLock(request, async (project, checkDeadline) => {
+      const [sequenceId2, ref, payload, scope] = request.args ?? [];
+      const remove = request.method === "removeVideo";
+      const fields = remove ? ["position"] : ["position", "matchName", "durationFrames", "forceSingleSided", "alignment"];
+      if (request.args?.length !== 4 || !isObject(payload) || Array.isArray(payload) || Object.keys(payload).some((key) => !fields.includes(key)) || payload.position !== "start" && payload.position !== "end") {
+        unavailable("Premiere transition settings (position must be start or end)");
+      }
+      const atStart = payload.position === "start";
+      const ppro = host.premiereModule();
+      const constants = property(ppro, "Constants");
+      await host.checkProjectScope(project, scope);
+      const id = host.editId(sequenceId2);
+      const sequence = (await host.sequenceIndex(project)).get(id);
+      if (!sequence) host.clipIdentityStale("Premiere sequence ID not found");
+      const initial = await host.resolveClipTarget(sequence, ref);
+      if (initial.target.mediaType !== "video") unavailable("Premiere video transition on a non-video clip");
+      if (remove) clipSpan(initial.snapshot, host);
+      const add = remove ? void 0 : await prepareAdd(ppro, payload, atStart, sequence, initial, host);
+      const position = property(property(constants, "TransitionPosition"), atStart ? "START" : "END");
+      if (remove && position == null) unavailable("Premiere TransitionPosition");
+      const current = (await host.sequenceIndex(project)).get(id);
+      if (!current) host.clipIdentityStale("Premiere sequence disappeared before video transition");
+      if (add && await host.clipSnapTolerance(current) !== add.frame) {
+        host.clipIdentityStale("Premiere sequence timebase changed before video transition");
+      }
+      const neighbor = add?.neighbor && await host.revalidateClipBeforeLock(current, add.neighbor, add.neighbor);
+      const clip = await host.revalidateClipBeforeLock(current, ref, initial.snapshot);
+      const { target } = clip;
+      if (target.mediaType !== "video" || target.trackIndex !== initial.target.trackIndex || target.clipIndex !== initial.target.clipIndex) {
+        host.clipIdentityStale("Premiere clip position changed before video transition");
+      }
+      if ((await host.serializeTrack(target.track, target.trackIndex, "video")).isLocked === true) {
+        unavailable("Premiere video transition on a locked track");
+      }
+      const before = await transitionCount(target.track, constants, host);
+      if (remove && before === 0) unavailable("Premiere track has no video transitions");
+      const create = method(target.clip, remove ? "createRemoveVideoTransitionAction" : "createAddVideoTransitionAction");
+      const projectIdentity = await host.checkProjectScope(project, scope);
+      const guard = { project, projectIdentity, sequence: current, sequenceIds: host.sequenceIdentityStrings(current) };
+      const command = asString(request.options?.commandName) ?? (remove ? "Remove video transition" : "Add video transition");
+      let created = false;
+      const action = () => {
+        const value = add ? create(add.transition, add.options) : create(position);
+        created = Boolean(value);
+        return value;
+      };
+      await host.executeProjectActions(project, [action], command, () => {
+        if (neighbor) host.verifyClipWriteUnderLock({ ...guard, ...neighbor }, checkDeadline);
+        host.verifyClipWriteUnderLock({ ...guard, ...clip }, checkDeadline);
+        const lock = host.syncReadValue(target.track, "isLocked", "locked");
+        if (lock.ok ? host.booleanValue(lock.value) === true : lock.kind === "error") {
+          unavailable("Premiere video track locked or lock check failed");
+        }
+        add?.verifyOptions();
+        checkDeadline();
+      }, true);
+      if (!created) unavailable("Premiere video transition action not observed. Inspect the cut before any further edit");
+      const warnings = ["Only track-wide transition counts are observable. Inspect the specified edge before any further edit."];
+      let after = null;
+      try {
+        await host.checkProjectScope(project, scope);
+        const latest = (await host.sequenceIndex(project)).get(id);
+        if (!latest) host.clipIdentityStale("Premiere sequence disappeared after video transition");
+        const readback = await host.revalidateClipBeforeLock(latest, ref, clip.snapshot);
+        if (readback.target.mediaType !== "video" || readback.target.trackIndex !== target.trackIndex) {
+          host.clipIdentityStale("Premiere video track changed after video transition");
+        }
+        after = await transitionCount(readback.target.track, constants, host);
+        if (!remove && before > 0 && after === before) {
+          warnings.push("Track count unchanged. A replacement cannot be distinguished from no change.");
+        } else if (after !== before + (remove ? -1 : 1)) {
+          warnings.push("Unexpected transition count change.");
+        }
+      } catch {
+        warnings.push("Track count unavailable after commit.");
+      }
+      return {
+        committed: true,
+        editCommitted: true,
+        readbackDetailAvailable: false,
+        readbackConfirmed: false,
+        readbackWarnings: warnings,
+        trackIndex: target.trackIndex,
+        trackTransitionCountBefore: before,
+        trackTransitionCountAfter: after
+      };
+    });
+  }
+
   // bridges/uxp/premiere/src/host.ts
   var COLLECTION_LIMIT = 1e4;
   var TICKS_PER_SECOND = 254016e6;
@@ -1567,8 +1735,8 @@
         bridgeKind: "uxp",
         bridgeVersion: "0.1.0",
         hostVersion: premiereVersion(),
-        namespaces: ["app", "project", "sequence", "track", "clip", "effect", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-        features: ["project", "sequence", "track", "clip", "effect", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects"],
+        namespaces: ["app", "project", "sequence", "track", "clip", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
+        features: ["project", "sequence", "track", "clip", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects"],
         methods: {
           app: ["getVersion"],
           project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "deleteSequence", "importFiles", "open"],
@@ -1584,6 +1752,7 @@
           track: ["getClips", "setMute"],
           clip: ["getSelected", "setRange", "move", "clone", "remove", "edit", "setEnabled"],
           effect: ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
+          transition: ["listVideoMatchNames", "addVideo", "removeVideo"],
           projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath", "move", "remove"],
           bin: ["create"],
           marker: ["getMarkers", "create"],
@@ -1630,6 +1799,10 @@
       if (request.namespace === "clip" && request.method === "remove") return removeClip(request);
       if (request.namespace === "clip" && request.method === "edit") return editClips(request);
       if (request.namespace === "effect") return dispatchEffectRequest(request, effectHostDeps);
+      if (request.namespace === "transition") {
+        if (request.method === "listVideoMatchNames") return videoTransitionMatchNames(premiereModule());
+        if (request.method === "addVideo" || request.method === "removeVideo") return editVideoTransition(request, videoTransitionHost);
+      }
       if (request.namespace === "projectItem" && request.method === "getChildren") return projectItemChildren(request);
       if (request.namespace === "projectItem" && request.method === "getSelected") return selectedProjectItems();
       if (request.namespace === "projectItem" && request.method === "findByMediaPath") return projectItemsByMediaPath(request);
@@ -1650,6 +1823,28 @@
       if (request.namespace === "raw" && request.method === "evalJs") return evalJavaScript(asString(request.args?.[0]) ?? "", request.args?.slice(1) ?? []);
       methodNotFound(request.namespace, request.method);
     }
+  };
+  var videoTransitionHost = {
+    premiereModule,
+    withProjectEditLock,
+    checkProjectScope,
+    editId,
+    sequenceIndex,
+    sequenceIdentityStrings,
+    resolveClipTarget,
+    revalidateClipBeforeLock,
+    verifyClipWriteUnderLock,
+    executeProjectActions,
+    clipIdentityStale,
+    clipTickCount,
+    clipSnapTolerance,
+    premiereTickTime,
+    trackClipObjects,
+    serializeClip,
+    serializeTrack,
+    collectionItems,
+    syncReadValue,
+    booleanValue
   };
   function premiereModule() {
     return optionalRequire("premierepro") ?? globalThis.premierepro ?? {};
@@ -1941,9 +2136,9 @@
       const editorType = property(premiere, "SequenceEditor");
       const getEditor = property(editorType, "getEditor");
       const editor = getEditor ? getEditor.call(editorType, sequence) : null;
-      const method = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
-      if (!method) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
-      const createEdit = () => overwrite ? method.call(editor, item, time, videoTrack, audioTrack) : method.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
+      const method2 = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
+      if (!method2) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
+      const createEdit = () => overwrite ? method2.call(editor, item, time, videoTrack, audioTrack) : method2.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
       const ranged = sourceIn !== void 0 || sourceOut !== void 0;
       const lookup = await projectItemTaintLookup(project, item);
       await assertProjectItemNotTainted(item, lookup, requestSeq, premiere);
@@ -4411,8 +4606,8 @@
     if (a.kind === "set" && b.kind === "set") return compareTickTimes(a.value, b.value) === 0;
     return false;
   }
-  async function readMarkState(item, method, prop, mediaType) {
-    const getter = property(item, method);
+  async function readMarkState(item, method2, prop, mediaType) {
+    const getter = property(item, method2);
     if (getter) {
       try {
         const value = await maybePromise(mediaType === void 0 ? getter.call(item) : getter.call(item, mediaType));
@@ -4429,7 +4624,7 @@
         return { kind: "unknown", reason: errorMessage(error) };
       }
     }
-    return { kind: "unknown", reason: `missing ${method}/${prop}` };
+    return { kind: "unknown", reason: `missing ${method2}/${prop}` };
   }
   function classifyMarkValue(value) {
     if (value === void 0 || value === null || !isObject(value)) {
@@ -5713,9 +5908,9 @@
         if (count !== void 0) return count;
       }
       for (const name of collectionCountMethods) {
-        const method = property(value, name);
-        if (typeof method !== "function") continue;
-        const count = asNumber(await maybePromise(method.call(value)));
+        const method2 = property(value, name);
+        if (typeof method2 !== "function") continue;
+        const count = asNumber(await maybePromise(method2.call(value)));
         if (count !== void 0) return count;
       }
     } catch {

@@ -768,6 +768,94 @@ class ProjectProxy:
     ) -> dict[str, Any]:
         return self.set_audio_clip_enabled(sequence, clip, enabled, timeout_ms=timeoutMs)
 
+    def get_video_transition_match_names(self) -> list[str]:
+        """List exact video transition match names reported by Premiere."""
+        self._session.require_method("transition", "listVideoMatchNames")
+        return self._session.invoke("transition", "listVideoMatchNames")
+
+    def getVideoTransitionMatchNames(self) -> list[str]:
+        return self.get_video_transition_match_names()
+
+    def _video_transition(
+        self, method: str, sequence: "SequenceProxy | str | int", clip: "ClipProxy | dict | str | int",
+        position: str, settings: dict[str, Any], timeout_ms: int | None,
+    ) -> dict[str, Any]:
+        if isinstance(sequence, SequenceProxy) and sequence._session is not self._session:
+            raise ValueError("Sequence belongs to a different session")
+        if position not in ("start", "end"):
+            raise ValueError("position must be 'start' or 'end'")
+        key = _sequence_edit_id(sequence)
+        scope = self._edit_scope()
+        self._session.require_method("transition", method)
+        command = "Add video transition" if method == "addVideo" else "Remove video transition"
+        return self._session.invoke(
+            "transition", method, key, _clip_reference(clip), {"position": position, **settings}, scope,
+            options=self._session.modal_options(command_name=command, timeout_ms=timeout_ms),
+        )
+
+    def add_video_transition(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy | dict | str | int",
+        position: str, match_name: str, duration_frames: int | None = None, *,
+        force_single_sided: bool | None = None,
+        alignment: float | None = None, timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Add or replace a video transition using one native Add action.
+
+        Use a fresh clip snapshot and an exact name from get_video_transition_match_names().
+        For a new transition you can request a positive whole number of sequence
+        frames and an alignment in [0, 1]. For replacement, omit both and let
+        Premiere handle the existing duration and alignment. Omitted options
+        are left unset. Use force_single_sided=True for an isolated edge.
+        Otherwise the clips must touch on the same track.
+
+        Check the edge in Premiere before and after the edit. Track counts
+        cannot identify an occupied edge or confirm a replacement.
+        """
+        if not isinstance(match_name, str) or not match_name.strip():
+            raise ValueError("match_name must be a non-empty string")
+        settings: dict[str, Any] = {"matchName": match_name}
+        if duration_frames is not None:
+            if type(duration_frames) is not int or duration_frames <= 0:
+                raise ValueError("duration_frames must be a positive integer")
+            settings["durationFrames"] = duration_frames
+        if force_single_sided is not None:
+            if type(force_single_sided) is not bool:
+                raise ValueError("force_single_sided must be a bool")
+            settings["forceSingleSided"] = force_single_sided
+        if alignment is not None:
+            if type(alignment) not in (int, float) or not 0 <= alignment <= 1:
+                raise ValueError("alignment must be a number in [0, 1]")
+            settings["alignment"] = alignment
+        return self._video_transition("addVideo", sequence, clip, position, settings, timeout_ms)
+
+    def addVideoTransition(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy | dict | str | int",
+        position: str, matchName: str, durationFrames: int | None = None, *,
+        forceSingleSided: bool | None = None,
+        alignment: float | None = None, timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.add_video_transition(
+            sequence, clip, position, matchName, durationFrames, force_single_sided=forceSingleSided,
+            alignment=alignment, timeout_ms=timeoutMs,
+        )
+
+    def remove_video_transition(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy | dict | str | int",
+        position: str, *, timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Request one native removal at the specified clip's start or end.
+
+        At a shared cut the two edges can behave differently. A transaction
+        receipt cannot confirm removal. Inspect the cut before any further edit.
+        """
+        return self._video_transition("removeVideo", sequence, clip, position, {}, timeout_ms)
+
+    def removeVideoTransition(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy | dict | str | int",
+        position: str, *, timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.remove_video_transition(sequence, clip, position, timeout_ms=timeoutMs)
+
     def _media_item_id(self, item: "ProjectItemProxy | str | int") -> str | int:
         if isinstance(item, ProjectItemProxy):
             if item._session is not self._session:
