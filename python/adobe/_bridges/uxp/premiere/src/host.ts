@@ -3,6 +3,7 @@ import { DomRuntime } from "../../core/src/dom";
 import type { HostAdapter } from "../../core/src/host-adapter";
 import { ERROR_CODES, type RpcRequest } from "../../core/src/protocol";
 import { asNumber, asString, evalJavaScript, isObject, maybePromise, optionalRequire, property, toFileUrl, type HostObject } from "../../core/src/runtime";
+import { dispatchEffectRequest, type PremiereEffectHostDeps } from "./effects";
 
 type Callable = (...args: unknown[]) => unknown;
 const COLLECTION_LIMIT = 10000;
@@ -70,8 +71,8 @@ export const premiereAdapter: HostAdapter = {
       bridgeKind: "uxp",
       bridgeVersion: "0.1.0",
       hostVersion: premiereVersion(),
-      namespaces: ["app", "project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-      features: ["project", "sequence", "track", "clip", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove"],
+      namespaces: ["app", "project", "sequence", "track", "clip", "effect", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
+      features: ["project", "sequence", "track", "clip", "effect", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects"],
       methods: {
         app: ["getVersion"],
         project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "deleteSequence", "importFiles", "open"],
@@ -86,6 +87,7 @@ export const premiereAdapter: HostAdapter = {
         ],
         track: ["getClips"],
         clip: ["getSelected", "setRange", "move", "clone", "remove", "edit"],
+        effect: ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
         projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath", "move", "remove"],
         bin: ["create"],
         marker: ["getMarkers", "create"],
@@ -129,6 +131,7 @@ export const premiereAdapter: HostAdapter = {
     if (request.namespace === "clip" && request.method === "clone") return cloneClip(request);
     if (request.namespace === "clip" && request.method === "remove") return removeClip(request);
     if (request.namespace === "clip" && request.method === "edit") return editClips(request);
+    if (request.namespace === "effect") return dispatchEffectRequest(request, effectHostDeps);
     if (request.namespace === "projectItem" && request.method === "getChildren") return projectItemChildren(request);
     if (request.namespace === "projectItem" && request.method === "getSelected") return selectedProjectItems();
     if (request.namespace === "projectItem" && request.method === "findByMediaPath") return projectItemsByMediaPath(request);
@@ -4687,3 +4690,33 @@ function serializeTime(value: unknown): unknown {
   if (Object.keys(result).length > 0) return result;
   return asNumber(value) ?? value;
 }
+
+const effectHostDeps: PremiereEffectHostDeps = {
+  premiereModule,
+  withProjectEditLock,
+  requireSequence,
+  resolveClipTarget: async (sequence, ref) => resolveClipTarget(sequence, ref),
+  revalidateClipBeforeLock: async (sequence, ref, expected) =>
+    revalidateClipBeforeLock(sequence, ref, expected as ClipSnapshot),
+  checkActiveProjectIdentity,
+  sequenceIdentityStrings,
+  verifyClipWriteUnderLock: (guard, checkDeadline) =>
+    verifyClipWriteUnderLock(guard as unknown as ClipWriteGuard, checkDeadline),
+  executeProjectActions,
+  serializeProject,
+  serializeSequence,
+  normalizeProjectPath,
+  sameExpectedProjectPath,
+  sameScalarAlias,
+  sameCaseInsensitiveStringAlias,
+  sameIntegerAlias,
+  agreeAliases,
+  optionalBooleanField,
+  clipIdentityMismatch,
+  clipIdentityStale,
+  clipIdentityUnavailable,
+  errorMessage,
+  readValue,
+  booleanValue,
+  validateCollectionCount
+};
