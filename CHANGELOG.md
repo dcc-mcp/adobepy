@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.21.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.20.1...adobepy-v0.21.0) (2026-12-29)
+
+
+### Features
+
+* **premiere:** add audio track mute and clip enable controls with verified readback ([a968ceb](https://github.com/dcc-mcp/adobepy/commit/a968ceb5daaeda2f126bf20d97aa2812b24f465c))
+* **premiere:** add audio track mute and clip enable controls with verified readback ([954efc3](https://github.com/dcc-mcp/adobepy/commit/954efc364bdd4a4b72e1c3a1a8f0034eba7c5a68))
+* **premiere:** 增加片段效果链和静态参数的受保护读写 ([#170](https://github.com/dcc-mcp/adobepy/issues/170)) ([7bcc345](https://github.com/dcc-mcp/adobepy/commit/7bcc345c4eaf5cd025bf5e74e0eba1e2b8c8b14f))
+
 ## [0.20.1](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.20.0...adobepy-v0.20.1) (2026-12-28)
 
 
