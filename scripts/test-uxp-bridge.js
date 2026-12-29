@@ -4289,6 +4289,7 @@ async function main() {
   await testPremiereBridge();
   await testPremiereAudioSwitches();
   await testPremiereClipEdits();
+  await require("./test-premiere-transitions").testVideoTransitions({ loadBundle, rpc, result, error });
   await testPremiereSequenceOps();
   await testPremiereMediaItems();
   await testPremiereBatchClipEdits();

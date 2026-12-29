@@ -325,6 +325,51 @@ and video references across all sequences with the scan limits above. Avoid
 concurrent edits. Inspect `readbackConfirmed` and any `readbackWarnings` before
 retrying a transaction.
 
+For native video transitions, choose an exact match name returned by
+`project.get_video_transition_match_names()`. This lists available types.
+Check the target edge in Premiere first. The SDK cannot detect occupancy at
+a specific edge. The same native Add action can add a transition at a hard
+cut or replace the type of an existing transition.
+
+```python
+# Choose one call based on the cut you inspected. Use a fresh clip snapshot.
+left = sequence.video_tracks[0].clips[0]
+# New transition at a hard cut
+receipt = project.add_video_transition(sequence, left, "end", match_name, duration_frames=12)
+# To replace an existing transition instead, omit the optional settings
+# receipt = project.add_video_transition(sequence, left, "end", match_name)
+print(receipt["trackTransitionCountBefore"], receipt["trackTransitionCountAfter"])
+print(receipt["readbackWarnings"])
+```
+
+Specify `"start"` or `"end"` on a fresh video clip. A shared cut needs two
+touching clips on the same track. Use `force_single_sided=True` for an
+isolated edge. Check source handles and track lock in Premiere. If supplied,
+`duration_frames` must be a positive whole number of sequence frames that
+fits the involved clips, and `alignment` must be a number from 0 to 1.
+Omitted options are left unset. The SDK verifies only requested options.
+
+For replacement, leave duration and alignment to Premiere. Adobe's
+[Replace transitions](https://helpx.adobe.com/premiere/desktop/add-video-effects/apply-video-transitions/replace-transitions.html)
+describes keeping both in the UI. Passing a duration to Add does not
+guarantee a duration change on an occupied edge. The SDK never removes
+the existing transition first.
+
+For removal, `project.remove_video_transition(sequence, left, "end")`
+targets only that clip and edge. In a direct UXP test on Premiere Pro
+25.6.3, removing a shared 12-frame Dip to Black at the left clip's end worked.
+A separate request at the right clip's start committed but left it in place.
+Inspect the cut and avoid automatic retries or switching sides.
+
+`editCommitted` records transaction acknowledgement. Premiere can return
+`[null]` for transitions. Counts cover the entire track, and a missing
+post-edit count is null. A new transition normally adds one and removal
+subtracts one. An unchanged count after Add on a nonempty track cannot
+distinguish replacement from no change. Inspect `readbackWarnings`.
+`readbackConfirmed` and `readbackDetailAvailable` remain false even when the
+count changes as expected. Verify the edge, type, duration and alignment
+in Premiere.
+
 Timeline edits use Premiere's `SequenceEditor`, `TickTime`, and undoable project
 transactions. Use `adobe.raw.RawSession("premiere").eval_js(...)` for long-tail
 host APIs that have not yet earned a typed facade method.

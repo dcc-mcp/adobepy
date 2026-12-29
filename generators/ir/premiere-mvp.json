@@ -54,6 +54,14 @@
       ]
     },
     {
+      "name": "transition",
+      "methods": [
+        {"name": "listVideoMatchNames", "returns": "list[str]"},
+        {"name": "addVideo", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "removeVideo", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}
+      ]
+    },
+    {
       "name": "projectItem",
       "methods": [
         {"name": "getChildren", "returns": "list[ProjectItem]"},
@@ -123,6 +131,9 @@
         {"name": "deleteSequence", "returns": "dict", "source": "project.deleteSequence"},
         {"name": "setAudioTrackMute", "returns": "dict", "source": "track.setMute"},
         {"name": "setAudioClipEnabled", "returns": "dict", "source": "clip.setEnabled"},
+        {"name": "getVideoTransitionMatchNames", "returns": "list[str]", "source": "transition.listVideoMatchNames"},
+        {"name": "addVideoTransition", "returns": "dict", "source": "transition.addVideo", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "removeVideoTransition", "returns": "dict", "source": "transition.removeVideo", "mutatesState": true, "requiresModalWhenMutating": true},
         {"name": "moveItem", "returns": "dict", "source": "projectItem.move"},
         {"name": "removeItem", "returns": "dict", "source": "projectItem.remove"},
         {"name": "getSequence", "returns": "Sequence | None"},

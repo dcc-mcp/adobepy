@@ -1745,6 +1745,92 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(sequence.export_frame("C:/out/frame.png", time=42).status, "exported")
         self.assertEqual(premiere.export.exportFrame(sequence, "C:/out/frame2.png", time=43).outputPath, "C:/out/frame2.png")
 
+    def test_premiere_video_transitions(self):
+        class Client(CapturingClient):
+            methods = ["listVideoMatchNames", "addVideo", "removeVideo"]
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {
+                    "host": "premiere", "namespaces": ["transition"], "methods": {"transition": self.methods},
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append((host, namespace, method, list(args or []), options))
+                if method == "getActive":
+                    return {"guid": "p1", "path": "C:/work.prproj"}
+                if method == "getActiveSequence":
+                    return {"guid": "s1", "name": "Cut"}
+                if method == "listVideoMatchNames":
+                    return ["Cross Dissolve"]
+                return {"editCommitted": True, "readbackConfirmed": False, "trackTransitionCountAfter": 1}
+
+        client = Client()
+        project = Premiere(client=client).project
+        sequence = project.active_sequence
+        snapshot = {"id": "s1/video/0/0", "idSource": "derived", "projectItemId": "blue",
+                    "start": 0, "end": 2, "inPoint": 1, "outPoint": 3}
+        clip = ClipProxy({**snapshot, "ignored": 1})
+        self.assertEqual(project.get_video_transition_match_names(), ["Cross Dissolve"])
+        self.assertEqual(project.getVideoTransitionMatchNames(), ["Cross Dissolve"])
+        self.assertEqual(client.calls[-1][:4], ("premiere", "transition", "listVideoMatchNames", []))
+        scope = {"guid": "p1", "path": "C:/work.prproj"}
+        result = project.add_video_transition(sequence, clip, "end", "Cross Dissolve", 12, alignment=0.5, timeout_ms=1500)
+        self.assertTrue(result["editCommitted"])
+        self.assertFalse(result["readbackConfirmed"])
+        self.assertEqual(result["trackTransitionCountAfter"], 1)
+        add = client.calls[-1]
+        self.assertEqual(add, ("premiere", "transition", "addVideo", ["s1", snapshot, {
+            "position": "end", "matchName": "Cross Dissolve", "durationFrames": 12,
+            "alignment": 0.5,
+        }, scope], {"modal": True, "commandName": "Add video transition", "timeoutMs": 1500}))
+        project.addVideoTransition("s1", snapshot, "end", "Cross Dissolve", 12, alignment=0.5, timeoutMs=1500)
+        self.assertEqual(client.calls[-1], add)
+        project.add_video_transition(sequence, clip, "end", "Dip to Black")
+        minimal = client.calls[-1]
+        self.assertEqual(minimal[2:4], ("addVideo", ["s1", snapshot, {
+            "position": "end", "matchName": "Dip to Black",
+        }, scope]))
+        project.addVideoTransition(sequence, clip, "end", "Dip to Black")
+        self.assertEqual(client.calls[-1], minimal)
+        project.add_video_transition(sequence, clip, "end", "Dip to Black", duration_frames=None)
+        self.assertEqual(client.calls[-1], minimal)
+        project.add_video_transition(sequence, clip, "end", "Cross Dissolve", force_single_sided=False, alignment=0)
+        self.assertEqual(client.calls[-1][3][2], {
+            "position": "end", "matchName": "Cross Dissolve", "forceSingleSided": False, "alignment": 0,
+        })
+        project.addVideoTransition(sequence, clip, "start", "Cross Dissolve", 6, forceSingleSided=True)
+        self.assertNotIn("alignment", client.calls[-1][3][2])
+        self.assertIs(client.calls[-1][3][2]["forceSingleSided"], True)
+        project.remove_video_transition(sequence, clip, "start")
+        remove = client.calls[-1]
+        self.assertEqual(remove, ("premiere", "transition", "removeVideo",
+                                  ["s1", snapshot, {"position": "start"}, scope],
+                                  {"modal": True, "commandName": "Remove video transition"}))
+        project.removeVideoTransition(sequence, clip, "start")
+        self.assertEqual(client.calls[-1], remove)
+
+        before = len(client.calls)
+        for duration in [True, 0, -1, 1.5, "12"]:
+            with self.assertRaises(ValueError):
+                project.add_video_transition(sequence, clip, "end", "Cross Dissolve", duration)
+        for kwargs in [{"alignment": True}, {"alignment": float("nan")}, {"force_single_sided": 1}]:
+            with self.assertRaises(ValueError):
+                project.add_video_transition(sequence, clip, "end", "Cross Dissolve", 12, **kwargs)
+        with self.assertRaises(ValueError):
+            project.add_video_transition(sequence, clip, "end", " ", 12)
+        with self.assertRaises(ValueError):
+            project.remove_video_transition(sequence, clip, "middle")
+        with self.assertRaises(ValueError):
+            project.remove_video_transition(Premiere(client=Client()).active_sequence, clip, "end")
+        # A bridge advertising only the old draft method cannot handle an add.
+        client.methods = ["setVideo"]
+        with self.assertRaises(CapabilityError):
+            project.add_video_transition(sequence, clip, "end", "Cross Dissolve", 12)
+        client.methods = []
+        with self.assertRaises(CapabilityError):
+            project.remove_video_transition(sequence, clip, "end")
+        self.assertEqual(len(client.calls), before)
+
     def test_premiere_single_clip_edits(self):
         client = CapturingClient()
         premiere = Premiere(client=client)
