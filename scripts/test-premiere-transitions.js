@@ -26,10 +26,10 @@ async function fixture(loadBundle, bundle = "bridges/uxp/premiere/dist/main.js")
   const left = clip(0, "blue");
   const right = clip(2, "green");
   const track = {
-    id: "v1", name: "V1",
+    id: "v1", name: "V1", clips: [left, right],
     async getTrackItems(type, empty) {
       assert.strictEqual(empty, false);
-      if (type === 1) return [left, right];
+      if (type === 1) return this.clips;
       assert.strictEqual(type, 2);
       if (state.failCount) throw new Error("no count");
       return Array(state.count).fill(null);
@@ -80,6 +80,27 @@ async function fixture(loadBundle, bundle = "bridges/uxp/premiere/dist/main.js")
 }
 
 async function testVideoTransitions({ loadBundle, rpc, result, error }) {
+  // The original neighbor can keep its native ID and range after moving off the cut.
+  for (const position of ["start", "end"]) {
+    const cut = await fixture(loadBundle);
+    const index = position === "start" ? 0 : 1;
+    const neighbor = cut.track.clips[index];
+    neighbor.id = "neighbor";
+    const refs = result(await rpc(cut.env, "premiere", "track", "getClips", ["s1", "video", "v1"]));
+    const v2 = { id: "v2", clips: [] };
+    cut.sequence.videoTracks.push(v2);
+    cut.ppro.TransitionFactory.createVideoTransition = async name => {
+      v2.clips.push(neighbor);
+      cut.track.clips[index] = { ...neighbor, id: "replacement" };
+      return { name };
+    };
+    const payload = { position, matchName: cut.names[0] };
+    const reply = await rpc(cut.env, "premiere", "transition", "addVideo", ["s1", refs[1 - index], payload, cut.scope]);
+    assert.strictEqual(error(reply).code, -32011);
+    assert.strictEqual(cut.state.attempts, 0);
+    assert.strictEqual(cut.actions.length, 0);
+  }
+
   const { env, actions, state, names, ppro, track, left, right, sequence, scope } = await fixture(loadBundle);
   const call = (method, args, options) => rpc(env, "premiere", "transition", method, args, options);
   const [blue, green] = result(await rpc(env, "premiere", "track", "getClips", ["s1", "video", "v1"]));

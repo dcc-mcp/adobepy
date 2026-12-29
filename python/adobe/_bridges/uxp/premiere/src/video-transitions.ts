@@ -135,6 +135,17 @@ export async function editVideoTransition(request: RpcRequest, host: Host) {
     if (target.mediaType !== "video" || target.trackIndex !== initial.target.trackIndex || target.clipIndex !== initial.target.clipIndex) {
       host.clipIdentityStale("Premiere clip position changed before video transition");
     }
+    if (neighbor) {
+      // A native ID can follow a clip to a different track while the factory awaits.
+      const adjacent = neighbor.target;
+      const span = clipSpan(clip.snapshot, host);
+      const other = clipSpan(neighbor.snapshot, host);
+      if (adjacent.mediaType !== "video" || adjacent.trackIndex !== target.trackIndex ||
+          adjacent.clipIndex !== target.clipIndex + (atStart ? -1 : 1) ||
+          (atStart ? other.end !== span.start : other.start !== span.end)) {
+        host.clipIdentityStale("Premiere neighboring clip moved away from the requested cut");
+      }
+    }
     if ((await host.serializeTrack(target.track, target.trackIndex, "video")).isLocked === true) {
       unavailable("Premiere video transition on a locked track");
     }
