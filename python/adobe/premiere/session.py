@@ -78,6 +78,22 @@ class Premiere(PremiereSession):
     def export(self) -> "PremiereExport":
         return self.app.export
 
+    def list_available_effects(
+        self,
+        media_type: str = "all",
+        *,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        return self.app.list_available_effects(media_type, timeout_ms=timeout_ms)
+
+    def listAvailableEffects(
+        self,
+        mediaType: str = "all",
+        *,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.list_available_effects(mediaType, timeout_ms=timeoutMs)
+
 
 class PremiereApp:
     def __init__(self, session: PremiereSession) -> None:
@@ -167,6 +183,31 @@ class PremiereApp:
     @property
     def export(self) -> "PremiereExport":
         return PremiereExport(self._session)
+
+    def list_available_effects(
+        self,
+        media_type: str = "all",
+        *,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """List available video and/or audio effects installed in Premiere."""
+        if media_type not in ("video", "audio", "all"):
+            raise ValueError("media_type must be 'video', 'audio', or 'all'")
+        self._session.require_method("effect", "listAvailable")
+        return self._session.invoke(
+            "effect",
+            "listAvailable",
+            {"mediaType": media_type},
+            options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+        )
+
+    def listAvailableEffects(
+        self,
+        mediaType: str = "all",
+        *,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.list_available_effects(mediaType, timeout_ms=timeoutMs)
 
 
 @dataclass
@@ -1627,6 +1668,256 @@ class SequenceProxy:
     ) -> dict[str, Any]:
         return self.edit_clips(
             operations,
+            expected_project_guid=expectedProjectGuid,
+            expected_project_path=expectedProjectPath,
+            command_name=commandName,
+            timeout_ms=timeoutMs,
+        )
+
+    def get_clip_effects(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        include_params: bool = True,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Inspect a clip's native video or audio component chain and parameters."""
+        if not isinstance(include_params, bool):
+            raise ValueError("include_params must be a bool")
+        self._session.require_method("effect", "getEffects")
+        return self._session.invoke(
+            "effect",
+            "getEffects",
+            self._sequence_key,
+            _clip_reference(clip),
+            {"includeParams": include_params},
+            options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+        )
+
+    def getClipEffects(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        includeParams: bool = True,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.get_clip_effects(clip, include_params=includeParams, timeout_ms=timeoutMs)
+
+    def add_clip_effect(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        match_name: str | None = None,
+        display_name: str | None = None,
+        index: int | None = None,
+        expected_project_guid: str | None = None,
+        expected_project_path: str | None = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Add one native video (match_name) or audio (display_name) effect to a clip in one transaction."""
+        if (match_name is None) == (display_name is None):
+            raise ValueError("add_clip_effect requires exactly one of match_name (video) or display_name (audio)")
+        spec: dict[str, Any] = {}
+        if match_name is not None:
+            if not isinstance(match_name, str) or not match_name:
+                raise ValueError("match_name must be a non-empty string")
+            spec["matchName"] = match_name
+        if display_name is not None:
+            if not isinstance(display_name, str) or not display_name:
+                raise ValueError("display_name must be a non-empty string")
+            spec["displayName"] = display_name
+        if index is not None:
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ValueError("index must be a non-negative integer")
+            spec["index"] = index
+        options_payload: dict[str, Any] = {}
+        if expected_project_guid is not None:
+            options_payload["expectedProjectGuid"] = expected_project_guid
+        if expected_project_path is not None:
+            options_payload["expectedProjectPath"] = expected_project_path
+        self._session.require_method("effect", "addEffect")
+        return self._session.invoke(
+            "effect",
+            "addEffect",
+            self._sequence_key,
+            _clip_reference(clip),
+            spec,
+            options_payload,
+            options=self._session.modal_options(
+                command_name=command_name or "Add clip effect",
+                timeout_ms=timeout_ms,
+            ),
+        )
+
+    def addClipEffect(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        matchName: str | None = None,
+        displayName: str | None = None,
+        index: int | None = None,
+        expectedProjectGuid: str | None = None,
+        expectedProjectPath: str | None = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.add_clip_effect(
+            clip,
+            match_name=matchName,
+            display_name=displayName,
+            index=index,
+            expected_project_guid=expectedProjectGuid,
+            expected_project_path=expectedProjectPath,
+            command_name=commandName,
+            timeout_ms=timeoutMs,
+        )
+
+    def remove_clip_effect(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        component_index: int,
+        expected_match_name: str | None = None,
+        expected_display_name: str | None = None,
+        expected_project_guid: str | None = None,
+        expected_project_path: str | None = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Remove a non-intrinsic effect from a clip by component index in one transaction."""
+        if isinstance(component_index, bool) or not isinstance(component_index, int) or component_index < 0:
+            raise ValueError("component_index must be a non-negative integer")
+        spec: dict[str, Any] = {"componentIndex": component_index}
+        if expected_match_name is not None:
+            if not isinstance(expected_match_name, str) or not expected_match_name:
+                raise ValueError("expected_match_name must be a non-empty string")
+            spec["expectedMatchName"] = expected_match_name
+        if expected_display_name is not None:
+            if not isinstance(expected_display_name, str):
+                raise ValueError("expected_display_name must be a string")
+            spec["expectedDisplayName"] = expected_display_name
+        options_payload: dict[str, Any] = {}
+        if expected_project_guid is not None:
+            options_payload["expectedProjectGuid"] = expected_project_guid
+        if expected_project_path is not None:
+            options_payload["expectedProjectPath"] = expected_project_path
+        self._session.require_method("effect", "removeEffect")
+        return self._session.invoke(
+            "effect",
+            "removeEffect",
+            self._sequence_key,
+            _clip_reference(clip),
+            spec,
+            options_payload,
+            options=self._session.modal_options(
+                command_name=command_name or "Remove clip effect",
+                timeout_ms=timeout_ms,
+            ),
+        )
+
+    def removeClipEffect(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        componentIndex: int,
+        expectedMatchName: str | None = None,
+        expectedDisplayName: str | None = None,
+        expectedProjectGuid: str | None = None,
+        expectedProjectPath: str | None = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.remove_clip_effect(
+            clip,
+            component_index=componentIndex,
+            expected_match_name=expectedMatchName,
+            expected_display_name=expectedDisplayName,
+            expected_project_guid=expectedProjectGuid,
+            expected_project_path=expectedProjectPath,
+            command_name=commandName,
+            timeout_ms=timeoutMs,
+        )
+
+    def set_clip_effect_parameter(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        component_index: int,
+        param_index: int,
+        value: Any,
+        expected_match_name: str | None = None,
+        expected_component_display_name: str | None = None,
+        expected_param_display_name: str | None = None,
+        expected_project_guid: str | None = None,
+        expected_project_path: str | None = None,
+        command_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Set a static (non-time-varying) effect parameter value on a clip in one transaction."""
+        if isinstance(component_index, bool) or not isinstance(component_index, int) or component_index < 0:
+            raise ValueError("component_index must be a non-negative integer")
+        if isinstance(param_index, bool) or not isinstance(param_index, int) or param_index < 0:
+            raise ValueError("param_index must be a non-negative integer")
+        spec: dict[str, Any] = {
+            "componentIndex": component_index,
+            "paramIndex": param_index,
+            "value": value,
+        }
+        if expected_match_name is not None:
+            if not isinstance(expected_match_name, str) or not expected_match_name:
+                raise ValueError("expected_match_name must be a non-empty string")
+            spec["expectedMatchName"] = expected_match_name
+        if expected_component_display_name is not None:
+            if not isinstance(expected_component_display_name, str):
+                raise ValueError("expected_component_display_name must be a string")
+            spec["expectedComponentDisplayName"] = expected_component_display_name
+        if expected_param_display_name is not None:
+            if not isinstance(expected_param_display_name, str):
+                raise ValueError("expected_param_display_name must be a string")
+            spec["expectedParamDisplayName"] = expected_param_display_name
+        options_payload: dict[str, Any] = {}
+        if expected_project_guid is not None:
+            options_payload["expectedProjectGuid"] = expected_project_guid
+        if expected_project_path is not None:
+            options_payload["expectedProjectPath"] = expected_project_path
+        self._session.require_method("effect", "setParameter")
+        return self._session.invoke(
+            "effect",
+            "setParameter",
+            self._sequence_key,
+            _clip_reference(clip),
+            spec,
+            options_payload,
+            options=self._session.modal_options(
+                command_name=command_name or "Set effect parameter",
+                timeout_ms=timeout_ms,
+            ),
+        )
+
+    def setClipEffectParameter(
+        self,
+        clip: "ClipProxy | str | dict[str, Any]",
+        *,
+        componentIndex: int,
+        paramIndex: int,
+        value: Any,
+        expectedMatchName: str | None = None,
+        expectedComponentDisplayName: str | None = None,
+        expectedParamDisplayName: str | None = None,
+        expectedProjectGuid: str | None = None,
+        expectedProjectPath: str | None = None,
+        commandName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.set_clip_effect_parameter(
+            clip,
+            component_index=componentIndex,
+            param_index=paramIndex,
+            value=value,
+            expected_match_name=expectedMatchName,
+            expected_component_display_name=expectedComponentDisplayName,
+            expected_param_display_name=expectedParamDisplayName,
             expected_project_guid=expectedProjectGuid,
             expected_project_path=expectedProjectPath,
             command_name=commandName,

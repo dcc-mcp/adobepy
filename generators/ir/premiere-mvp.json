@@ -44,6 +44,16 @@
     {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}]},
     {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}, {"name": "edit", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
     {
+      "name": "effect",
+      "methods": [
+        {"name": "listAvailable", "returns": "dict"},
+        {"name": "getEffects", "returns": "dict"},
+        {"name": "addEffect", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "removeEffect", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "setParameter", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}
+      ]
+    },
+    {
       "name": "projectItem",
       "methods": [
         {"name": "getChildren", "returns": "list[ProjectItem]"},
@@ -167,7 +177,11 @@
         {"name": "moveClip", "returns": "Clip"},
         {"name": "cloneClip", "returns": "dict"},
         {"name": "removeClip", "returns": "dict"},
-        {"name": "editClips", "returns": "dict", "source": "clip.edit"}
+        {"name": "editClips", "returns": "dict", "source": "clip.edit"},
+        {"name": "getClipEffects", "returns": "dict", "source": "effect.getEffects"},
+        {"name": "addClipEffect", "returns": "dict", "source": "effect.addEffect"},
+        {"name": "removeClipEffect", "returns": "dict", "source": "effect.removeEffect"},
+        {"name": "setClipEffectParameter", "returns": "dict", "source": "effect.setParameter"}
       ]
     },
     {

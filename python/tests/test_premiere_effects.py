@@ -1,0 +1,215 @@
+import unittest
+
+from adobe.core.errors import CapabilityError
+from adobe.premiere import Premiere
+from adobe.premiere.session import ClipProxy
+
+
+class _RecordingClient:
+    target = "default"
+
+    def __init__(self, *, methods=None):
+        self.calls = []
+        self._methods = methods
+
+    def capabilities(self):
+        methods = self._methods if self._methods is not None else {
+            "app": ["getVersion"],
+            "project": ["getActive", "getActiveSequence"],
+            "effect": ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
+        }
+        return [
+            {
+                "host": "premiere",
+                "target": "default",
+                "capabilities": {
+                    "host": "premiere",
+                    "bridgeKind": "uxp",
+                    "bridgeVersion": "0.1.0",
+                    "namespaces": list(methods.keys()),
+                    "methods": methods,
+                },
+            }
+        ]
+
+    def call(self, host, namespace, method, args=None, options=None, target=None):
+        self.calls.append(
+            {
+                "host": host,
+                "namespace": namespace,
+                "method": method,
+                "args": list(args or []),
+                "options": options or {},
+            }
+        )
+        if namespace == "project" and method == "getActiveSequence":
+            return {"id": "seq-1", "name": "AuditSeq"}
+        if namespace == "effect" and method == "listAvailable":
+            return {"mediaType": args[0]["mediaType"], "video": [], "audio": []}
+        if namespace == "effect" and method == "getEffects":
+            return {"componentCount": 2, "effects": []}
+        if namespace == "effect" and method == "addEffect":
+            return {"committed": True, "editCommitted": True, "readbackConfirmed": True}
+        if namespace == "effect" and method == "removeEffect":
+            return {"committed": True, "editCommitted": True, "readbackConfirmed": True}
+        if namespace == "effect" and method == "setParameter":
+            return {"committed": True, "editCommitted": True, "readbackConfirmed": True}
+        return {}
+
+
+class PremiereEffectsFacadeTests(unittest.TestCase):
+    def _clip(self):
+        return ClipProxy(
+            {
+                "id": "seq-1/video/0/0",
+                "idSource": "derived",
+                "sequenceId": "seq-1",
+                "mediaType": "video",
+                "track": 0,
+                "index": 0,
+                "projectItemId": "item-a",
+                "name": "clip_a.mp4",
+                "start": 2.0,
+                "end": 6.0,
+                "inPoint": 1.0,
+                "outPoint": 5.0,
+            }
+        )
+
+    def test_list_available_effects_and_validation(self):
+        client = _RecordingClient()
+        app = Premiere(client=client)
+        self.assertEqual(app.list_available_effects("video")["mediaType"], "video")
+        self.assertEqual(client.calls[-1]["namespace"], "effect")
+        self.assertEqual(client.calls[-1]["method"], "listAvailable")
+        self.assertEqual(app.listAvailableEffects("audio", timeoutMs=5000)["mediaType"], "audio")
+        self.assertEqual(client.calls[-1]["options"]["timeoutMs"], 5000)
+        with self.assertRaises(ValueError):
+            app.list_available_effects("invalid")
+
+    def test_sequence_effect_methods_and_aliases(self):
+        client = _RecordingClient()
+        app = Premiere(client=client)
+        seq = app.active_sequence
+        self.assertIsNotNone(seq)
+        clip = self._clip()
+
+        seq.get_clip_effects(clip, include_params=False, timeout_ms=4000)
+        self.assertEqual(client.calls[-1]["namespace"], "effect")
+        self.assertEqual(client.calls[-1]["method"], "getEffects")
+        self.assertEqual(client.calls[-1]["args"][2], {"includeParams": False})
+        seq.getClipEffects(clip, includeParams=True)
+        self.assertEqual(client.calls[-1]["args"][2], {"includeParams": True})
+
+        seq.add_clip_effect(
+            clip,
+            match_name="AE.ADBE Gaussian Blur 2",
+            index=2,
+            expected_project_guid="guid-1",
+            expected_project_path="D:/a.prproj",
+            command_name="Add blur",
+        )
+        call = client.calls[-1]
+        self.assertEqual(call["method"], "addEffect")
+        self.assertEqual(call["args"][2], {"matchName": "AE.ADBE Gaussian Blur 2", "index": 2})
+        self.assertEqual(
+            call["args"][3],
+            {"expectedProjectGuid": "guid-1", "expectedProjectPath": "D:/a.prproj"},
+        )
+        self.assertEqual(call["options"]["commandName"], "Add blur")
+        seq.addClipEffect(clip, displayName="参数均衡器")
+        self.assertEqual(client.calls[-1]["args"][2], {"displayName": "参数均衡器"})
+
+        seq.remove_clip_effect(
+            clip,
+            component_index=2,
+            expected_match_name="AE.ADBE Gaussian Blur 2",
+            expected_display_name="高斯模糊",
+            expected_project_guid="guid-1",
+            expected_project_path="D:/a.prproj",
+        )
+        self.assertEqual(
+            client.calls[-1]["args"][2],
+            {
+                "componentIndex": 2,
+                "expectedMatchName": "AE.ADBE Gaussian Blur 2",
+                "expectedDisplayName": "高斯模糊",
+            },
+        )
+        seq.removeClipEffect(clip, componentIndex=2)
+        self.assertEqual(client.calls[-1]["method"], "removeEffect")
+
+        seq.set_clip_effect_parameter(
+            clip,
+            component_index=2,
+            param_index=0,
+            value=42.5,
+            expected_match_name="AE.ADBE Gaussian Blur 2",
+            expected_component_display_name="高斯模糊",
+            expected_param_display_name="模糊度",
+            expected_project_guid="guid-1",
+            expected_project_path="D:/a.prproj",
+        )
+        self.assertEqual(
+            client.calls[-1]["args"][2],
+            {
+                "componentIndex": 2,
+                "paramIndex": 0,
+                "value": 42.5,
+                "expectedMatchName": "AE.ADBE Gaussian Blur 2",
+                "expectedComponentDisplayName": "高斯模糊",
+                "expectedParamDisplayName": "模糊度",
+            },
+        )
+        seq.setClipEffectParameter(clip, componentIndex=1, paramIndex=0, value=[0.25, 0.75])
+        self.assertEqual(client.calls[-1]["method"], "setParameter")
+
+    def test_validation_and_capability_guards(self):
+        client = _RecordingClient()
+        seq = Premiere(client=client).active_sequence
+        clip = self._clip()
+
+        with self.assertRaises(ValueError):
+            seq.get_clip_effects(clip, include_params="yes")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            seq.add_clip_effect(clip)
+        with self.assertRaises(ValueError):
+            seq.add_clip_effect(clip, match_name="A", display_name="B")
+        with self.assertRaises(ValueError):
+            seq.add_clip_effect(clip, match_name="")
+        with self.assertRaises(ValueError):
+            seq.add_clip_effect(clip, display_name="")
+        with self.assertRaises(ValueError):
+            seq.add_clip_effect(clip, match_name="A", index=-1)
+        with self.assertRaises(ValueError):
+            seq.add_clip_effect(clip, match_name="A", index=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            seq.remove_clip_effect(clip, component_index=-1)
+        with self.assertRaises(ValueError):
+            seq.remove_clip_effect(clip, component_index=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            seq.remove_clip_effect(clip, component_index=2, expected_match_name="")
+        with self.assertRaises(ValueError):
+            seq.remove_clip_effect(clip, component_index=2, expected_display_name=123)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            seq.set_clip_effect_parameter(clip, component_index=-1, param_index=0, value=1)
+        with self.assertRaises(ValueError):
+            seq.set_clip_effect_parameter(clip, component_index=0, param_index=True, value=1)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            seq.set_clip_effect_parameter(clip, component_index=0, param_index=0, value=1, expected_match_name="")
+        with self.assertRaises(ValueError):
+            seq.set_clip_effect_parameter(clip, component_index=0, param_index=0, value=1, expected_component_display_name=1)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            seq.set_clip_effect_parameter(clip, component_index=0, param_index=0, value=1, expected_param_display_name=1)  # type: ignore[arg-type]
+
+        old_client = _RecordingClient(methods={"app": ["getVersion"], "project": ["getActiveSequence"]})
+        old_app = Premiere(client=old_client)
+        with self.assertRaises(CapabilityError):
+            old_app.list_available_effects()
+        old_seq = old_app.active_sequence
+        with self.assertRaises(CapabilityError):
+            old_seq.get_clip_effects(clip)
+
+
+if __name__ == "__main__":
+    unittest.main()
