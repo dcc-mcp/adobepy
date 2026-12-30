@@ -34,6 +34,22 @@ class TestClassifyCiScope(unittest.TestCase):
         self.assertEqual(result["run_macos"], "false")
         self.assertEqual(result["run_package_macos"], "false")
 
+    def test_distribution_contract_doc_runs_portable_checks(self) -> None:
+        result = classifier.compute_decision(
+            event_name="pull_request",
+            branch="docs/distribution-contract-update",
+            changed_files=["docs/distribution-contract.md"],
+        )
+        self.assertEqual(result["scope"], "portable")
+        self.assertEqual(result["run_quality"], "true")
+        self.assertEqual(result["run_quick"], "true")
+        self.assertEqual(result["run_bridges"], "false")
+        self.assertEqual(result["run_release_parity"], "false")
+        self.assertEqual(result["run_package_windows"], "false")
+        self.assertEqual(result["run_package_linux"], "false")
+        self.assertEqual(result["run_macos"], "false")
+        self.assertEqual(result["run_package_macos"], "false")
+
     def test_portable_contract_pr_without_macos_label(self) -> None:
         result = classifier.compute_decision(
             event_name="pull_request",

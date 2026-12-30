@@ -39,6 +39,7 @@ DOCS_PATTERNS = (
 )
 
 PORTABLE_PATTERNS = (
+    "docs/distribution-contract.md",
     "python/adobe/*",
     "python/adobe/**/*",
     "python/tests/*",
