@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.22.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.21.0...adobepy-v0.22.0) (2026-12-30)
+
+
+### Features
+
+* **premiere:** expose native video transition discovery, add and remove ([49d2536](https://github.com/dcc-mcp/adobepy/commit/49d2536cf7e270fcfe4eb59e08bb04c356776d4a))
+* **premiere:** expose native video transition discovery, add and remove ([d2c51bc](https://github.com/dcc-mcp/adobepy/commit/d2c51bc2ce2e9721ef2b46d96ca7147a8ec29894))
+
+
+### Bug Fixes
+
+* **premiere:** reject moved neighbors before adding a shared video transition ([c46f8ab](https://github.com/dcc-mcp/adobepy/commit/c46f8ab7936123800d5c5e0feed36e8a56980a77))
+
 ## [0.21.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.20.1...adobepy-v0.21.0) (2026-12-29)
 
 
