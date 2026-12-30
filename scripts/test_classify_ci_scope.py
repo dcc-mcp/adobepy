@@ -133,6 +133,41 @@ class TestClassifyCiScope(unittest.TestCase):
             ["ubuntu-latest", "windows-latest", "macos-26"],
         )
 
+    def test_main_branch_auto_dispatch_runs_full_including_macos(self) -> None:
+        for changed in (None, ["README.md"]):
+            with self.subTest(changed=changed):
+                result = classifier.compute_decision(
+                    event_name="workflow_dispatch",
+                    branch="main",
+                    requested_scope="auto",
+                    changed_files=changed,
+                )
+                self.assertEqual(result["scope"], "full")
+                self.assertEqual(result["run_macos"], "true")
+                self.assertEqual(result["run_package_macos"], "true")
+                self.assertEqual(
+                    json.loads(result["quick_os_matrix"]),
+                    ["ubuntu-latest", "windows-latest", "macos-26"],
+                )
+
+    def test_normalize_preserves_leading_dots(self) -> None:
+        self.assertEqual(classifier._normalize("./.github/README.md"), ".github/README.md")
+        self.assertEqual(classifier._normalize("///./.gitignore"), ".gitignore")
+        self.assertEqual(classifier._normalize(".\\docs\\index.md"), "docs/index.md")
+        self.assertEqual(classifier.classify_path(".github/README.md"), "full")
+        self.assertEqual(classifier.classify_path("./.github/README.md"), "full")
+        self.assertEqual(classifier.classify_path(".gitignore"), "docs")
+        self.assertEqual(classifier.classify_path("///./.gitignore"), "docs")
+
+        result = classifier.compute_decision(
+            event_name="pull_request",
+            branch="docs/github-readme",
+            changed_files=[".github/README.md"],
+        )
+        self.assertEqual(result["scope"], "full")
+        self.assertEqual(result["run_release_parity"], "true")
+        self.assertEqual(result["run_package_windows"], "true")
+
     def test_manual_portable_dispatch_skips_macos_unless_requested(self) -> None:
         result = classifier.compute_decision(
             event_name="workflow_dispatch",

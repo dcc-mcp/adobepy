@@ -112,7 +112,13 @@ RELEASE_BRANCH_PREFIX = "release-please--branches--main"
 
 
 def _normalize(path: str) -> str:
-    return path.strip().replace("\\", "/").lstrip("./")
+    norm = path.strip().replace("\\", "/")
+    while norm.startswith("./") or norm.startswith("/"):
+        if norm.startswith("./"):
+            norm = norm[2:]
+        else:
+            norm = norm[1:]
+    return norm
 
 
 def _matches_any(path: str, patterns: Sequence[str]) -> bool:
@@ -181,6 +187,7 @@ def compute_decision(
     ref_name = (branch or "").strip()
     label_list = list(labels or [])
     req_scope = (requested_scope or "auto").strip().lower()
+    is_main_branch = ref_name == "main"
     is_release_branch = ref_name.startswith(RELEASE_BRANCH_PREFIX)
     has_ci_macos = _has_label(label_list, "ci:macos")
 
@@ -200,6 +207,9 @@ def compute_decision(
     elif is_release_branch:
         scope = "full"
         reason = "release-please branch requires full validation"
+    elif is_main_branch and event == "workflow_dispatch":
+        scope = "full"
+        reason = "main branch manual dispatch requires full validation"
     elif event == "pull_request":
         scope, reason = classify_files(changed_files or [])
     elif event == "workflow_dispatch":
@@ -219,7 +229,7 @@ def compute_decision(
     elif event == "workflow_dispatch" and req_scope in ("docs", "portable", "bridge"):
         run_macos = bool(include_macos) and scope in ("portable", "bridge")
         run_package_macos = False
-    elif is_release_branch or event == "push" or req_scope in ("full", "package"):
+    elif is_release_branch or (is_main_branch and event == "workflow_dispatch") or event == "push" or req_scope in ("full", "package"):
         run_macos = run_quick
         run_package_macos = run_package
     else:
