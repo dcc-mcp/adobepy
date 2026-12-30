@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -72,7 +73,7 @@ class TestClassifyCiScope(unittest.TestCase):
         self.assertEqual(result["scope"], "bridge")
         self.assertEqual(result["run_quick"], "true")
         self.assertEqual(result["run_bridges"], "true")
-        self.assertEqual(result["run_release_parity"], "false")
+        self.assertEqual(result["run_release_parity"], "true")
         self.assertEqual(result["run_package_windows"], "false")
         self.assertEqual(result["run_macos"], "false")
 
@@ -167,6 +168,103 @@ class TestClassifyCiScope(unittest.TestCase):
         self.assertEqual(result["scope"], "full")
         self.assertEqual(result["run_release_parity"], "true")
         self.assertEqual(result["run_package_windows"], "true")
+
+    def test_release_please_branch_cannot_narrow_scope_manually(self) -> None:
+        for req_scope in ("docs", "portable", "bridge", "package", "full", "auto"):
+            for include_macos in (False, True):
+                with self.subTest(requested_scope=req_scope, include_macos=include_macos):
+                    result = classifier.compute_decision(
+                        event_name="workflow_dispatch",
+                        branch="release-please--branches--main--components--adobepy",
+                        requested_scope=req_scope,
+                        include_macos=include_macos,
+                        changed_files=["README.md"],
+                    )
+                    self.assertEqual(result["scope"], "full")
+                    self.assertEqual(result["run_quick"], "true")
+                    self.assertEqual(result["run_bridges"], "true")
+                    self.assertEqual(result["run_release_parity"], "true")
+                    self.assertEqual(result["run_package_windows"], "true")
+                    self.assertEqual(result["run_package_linux"], "true")
+                    self.assertEqual(result["run_macos"], "true")
+                    self.assertEqual(result["run_package_macos"], "true")
+                    self.assertEqual(
+                        json.loads(result["quick_os_matrix"]),
+                        ["ubuntu-latest", "windows-latest", "macos-26"],
+                    )
+
+    def test_main_branch_dispatch_cannot_narrow_scope_manually(self) -> None:
+        for req_scope in ("docs", "portable", "bridge"):
+            with self.subTest(requested_scope=req_scope):
+                result = classifier.compute_decision(
+                    event_name="workflow_dispatch",
+                    branch="main",
+                    requested_scope=req_scope,
+                    include_macos=False,
+                    changed_files=["README.md"],
+                )
+                self.assertEqual(result["scope"], "full")
+                self.assertEqual(result["run_release_parity"], "true")
+                self.assertEqual(result["run_package_windows"], "true")
+                self.assertEqual(result["run_macos"], "true")
+                self.assertEqual(result["run_package_macos"], "true")
+
+    def test_git_changed_files_includes_rename_source_and_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            def run_git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=tmp,
+                    check=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=True,
+                )
+                return proc.stdout.strip()
+
+            run_git("init")
+            run_git("config", "user.name", "Test User")
+            run_git("config", "user.email", "test@example.com")
+
+            src_dir = os.path.join(tmp, "crates", "adobepy-broker")
+            os.makedirs(src_dir, exist_ok=True)
+            src_file = os.path.join(src_dir, "lib.rs")
+            with open(src_file, "w", encoding="utf-8") as handle:
+                handle.write("pub fn example() -> i32 {\n    42\n}\n")
+
+            run_git("add", ".")
+            run_git("commit", "-m", "initial")
+            base_sha = run_git("rev-parse", "HEAD")
+
+            docs_dir = os.path.join(tmp, "docs")
+            os.makedirs(docs_dir, exist_ok=True)
+            dst_file = os.path.join(docs_dir, "moved.md")
+            os.rename(src_file, dst_file)
+
+            run_git("add", "-A")
+            run_git("commit", "-m", "rename source into docs")
+            head_sha = run_git("rev-parse", "HEAD")
+
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                changed = classifier._git_changed_files(base_sha, head_sha)
+            finally:
+                os.chdir(prev_cwd)
+
+            self.assertIsNotNone(changed)
+            assert changed is not None
+            self.assertIn("crates/adobepy-broker/lib.rs", changed)
+            self.assertIn("docs/moved.md", changed)
+
+            result = classifier.compute_decision(
+                event_name="pull_request",
+                branch="refactor/move-file",
+                changed_files=changed,
+            )
+            self.assertEqual(result["scope"], "full")
+            self.assertEqual(result["run_release_parity"], "true")
+            self.assertEqual(result["run_package_windows"], "true")
 
     def test_manual_portable_dispatch_skips_macos_unless_requested(self) -> None:
         result = classifier.compute_decision(

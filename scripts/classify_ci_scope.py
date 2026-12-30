@@ -191,7 +191,16 @@ def compute_decision(
     is_release_branch = ref_name.startswith(RELEASE_BRANCH_PREFIX)
     has_ci_macos = _has_label(label_list, "ci:macos")
 
-    if req_scope not in ("auto", "full", "docs", "portable", "bridge", "package"):
+    if event == "push":
+        scope = "full"
+        reason = "push event runs full validation"
+    elif is_release_branch:
+        scope = "full"
+        reason = "release-please branch requires full validation"
+    elif is_main_branch and event == "workflow_dispatch":
+        scope = "full"
+        reason = "main branch manual dispatch requires full validation"
+    elif req_scope not in ("auto", "full", "docs", "portable", "bridge", "package"):
         scope = "full"
         reason = "unknown requested scope {!r} (fail-closed)".format(req_scope)
     elif req_scope != "auto":
@@ -201,15 +210,6 @@ def compute_decision(
         else:
             scope = req_scope
             reason = "explicit manual scope: {}".format(req_scope)
-    elif event == "push":
-        scope = "full"
-        reason = "push event runs full validation"
-    elif is_release_branch:
-        scope = "full"
-        reason = "release-please branch requires full validation"
-    elif is_main_branch and event == "workflow_dispatch":
-        scope = "full"
-        reason = "main branch manual dispatch requires full validation"
     elif event == "pull_request":
         scope, reason = classify_files(changed_files or [])
     elif event == "workflow_dispatch":
@@ -220,16 +220,19 @@ def compute_decision(
 
     run_quick = scope in ("portable", "bridge", "full")
     run_bridges = scope in ("bridge", "full")
-    run_release_parity = scope == "full"
+    run_release_parity = scope in ("bridge", "full")
     run_package = scope == "full"
 
-    if event == "pull_request":
+    if is_release_branch or (is_main_branch and event == "workflow_dispatch") or event == "push":
+        run_macos = run_quick
+        run_package_macos = run_package
+    elif event == "pull_request":
         run_macos = bool(include_macos or has_ci_macos) and scope in ("portable", "bridge", "full")
         run_package_macos = bool(include_macos or has_ci_macos) and run_package
     elif event == "workflow_dispatch" and req_scope in ("docs", "portable", "bridge"):
         run_macos = bool(include_macos) and scope in ("portable", "bridge")
         run_package_macos = False
-    elif is_release_branch or (is_main_branch and event == "workflow_dispatch") or event == "push" or req_scope in ("full", "package"):
+    elif req_scope in ("full", "package"):
         run_macos = run_quick
         run_package_macos = run_package
     else:
@@ -262,7 +265,7 @@ def _git_changed_files(base_sha: str, head_sha: str) -> Optional[List[str]]:
         return None
     try:
         proc = subprocess.run(
-            ["git", "diff", "--name-only", base_sha, head_sha],
+            ["git", "diff", "--name-only", "--no-renames", base_sha, head_sha],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

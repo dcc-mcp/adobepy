@@ -32,7 +32,7 @@ permissions:
 # Release publishing workflows (release-please.yml, release.yml) keep their
 # own non-cancelling concurrency groups.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.scope || 'auto' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.scope || 'auto' }}-${{ inputs.include_macos || false }}
   cancel-in-progress: true
 
 jobs:
