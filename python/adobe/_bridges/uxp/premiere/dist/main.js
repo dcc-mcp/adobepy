@@ -1710,8 +1710,9 @@
           }
         }
         const changedValue = value !== void 0 && (!prior || !sameValue(prior.value, value));
-        if (!newHold && interpolation !== void 0 && (changedValue || interpolation !== prior?.interpolation)) {
-          const mode = property(constants, interpolation.toUpperCase());
+        const targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? void 0 : void 0);
+        if (!newHold && targetInterpolation !== void 0 && (changedValue || targetInterpolation !== prior?.interpolation)) {
+          const mode = property(constants, targetInterpolation.toUpperCase());
           if (typeof mode !== "number") unavailable("Premiere InterpolationMode");
           const set = method(param, "createSetInterpolationAtKeyframeAction");
           actions.push(() => set(time, mode, true));

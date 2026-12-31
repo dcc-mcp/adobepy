@@ -451,6 +451,78 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   assert.strictEqual(transactions(), beforeNew + 4);
   opacity.createAddKeyframeAction = addKey;
   opacity.createSetInterpolationAtKeyframeAction = setAt;
+
+  // Value-only updates on existing scalar keys must preserve their prior interpolation mode
+  // inside the same transaction instead of committing linear and reporting readback mismatch.
+  keys.clear();
+  opacity.setTimeVaryingForTest(true);
+  const tHold = "0", tBezier = "711244800000", tLinear = "1066867200000";
+  const seedMixed = [
+    { sourceTicks: tHold, value: 10 },
+    { sourceTicks: tBezier, value: 20 },
+    { sourceTicks: tLinear, value: 30 }
+  ];
+  assert.ok(okResult(await call("set", { ...target, keyframes: seedMixed })).readbackConfirmed);
+  assert.ok(okResult(await call("set", { ...target, keyframes: [
+    { sourceTicks: tHold, interpolation: "hold" },
+    { sourceTicks: tBezier, interpolation: "bezier" }
+  ] })).readbackConfirmed);
+  const beforePreserve = transactions();
+  const holdValOnly = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 45 }] }));
+  assert.ok(holdValOnly.committed && holdValOnly.readbackConfirmed);
+  assert.strictEqual(keys.get(tHold).value.value, 45);
+  assert.strictEqual(keys.get(tHold).mode, 4);
+  assert.strictEqual(transactions(), beforePreserve + 1);
+  // Idempotent value-only update on HOLD does zero work.
+  const holdIdem = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 45 }] }));
+  assert.strictEqual(holdIdem.committed, false);
+  assert.strictEqual(holdIdem.readbackConfirmed, true);
+  assert.strictEqual(transactions(), beforePreserve + 1);
+  // Bezier & linear value-only updates preserve mode.
+  const bezValOnly = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tBezier, value: 55 }] }));
+  assert.ok(bezValOnly.committed && bezValOnly.readbackConfirmed);
+  assert.strictEqual(keys.get(tBezier).value.value, 55);
+  assert.strictEqual(keys.get(tBezier).mode, 5);
+  const linValOnly = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tLinear, value: 65 }] }));
+  assert.ok(linValOnly.committed && linValOnly.readbackConfirmed);
+  assert.strictEqual(keys.get(tLinear).value.value, 65);
+  assert.strictEqual(keys.get(tLinear).mode, 0);
+  // Multi-key value-only batch on existing HOLD + BEZIER keys succeeds in one transaction (not rejected as new HOLD).
+  const batchPreserve = okResult(await call("set", { ...target, keyframes: [
+    { sourceTicks: tHold, value: 46 },
+    { sourceTicks: tBezier, value: 56 }
+  ] }));
+  assert.ok(batchPreserve.committed && batchPreserve.readbackConfirmed);
+  assert.strictEqual(keys.get(tHold).mode, 4);
+  assert.strictEqual(keys.get(tBezier).mode, 5);
+  assert.strictEqual(transactions(), beforePreserve + 4);
+  // Explicit mode changes on existing keys remain supported.
+  const holdToBez = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "bezier" }] }));
+  assert.ok(holdToBez.committed && holdToBez.readbackConfirmed && keys.get(tHold).mode === 5);
+  const bezToLin = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "linear" }] }));
+  assert.ok(bezToLin.committed && bezToLin.readbackConfirmed && keys.get(tHold).mode === 0);
+  // Missing createSetInterpolationAtKeyframeAction fails before transaction when preserving HOLD.
+  assert.ok(okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "hold" }] })).readbackConfirmed);
+  const beforeMissing = transactions();
+  delete opacity.createSetInterpolationAtKeyframeAction;
+  errResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 77 }] }));
+  assert.strictEqual(transactions(), beforeMissing);
+  assert.strictEqual(keys.get(tHold).value.value, 46);
+  assert.strictEqual(keys.get(tHold).mode, 4);
+  opacity.createSetInterpolationAtKeyframeAction = setAt;
+  // PointF value-only update must NOT guess or call createSetInterpolationAtKeyframeAction.
+  let pointInterpCalls = 0;
+  const origPointInterp = point.createSetInterpolationAtKeyframeAction;
+  point.createSetInterpolationAtKeyframeAction = (...args) => { pointInterpCalls++; return origPointInterp(...args); };
+  const pointValOnly = okResult(await call("set", { ...target, componentIndex: 1, expectedMatchName: "AE.ADBE Motion",
+    expectedParamDisplayName: point.displayName, keyframes: [{ sourceTicks: first, value: [0.4, 0.6] }] }));
+  assert.ok(pointValOnly.committed && pointValOnly.readbackConfirmed);
+  assert.deepStrictEqual(pointValOnly.keyframes[0].value, [0.4, 0.6]);
+  assert.strictEqual(pointValOnly.keyframes[0].interpolation, null);
+  assert.strictEqual(pointValOnly.interpolationVerified, false);
+  assert.strictEqual(pointInterpCalls, 0);
+  point.createSetInterpolationAtKeyframeAction = origPointInterp;
+
   console.log("Premiere keyframe bridge tests passed");
 }
 

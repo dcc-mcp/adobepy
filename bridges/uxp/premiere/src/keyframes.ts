@@ -227,8 +227,9 @@ async function plan(state: State, spec: Record<string, unknown>, remove: boolean
         }
       }
       const changedValue = value !== undefined && (!prior || !sameValue(prior.value, value));
-      if (!newHold && interpolation !== undefined && (changedValue || interpolation !== prior?.interpolation)) {
-        const mode = property(constants, interpolation.toUpperCase());
+      const targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? undefined : undefined);
+      if (!newHold && targetInterpolation !== undefined && (changedValue || targetInterpolation !== prior?.interpolation)) {
+        const mode = property(constants, targetInterpolation.toUpperCase());
         if (typeof mode !== "number") unavailable("Premiere InterpolationMode");
         const set = method(param, "createSetInterpolationAtKeyframeAction");
         actions.push(() => set(time, mode, true));
