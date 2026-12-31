@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.23.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.22.0...adobepy-v0.23.0) (2026-12-31)
+
+
+### Features
+
+* **premiere:** align component keyframes and detached HOLD fix onto 0.22.0 main ([9f696ef](https://github.com/dcc-mcp/adobepy/commit/9f696ef9e26386a31bab41b1f6e6b2d472af14c0))
+* **premiere:** list, set and remove component parameter keyframes in source ticks ([5e667bc](https://github.com/dcc-mcp/adobepy/commit/5e667bc940ead42cf0659312bbc1b624d98a7d04))
+
+
+### Bug Fixes
+
+* **ci:** classify docs/distribution-contract.md as portable scope ([6df1401](https://github.com/dcc-mcp/adobepy/commit/6df140120a92c6ccb725c934bc338edcda79506a))
+* **ci:** preserve leading dots and run full macOS checks on main dispatch ([f58df23](https://github.com/dcc-mcp/adobepy/commit/f58df23848ccb6a21effa0005aef769a3438dbc5))
+* **ci:** prevent release-branch scope narrowing and harden diff/concurrency ([781704b](https://github.com/dcc-mcp/adobepy/commit/781704bea5cee499ba149dca9bcee8903ed45138))
+* **deps:** update ws to 8.23.4 for security audit ([#183](https://github.com/dcc-mcp/adobepy/issues/183)) ([5c4832b](https://github.com/dcc-mcp/adobepy/commit/5c4832b480c5d5beb318a3d1ae118e440547f847))
+* **premiere:** preserve existing keyframe interpolation on value-only updates ([0d4d12b](https://github.com/dcc-mcp/adobepy/commit/0d4d12ba9bfd4f0ae18757e62362d1dcc2acbb91))
+* **premiere:** reject value-only keyframe edits when prior interpolation is unreadable ([f111ab4](https://github.com/dcc-mcp/adobepy/commit/f111ab4ecc7d3ae5dda71a6b3c53c245d9343387))
+* **premiere:** restore pre-transaction reject for new PointF HOLD keyframes ([ba8ac42](https://github.com/dcc-mcp/adobepy/commit/ba8ac42073e8c16447f6ab5811a319da23718146))
+* **premiere:** set detached keyframe mode for scalar value updates ([909e712](https://github.com/dcc-mcp/adobepy/commit/909e71288bc8811bf5c9af1bc80dfd16f4791bf6))
+* **premiere:** validate planned keyframe count against collection limit ([19a5923](https://github.com/dcc-mcp/adobepy/commit/19a592399c50914f226cfd47addcb676cde47a02))
+
 ## [0.22.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.21.0...adobepy-v0.22.0) (2026-12-30)
 
 
