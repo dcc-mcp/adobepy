@@ -630,6 +630,34 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   assert.strictEqual(timeInterpCalls, 0);
   opacity.createSetInterpolationAtKeyframeAction = setAt;
 
+  // Enforce the bridge collection limit (10,000) on the final planned curve size.
+  keys.clear();
+  opacity.setTimeVaryingForTest(true);
+  for (let i = 0; i < 10000; i++) {
+    const t = String(i);
+    keys.set(t, { position: { ticks: t }, value: { value: 50 }, mode: 0, getTemporalInterpolationMode: async () => 0 });
+  }
+  const beforeLimit = transactions();
+  const overLimit = errResult(await call("set", { ...target, keyframes: [{ sourceTicks: "10000", value: 80 }] }));
+  assert.strictEqual(overLimit.code, -32004);
+  assert.strictEqual(transactions(), beforeLimit);
+  assert.strictEqual(keys.size, 10000);
+  assert.strictEqual(keys.has("10000"), false);
+  // Updating an existing tick at the limit keeps size at 10,000 and succeeds.
+  const sameLimit = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: "9999", value: 80 }] }));
+  assert.ok(sameLimit.committed && sameLimit.readbackConfirmed);
+  assert.strictEqual(keys.size, 10000);
+  assert.strictEqual(keys.get("9999").value.value, 80);
+  assert.strictEqual(transactions(), beforeLimit + 1);
+  // Adding one new tick while clearRange removes one existing tick stays at 10,000 and succeeds.
+  const replacedLimit = okResult(await call("set", { ...target, clearRange: ["0", "1"],
+    keyframes: [{ sourceTicks: "10000", value: 90 }] }));
+  assert.ok(replacedLimit.committed && replacedLimit.readbackConfirmed);
+  assert.strictEqual(keys.size, 10000);
+  assert.strictEqual(keys.has("0"), false);
+  assert.strictEqual(keys.get("10000").value.value, 90);
+  assert.strictEqual(transactions(), beforeLimit + 2);
+
   console.log("Premiere keyframe bridge tests passed");
 }
 

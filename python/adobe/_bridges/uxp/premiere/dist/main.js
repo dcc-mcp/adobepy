@@ -1736,6 +1736,7 @@
       actions.push(() => erase(time, true));
       expected.delete(t);
     }
+    host.validateCollectionCount(expected.size);
     if (remove && toggle) {
       if (expected.size) unavailable("Cannot disable animation with unselected keyframes");
       if (data.isTimeVarying) {

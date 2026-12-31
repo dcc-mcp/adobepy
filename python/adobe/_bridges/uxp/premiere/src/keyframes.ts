@@ -254,6 +254,7 @@ async function plan(state: State, spec: Record<string, unknown>, remove: boolean
     actions.push(() => erase(time, true));
     expected.delete(t);
   }
+  host.validateCollectionCount(expected.size);
   if (remove && toggle) {
     if (expected.size) unavailable("Cannot disable animation with unselected keyframes");
     if (data.isTimeVarying) {
