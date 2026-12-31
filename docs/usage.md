@@ -340,10 +340,12 @@ or a PointF pair written as `[x, y]`. Interpolation accepts `linear`, `hold` or
 `bezier` and can be changed alone at an existing tick. A multi-key request
 that specifies `hold` for any new tick is rejected before the transaction.
 Premiere 25.6.3 can leave some of those keys linear even after a successful
-commit. For one new HOLD key, the bridge sets and checks the mode on the
-detached key before adding it. A missing setter or unverifiable mode stops the
-write. Check `readbackConfirmed` after commit. On 25.6.3, setting the mode by
-time before insertion can change the key at tick zero instead.
+commit. For one new HOLD key, or any scalar value update that sets or preserves an
+interpolation mode, the bridge sets and checks the mode on the detached key
+before adding it. A missing setter or unverifiable mode stops the write. Check
+`readbackConfirmed` after commit. On 25.6.3, combining a time-based mode action
+with `createAddKeyframeAction` in the same transaction can change the key at
+tick zero (new key) or revert the updated value (existing key).
 
 For multiple new HOLD keys, explicitly add values without modes first. After
 confirmed readback, list the keys again and verify every target tick before a

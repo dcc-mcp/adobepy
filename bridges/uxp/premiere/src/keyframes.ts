@@ -187,15 +187,20 @@ async function plan(state: State, spec: Record<string, unknown>, remove: boolean
       if (!prior && interpolation === "hold" && spec.keyframes.length > 1) {
         unavailable("Premiere HOLD on a new key in a multi-key batch");
       }
-      const newHold = !prior && interpolation === "hold";
       const time = nativeTime(t);
       // A same-time add updates the existing key. Never remove and recreate that key.
       deleting.delete(t);
+      let changedValue = false;
+      let targetInterpolation = interpolation;
+      let detachedMode = false;
       if (value !== undefined) {
         if (!validValue(data.parameter.valueType, value)) unavailable("Premiere keyframe value type");
         if (data.component.matchName?.startsWith("Internal Volume ") && data.parameter.index === 1 &&
             typeof value === "number" && (value < 0 || value > 1)) unavailable("Premiere Volume level in [0, 1]");
-        if (!prior || !sameValue(prior.value, value)) {
+        changedValue = !prior || !sameValue(prior.value, value);
+        targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? undefined : undefined);
+        detachedMode = changedValue && data.parameter.valueType === "number" && targetInterpolation !== undefined;
+        if (changedValue) {
           if (prior && interpolation === undefined && prior.interpolation === null) {
             unavailable("Premiere interpolation for value-only update on an existing key with unreadable mode");
           }
@@ -214,24 +219,25 @@ async function plan(state: State, spec: Record<string, unknown>, remove: boolean
             if (property(frame.position, "ticks") !== t) unavailable("Premiere keyframe position");
             return frame;
           };
-          if (newHold) {
-            // A time-based action can hit tick zero before the new key exists (25.6.3).
-            // Prepare only a detached key here. The transaction callback must stay synchronous.
+          if (detachedMode) {
+            // On Premiere 25.6.3, a time-based interpolation action in the same transaction as
+            // createAddKeyframeAction can hit tick zero (new key) or revert the updated value
+            // (existing key). Prepare and verify the detached key mode before the transaction.
             const frame = makeFrame();
-            const mode = property(constants, "HOLD");
+            const mode = property(constants, targetInterpolation!.toUpperCase());
             if (typeof mode !== "number" ||
                 await method(frame, "setTemporalInterpolationMode")(mode) !== true ||
                 await method(frame, "getTemporalInterpolationMode")() !== mode ||
-                property(frame.position, "ticks") !== t) unavailable("Premiere detached HOLD keyframe");
+                property(frame.position, "ticks") !== t) {
+              unavailable("Premiere detached " + targetInterpolation!.toUpperCase() + " keyframe");
+            }
             actions.push(() => add(frame));
           } else {
             actions.push(() => add(makeFrame()));
           }
         }
       }
-      const changedValue = value !== undefined && (!prior || !sameValue(prior.value, value));
-      const targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? undefined : undefined);
-      if (!newHold && targetInterpolation !== undefined && (changedValue || targetInterpolation !== prior?.interpolation)) {
+      if (!detachedMode && targetInterpolation !== undefined && (changedValue || targetInterpolation !== prior?.interpolation)) {
         const mode = property(constants, targetInterpolation.toUpperCase());
         if (typeof mode !== "number") unavailable("Premiere InterpolationMode");
         const set = method(param, "createSetInterpolationAtKeyframeAction");

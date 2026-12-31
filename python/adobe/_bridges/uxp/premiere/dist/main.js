@@ -1677,13 +1677,18 @@
         if (!prior && interpolation === "hold" && spec.keyframes.length > 1) {
           unavailable("Premiere HOLD on a new key in a multi-key batch");
         }
-        const newHold = !prior && interpolation === "hold";
         const time = nativeTime(t);
         deleting.delete(t);
+        let changedValue = false;
+        let targetInterpolation = interpolation;
+        let detachedMode = false;
         if (value !== void 0) {
           if (!validValue(data.parameter.valueType, value)) unavailable("Premiere keyframe value type");
           if (data.component.matchName?.startsWith("Internal Volume ") && data.parameter.index === 1 && typeof value === "number" && (value < 0 || value > 1)) unavailable("Premiere Volume level in [0, 1]");
-          if (!prior || !sameValue(prior.value, value)) {
+          changedValue = !prior || !sameValue(prior.value, value);
+          targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? void 0 : void 0);
+          detachedMode = changedValue && data.parameter.valueType === "number" && targetInterpolation !== void 0;
+          if (changedValue) {
             if (prior && interpolation === void 0 && prior.interpolation === null) {
               unavailable("Premiere interpolation for value-only update on an existing key with unreadable mode");
             }
@@ -1702,19 +1707,19 @@
               if (property(frame.position, "ticks") !== t) unavailable("Premiere keyframe position");
               return frame;
             };
-            if (newHold) {
+            if (detachedMode) {
               const frame = makeFrame();
-              const mode = property(constants, "HOLD");
-              if (typeof mode !== "number" || await method(frame, "setTemporalInterpolationMode")(mode) !== true || await method(frame, "getTemporalInterpolationMode")() !== mode || property(frame.position, "ticks") !== t) unavailable("Premiere detached HOLD keyframe");
+              const mode = property(constants, targetInterpolation.toUpperCase());
+              if (typeof mode !== "number" || await method(frame, "setTemporalInterpolationMode")(mode) !== true || await method(frame, "getTemporalInterpolationMode")() !== mode || property(frame.position, "ticks") !== t) {
+                unavailable("Premiere detached " + targetInterpolation.toUpperCase() + " keyframe");
+              }
               actions.push(() => add(frame));
             } else {
               actions.push(() => add(makeFrame()));
             }
           }
         }
-        const changedValue = value !== void 0 && (!prior || !sameValue(prior.value, value));
-        const targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? void 0 : void 0);
-        if (!newHold && targetInterpolation !== void 0 && (changedValue || targetInterpolation !== prior?.interpolation)) {
+        if (!detachedMode && targetInterpolation !== void 0 && (changedValue || targetInterpolation !== prior?.interpolation)) {
           const mode = property(constants, targetInterpolation.toUpperCase());
           if (typeof mode !== "number") unavailable("Premiere InterpolationMode");
           const set = method(param, "createSetInterpolationAtKeyframeAction");

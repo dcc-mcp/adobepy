@@ -453,7 +453,8 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   opacity.createSetInterpolationAtKeyframeAction = setAt;
 
   // Value-only updates on existing scalar keys must preserve their prior interpolation mode
-  // inside the same transaction instead of committing linear and reporting readback mismatch.
+  // via the detached keyframe object (never combining add + setInterpolation in one transaction,
+  // which reverts updated values on Premiere 25.6.3).
   keys.clear();
   opacity.setTimeVaryingForTest(true);
   const tHold = "0", tBezier = "711244800000", tLinear = "1066867200000";
@@ -467,18 +468,22 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
     { sourceTicks: tHold, interpolation: "hold" },
     { sourceTicks: tBezier, interpolation: "bezier" }
   ] })).readbackConfirmed);
+  let scalarInterpCalls = 0;
+  opacity.createSetInterpolationAtKeyframeAction = (...args) => { scalarInterpCalls++; return setAt(...args); };
   const beforePreserve = transactions();
   const holdValOnly = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 45 }] }));
   assert.ok(holdValOnly.committed && holdValOnly.readbackConfirmed);
   assert.strictEqual(keys.get(tHold).value.value, 45);
   assert.strictEqual(keys.get(tHold).mode, 4);
   assert.strictEqual(transactions(), beforePreserve + 1);
+  assert.strictEqual(scalarInterpCalls, 0);
   // Idempotent value-only update on HOLD does zero work.
   const holdIdem = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 45 }] }));
   assert.strictEqual(holdIdem.committed, false);
   assert.strictEqual(holdIdem.readbackConfirmed, true);
   assert.strictEqual(transactions(), beforePreserve + 1);
-  // Bezier & linear value-only updates preserve mode.
+  assert.strictEqual(scalarInterpCalls, 0);
+  // Bezier & linear value-only updates preserve mode via detached add only.
   const bezValOnly = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tBezier, value: 55 }] }));
   assert.ok(bezValOnly.committed && bezValOnly.readbackConfirmed);
   assert.strictEqual(keys.get(tBezier).value.value, 55);
@@ -487,6 +492,7 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   assert.ok(linValOnly.committed && linValOnly.readbackConfirmed);
   assert.strictEqual(keys.get(tLinear).value.value, 65);
   assert.strictEqual(keys.get(tLinear).mode, 0);
+  assert.strictEqual(scalarInterpCalls, 0);
   // Multi-key value-only batch on existing HOLD + BEZIER keys succeeds in one transaction (not rejected as new HOLD).
   const batchPreserve = okResult(await call("set", { ...target, keyframes: [
     { sourceTicks: tHold, value: 46 },
@@ -496,18 +502,45 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   assert.strictEqual(keys.get(tHold).mode, 4);
   assert.strictEqual(keys.get(tBezier).mode, 5);
   assert.strictEqual(transactions(), beforePreserve + 4);
-  // Explicit mode changes on existing keys remain supported.
-  const holdToBez = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "bezier" }] }));
-  assert.ok(holdToBez.committed && holdToBez.readbackConfirmed && keys.get(tHold).mode === 5);
-  const bezToLin = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "linear" }] }));
-  assert.ok(bezToLin.committed && bezToLin.readbackConfirmed && keys.get(tHold).mode === 0);
-  // Missing createSetInterpolationAtKeyframeAction fails before transaction when preserving HOLD.
-  assert.ok(okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "hold" }] })).readbackConfirmed);
+  assert.strictEqual(scalarInterpCalls, 0);
+  // Explicit value + mode changes on existing scalar keys also use detached add only.
+  const valAndMode = okResult(await call("set", { ...target, keyframes: [
+    { sourceTicks: tHold, value: 48, interpolation: "bezier" },
+    { sourceTicks: tBezier, value: 58, interpolation: "hold" }
+  ] }));
+  assert.ok(valAndMode.committed && valAndMode.readbackConfirmed);
+  assert.strictEqual(keys.get(tHold).value.value, 48);
+  assert.strictEqual(keys.get(tHold).mode, 5);
+  assert.strictEqual(keys.get(tBezier).value.value, 58);
+  assert.strictEqual(keys.get(tBezier).mode, 4);
+  assert.strictEqual(scalarInterpCalls, 0);
+  // Explicit mode-only changes on existing keys remain supported and use createSetInterpolationAtKeyframeAction.
+  const holdToBez = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "hold" }] }));
+  assert.ok(holdToBez.committed && holdToBez.readbackConfirmed && keys.get(tHold).mode === 4);
+  const bezToLin = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tBezier, interpolation: "linear" }] }));
+  assert.ok(bezToLin.committed && bezToLin.readbackConfirmed && keys.get(tBezier).mode === 0);
+  assert.strictEqual(scalarInterpCalls, 2);
+  // Detached setter/getter failure on HOLD value-only update fails before transaction (zero write).
   const beforeMissing = transactions();
+  for (const fault of [
+    k => { delete k.setTemporalInterpolationMode; },
+    k => { delete k.getTemporalInterpolationMode; },
+    k => { k.setTemporalInterpolationMode = async () => false; },
+    k => { k.getTemporalInterpolationMode = async () => 0; }
+  ]) {
+    opacity.createKeyframe = v => { const k = make(v); fault(k); return k; };
+    const detFail = errResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 77 }] }));
+    assert.strictEqual(detFail.code, -32004);
+    assert.strictEqual(transactions(), beforeMissing);
+    assert.strictEqual(keys.get(tHold).value.value, 48);
+    assert.strictEqual(keys.get(tHold).mode, 4);
+  }
+  opacity.createKeyframe = make;
+  // Missing createSetInterpolationAtKeyframeAction still fails before transaction for mode-only edits.
   delete opacity.createSetInterpolationAtKeyframeAction;
-  errResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 77 }] }));
+  const modeOnlyFail = errResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, interpolation: "bezier" }] }));
+  assert.strictEqual(modeOnlyFail.code, -32004);
   assert.strictEqual(transactions(), beforeMissing);
-  assert.strictEqual(keys.get(tHold).value.value, 46);
   assert.strictEqual(keys.get(tHold).mode, 4);
   opacity.createSetInterpolationAtKeyframeAction = setAt;
   // Existing keys whose interpolation reads as null (PointF or unrecognized scalar modes)
@@ -563,21 +596,25 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
     keyframes: [{ sourceTicks: tHold, value: 99 }] }));
   assert.strictEqual(timeRej.code, -32004);
   assert.strictEqual(transactions(), beforeTimeReject);
-  assert.strictEqual(keys.get(tHold).value.value, 46);
+  assert.strictEqual(keys.get(tHold).value.value, 48);
   assert.strictEqual(keys.get(tHold).mode, 6);
   assert.ok(keys.has(tLinear));
   // Idempotent same-value update on unknown scalar mode stays a zero-write no-op.
-  const timeIdem = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 46 }] }));
+  const timeIdem = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 48 }] }));
   assert.strictEqual(timeIdem.committed, false);
   assert.strictEqual(timeIdem.readbackConfirmed, true);
   assert.strictEqual(transactions(), beforeTimeReject);
   assert.strictEqual(keys.get(tHold).mode, 6);
-  // Explicit interpolation on unknown scalar mode updates value and confirms readback.
+  // Explicit interpolation on unknown scalar mode updates value via detached add only and confirms readback.
+  let timeInterpCalls = 0;
+  opacity.createSetInterpolationAtKeyframeAction = (...args) => { timeInterpCalls++; return setAt(...args); };
   const timeExplicit = okResult(await call("set", { ...target,
     keyframes: [{ sourceTicks: tHold, value: 52, interpolation: "hold" }] }));
   assert.ok(timeExplicit.committed && timeExplicit.readbackConfirmed);
   assert.strictEqual(keys.get(tHold).value.value, 52);
   assert.strictEqual(keys.get(tHold).mode, 4);
+  assert.strictEqual(timeInterpCalls, 0);
+  opacity.createSetInterpolationAtKeyframeAction = setAt;
 
   console.log("Premiere keyframe bridge tests passed");
 }
