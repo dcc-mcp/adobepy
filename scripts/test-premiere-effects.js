@@ -319,7 +319,7 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   const off = okResult(await call("remove", { ...target, sourceTicks: [precise], disableTimeVarying: true }));
   assert.ok(off.readbackConfirmed && !off.isTimeVarying && !off.keyframes.length);
   const point = videoChain.components[1].getParam(0);
-  animate(point, true);
+  const pointKeys = animate(point, true);
   const placed = okResult(await call("set", { ...add, componentIndex: 1, expectedMatchName: "AE.ADBE Motion",
     expectedParamDisplayName: point.displayName, keyframes: [{ sourceTicks: first, value: [0.25, 0.75] }] }));
   assert.ok(placed.readbackConfirmed);
@@ -510,18 +510,74 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   assert.strictEqual(keys.get(tHold).value.value, 46);
   assert.strictEqual(keys.get(tHold).mode, 4);
   opacity.createSetInterpolationAtKeyframeAction = setAt;
-  // PointF value-only update must NOT guess or call createSetInterpolationAtKeyframeAction.
+  // Existing keys whose interpolation reads as null (PointF or unrecognized scalar modes)
+  // must reject value-only value changes before the transaction instead of silently resetting mode.
+  const pointTarget = { ...target, componentIndex: 1, expectedMatchName: "AE.ADBE Motion",
+    expectedParamDisplayName: point.displayName };
+  const pointSecond = "1066867200000";
+  const seededSecond = okResult(await call("set", { ...pointTarget, keyframes: [{ sourceTicks: pointSecond, value: [0.8, 0.8] }] }));
+  assert.ok(seededSecond.readbackConfirmed);
   let pointInterpCalls = 0;
   const origPointInterp = point.createSetInterpolationAtKeyframeAction;
   point.createSetInterpolationAtKeyframeAction = (...args) => { pointInterpCalls++; return origPointInterp(...args); };
-  const pointValOnly = okResult(await call("set", { ...target, componentIndex: 1, expectedMatchName: "AE.ADBE Motion",
-    expectedParamDisplayName: point.displayName, keyframes: [{ sourceTicks: first, value: [0.4, 0.6] }] }));
-  assert.ok(pointValOnly.committed && pointValOnly.readbackConfirmed);
-  assert.deepStrictEqual(pointValOnly.keyframes[0].value, [0.4, 0.6]);
-  assert.strictEqual(pointValOnly.keyframes[0].interpolation, null);
-  assert.strictEqual(pointValOnly.interpolationVerified, false);
-  assert.strictEqual(pointInterpCalls, 0);
+  for (const hiddenMode of [4, 5]) {
+    pointKeys.get(first).mode = hiddenMode;
+    const beforePointReject = transactions();
+    const rejPoint = errResult(await call("set", { ...pointTarget, clearRange: [pointSecond, "1500000000000"],
+      keyframes: [{ sourceTicks: first, value: [0.4, 0.6] }] }));
+    assert.strictEqual(rejPoint.code, -32004);
+    assert.strictEqual(transactions(), beforePointReject);
+    assert.strictEqual(pointInterpCalls, 0);
+    assert.deepStrictEqual(pointKeys.get(first).value.value, [0.25, 0.75]);
+    assert.strictEqual(pointKeys.get(first).mode, hiddenMode);
+    assert.ok(pointKeys.has(pointSecond));
+    // Idempotent same-value update without interpolation still succeeds as a zero-write no-op.
+    const pointIdem = okResult(await call("set", { ...pointTarget, keyframes: [{ sourceTicks: first, value: [0.25, 0.75] }] }));
+    assert.strictEqual(pointIdem.committed, false);
+    assert.strictEqual(pointIdem.readbackConfirmed, true);
+    assert.strictEqual(transactions(), beforePointReject);
+    assert.strictEqual(pointInterpCalls, 0);
+    assert.strictEqual(pointKeys.get(first).mode, hiddenMode);
+  }
+  // Explicit interpolation with value change on PointF keeps the existing unverifiedMode contract.
+  pointKeys.get(first).mode = 4;
+  const beforePointExplicit = transactions();
+  const pointExplicit = okResult(await call("set", { ...pointTarget,
+    keyframes: [{ sourceTicks: first, value: [0.4, 0.6], interpolation: "bezier" }] }));
+  assert.ok(pointExplicit.committed && !pointExplicit.readbackConfirmed && !pointExplicit.interpolationVerified);
+  assert.strictEqual(transactions(), beforePointExplicit + 1);
+  assert.strictEqual(pointInterpCalls, 1);
+  assert.deepStrictEqual(pointKeys.get(first).value.value, [0.4, 0.6]);
+  assert.strictEqual(pointKeys.get(first).mode, 5);
   point.createSetInterpolationAtKeyframeAction = origPointInterp;
+
+  // Existing scalar key with an unrecognized native interpolation mode (e.g. TIME = 6)
+  // reads as null and must also reject value-only value changes before the transaction.
+  keys.get(tHold).mode = 6;
+  const timeList = okResult(await list());
+  const timeFrame = timeList.keyframes.find(k => k.sourceTicks === tHold);
+  assert.strictEqual(timeFrame.interpolation, null);
+  assert.strictEqual(timeList.interpolationVerified, false);
+  const beforeTimeReject = transactions();
+  const timeRej = errResult(await call("set", { ...target, clearRange: [tLinear, "1500000000000"],
+    keyframes: [{ sourceTicks: tHold, value: 99 }] }));
+  assert.strictEqual(timeRej.code, -32004);
+  assert.strictEqual(transactions(), beforeTimeReject);
+  assert.strictEqual(keys.get(tHold).value.value, 46);
+  assert.strictEqual(keys.get(tHold).mode, 6);
+  assert.ok(keys.has(tLinear));
+  // Idempotent same-value update on unknown scalar mode stays a zero-write no-op.
+  const timeIdem = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: tHold, value: 46 }] }));
+  assert.strictEqual(timeIdem.committed, false);
+  assert.strictEqual(timeIdem.readbackConfirmed, true);
+  assert.strictEqual(transactions(), beforeTimeReject);
+  assert.strictEqual(keys.get(tHold).mode, 6);
+  // Explicit interpolation on unknown scalar mode updates value and confirms readback.
+  const timeExplicit = okResult(await call("set", { ...target,
+    keyframes: [{ sourceTicks: tHold, value: 52, interpolation: "hold" }] }));
+  assert.ok(timeExplicit.committed && timeExplicit.readbackConfirmed);
+  assert.strictEqual(keys.get(tHold).value.value, 52);
+  assert.strictEqual(keys.get(tHold).mode, 4);
 
   console.log("Premiere keyframe bridge tests passed");
 }

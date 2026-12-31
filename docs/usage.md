@@ -352,7 +352,10 @@ independent outcomes. Never retry an unconfirmed write automatically.
 
 Premiere 25.6 does not expose the temporal mode on PointKeyframe.
 Its mode reads as null and requested
-point interpolation stays unconfirmed. An optional `clear_range=[start, end]`
+point interpolation stays unconfirmed. Updating the value of an existing key
+whose interpolation reads as null requires an explicit interpolation; otherwise
+the edit is rejected before the transaction rather than resetting an unreadable
+mode. An optional `clear_range=[start, end]`
 removes other keys in the half-open interval before the final curve is verified.
 
 `project.remove_clip_keyframes(sequence, clip, **target, source_ticks=["381024000000"])`

@@ -1684,6 +1684,9 @@
           if (!validValue(data.parameter.valueType, value)) unavailable("Premiere keyframe value type");
           if (data.component.matchName?.startsWith("Internal Volume ") && data.parameter.index === 1 && typeof value === "number" && (value < 0 || value > 1)) unavailable("Premiere Volume level in [0, 1]");
           if (!prior || !sameValue(prior.value, value)) {
+            if (prior && interpolation === void 0 && prior.interpolation === null) {
+              unavailable("Premiere interpolation for value-only update on an existing key with unreadable mode");
+            }
             const create = method(param, "createKeyframe");
             const add = method(param, "createAddKeyframeAction");
             let input = value;
