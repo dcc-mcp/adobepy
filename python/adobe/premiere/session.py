@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -855,6 +856,128 @@ class ProjectProxy:
         position: str, *, timeoutMs: int | None = None,
     ) -> dict[str, Any]:
         return self.remove_video_transition(sequence, clip, position, timeout_ms=timeoutMs)
+
+    def _clip_keyframes(
+        self, method: str, sequence: "SequenceProxy | str | int", clip: "ClipProxy",
+        component_index: int, param_index: int, payload: dict[str, Any], timeout_ms: int | None,
+    ) -> dict[str, Any]:
+        if isinstance(sequence, SequenceProxy) and sequence._session is not self._session:
+            raise ValueError("Sequence belongs to a different session")
+        key = _sequence_edit_id(sequence)
+        if not isinstance(clip, ClipProxy):
+            raise ValueError("A clip snapshot is required")
+        ref = _clip_reference(clip)
+        parent = next((ref[k] for k in ("sequenceId", "sequence_id", "parentSequenceId", "parent_sequence_id")
+                       if k in ref), None)
+        if not _sequence_value_matches(key, parent):
+            raise ValueError("Clip and sequence IDs must match")
+        if any(type(i) is not int or i < 0 for i in (component_index, param_index)):
+            raise ValueError("Component and parameter indices must be non-negative integers")
+        if method != "list":
+            if not isinstance(payload["expectedMatchName"], str) or not payload["expectedMatchName"].strip():
+                raise ValueError("An expected component match name is required")
+            if not isinstance(payload["expectedParamDisplayName"], str):
+                raise ValueError("An expected parameter display name is required")
+        payload.update(componentIndex=component_index, paramIndex=param_index)
+        scope = self._edit_scope()
+        self._session.require_method("keyframe", method)
+        command = {"set": "Set clip keyframes", "remove": "Remove clip keyframes"}.get(method)
+        return self._session.invoke(
+            "keyframe", method, key, ref, payload, scope,
+            options=self._session.modal_options(command_name=command, timeout_ms=timeout_ms),
+        )
+
+    def list_clip_keyframes(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", *,
+        component_index: int, param_index: int, timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Read exact source ticks, values and observable interpolation for a clip parameter."""
+        return self._clip_keyframes("list", sequence, clip, component_index, param_index, {}, timeout_ms)
+
+    def listClipKeyframes(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", *,
+        componentIndex: int, paramIndex: int, timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.list_clip_keyframes(sequence, clip, component_index=componentIndex,
+                                        param_index=paramIndex, timeout_ms=timeoutMs)
+
+    def set_clip_keyframes(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", *,
+        component_index: int, param_index: int, expected_match_name: str, expected_param_display_name: str,
+        keyframes: list[dict[str, Any]], enable_time_varying: bool = False,
+        clear_range: list[str] | None = None, timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Upsert sourceTicks/value/interpolation points in one transaction. clear_range is [start, end)."""
+        if not isinstance(enable_time_varying, bool) or not isinstance(keyframes, list) or not keyframes:
+            raise ValueError("A boolean enable_time_varying and non-empty keyframes list are required")
+        seen = set()
+        for point in keyframes:
+            if not isinstance(point, dict) or set(point) - {"sourceTicks", "value", "interpolation"}:
+                raise ValueError("Expected sourceTicks, value and/or interpolation")
+            ticks = _source_tick(point.get("sourceTicks"))
+            if ticks in seen:
+                raise ValueError("Duplicate source tick")
+            seen.add(ticks)
+            if "interpolation" in point and point["interpolation"] not in ("linear", "hold", "bezier"):
+                raise ValueError("Expected linear, hold or bezier")
+            if "value" in point:
+                value = point["value"]
+                if not (_finite_scalar(value) or (isinstance(value, list) and len(value) == 2
+                                                  and all(_finite_scalar(x) for x in value))):
+                    raise ValueError("Expected a finite number or a two-number point")
+            elif "interpolation" not in point:
+                raise ValueError("A value or interpolation is required")
+        spec: dict[str, Any] = dict(expectedMatchName=expected_match_name,
+                                    expectedParamDisplayName=expected_param_display_name,
+                                    keyframes=keyframes, enableTimeVarying=enable_time_varying)
+        if clear_range is not None:
+            spec["clearRange"] = _keyframe_range(clear_range)
+        return self._clip_keyframes("set", sequence, clip, component_index, param_index, spec, timeout_ms)
+
+    def setClipKeyframes(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", *,
+        componentIndex: int, paramIndex: int, expectedMatchName: str, expectedParamDisplayName: str,
+        keyframes: list[dict[str, Any]], enableTimeVarying: bool = False,
+        clearRange: list[str] | None = None, timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.set_clip_keyframes(
+            sequence, clip, component_index=componentIndex, param_index=paramIndex,
+            expected_match_name=expectedMatchName, expected_param_display_name=expectedParamDisplayName,
+            keyframes=keyframes, enable_time_varying=enableTimeVarying, clear_range=clearRange, timeout_ms=timeoutMs,
+        )
+
+    def remove_clip_keyframes(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", *,
+        component_index: int, param_index: int, expected_match_name: str, expected_param_display_name: str,
+        source_ticks: list[str] | None = None, source_range: list[str] | None = None,
+        disable_time_varying: bool = False, timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Remove exact existing keys or keys in [start, end). Only disable animation if no keys remain."""
+        if not isinstance(disable_time_varying, bool) or (source_ticks is None) == (source_range is None):
+            raise ValueError("Use a boolean disable_time_varying and exactly one of source_ticks or source_range")
+        spec: dict[str, Any] = dict(expectedMatchName=expected_match_name,
+                                    expectedParamDisplayName=expected_param_display_name,
+                                    disableTimeVarying=disable_time_varying)
+        if source_ticks is not None:
+            if not isinstance(source_ticks, list) or not source_ticks or len({_source_tick(t) for t in source_ticks}) != len(source_ticks):
+                raise ValueError("Expected a non-empty list of distinct source ticks")
+            spec["sourceTicks"] = source_ticks
+        else:
+            spec["sourceRange"] = _keyframe_range(source_range)
+        return self._clip_keyframes("remove", sequence, clip, component_index, param_index, spec, timeout_ms)
+
+    def removeClipKeyframes(
+        self, sequence: "SequenceProxy | str | int", clip: "ClipProxy", *,
+        componentIndex: int, paramIndex: int, expectedMatchName: str, expectedParamDisplayName: str,
+        sourceTicks: list[str] | None = None, sourceRange: list[str] | None = None,
+        disableTimeVarying: bool = False, timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.remove_clip_keyframes(
+            sequence, clip, component_index=componentIndex, param_index=paramIndex,
+            expected_match_name=expectedMatchName, expected_param_display_name=expectedParamDisplayName,
+            source_ticks=sourceTicks, source_range=sourceRange, disable_time_varying=disableTimeVarying,
+            timeout_ms=timeoutMs,
+        )
 
     def _media_item_id(self, item: "ProjectItemProxy | str | int") -> str | int:
         if isinstance(item, ProjectItemProxy):
@@ -2531,6 +2654,23 @@ _CLIP_REFERENCE_FIELDS = (
     ("outPoint", ("outPoint", "out_point")),
     ("duration", ("duration",)),
 )
+
+
+def _finite_scalar(value: Any) -> bool:
+    return (type(value) is int and abs(value) < 2**53) or (type(value) is float and math.isfinite(value))
+
+
+def _source_tick(value: Any) -> int:
+    if not (isinstance(value, str) and 0 < len(value) <= 19 and value.isascii() and value.isdecimal()
+            and str(int(value)) == value and int(value) < 2**63):
+        raise ValueError("sourceTicks must be a non-negative decimal tick string")
+    return int(value)
+
+
+def _keyframe_range(pair: Any) -> list[str]:
+    if not isinstance(pair, list) or len(pair) != 2 or _source_tick(pair[0]) >= _source_tick(pair[1]):
+        raise ValueError("Expected a non-empty [start, end) source tick range")
+    return pair
 
 
 def _clip_reference(clip: Any) -> Any:

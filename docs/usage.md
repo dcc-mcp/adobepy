@@ -304,6 +304,69 @@ already matched and no native write was needed. If confirmation fails,
 `changed` reports the observed difference or `None` when readback was lost.
 On an error or unconfirmed result, inspect the project before another edit.
 
+For animated clip parameters, read a fresh clip and the component and parameter
+indices from `sequence.get_clip_effects(clip, include_params=True)`. Use the
+observed match name and parameter display name for writes. Confirm unknown track
+locks visually before editing. Avoid concurrent edits.
+
+```python
+clip = sequence.video_tracks[0].clips[0]
+# Example for a clip with its Opacity parameter at (0, 0).
+curve = project.list_clip_keyframes(sequence, clip, component_index=0, param_index=0)
+assert curve["component"]["matchName"] == "AE.ADBE Opacity"
+target = dict(component_index=0, param_index=0,
+              expected_match_name=curve["component"]["matchName"],
+              expected_param_display_name=curve["parameter"]["displayName"])
+receipt = project.set_clip_keyframes(
+    sequence, clip, **target, enable_time_varying=True,
+    keyframes=[{"sourceTicks": "381024000000", "value": 20},
+               {"sourceTicks": "889056000000", "value": 80}],
+)
+if not receipt["readbackConfirmed"]:
+    raise RuntimeError("Inspect the curve before making another edit")
+```
+
+Use exact non-negative **source media** tick strings (254016000000 per second).
+The example targets source seconds 1.5 and 3.5. For normal forward playback,
+source time equals the clip in-point plus elapsed time since its sequence start.
+No implicit conversion or clamping to the visible trim occurs. Volume Level
+accepts raw values in [0, 1]. Readback checks the keys only. On Premiere
+25.6.3, values sampled between unchanged audio keys differed after reopening
+a project. Verify audio output separately.
+
+A batch uses one transaction. Reusing a tick updates that key. Set
+`enable_time_varying=True` explicitly for static parameters. Use finite numbers
+or a PointF pair written as `[x, y]`. Interpolation accepts `linear`, `hold` or
+`bezier` and can be changed alone at an existing tick. A multi-key request
+that specifies `hold` for any new tick is rejected before the transaction.
+Premiere 25.6.3 can leave some of those keys linear even after a successful
+commit. For one new HOLD key, or any scalar value update that sets or preserves an
+interpolation mode, the bridge sets and checks the mode on the detached key
+before adding it. A missing setter or unverifiable mode stops the write. Check
+`readbackConfirmed` after commit. On 25.6.3, combining a time-based mode action
+with `createAddKeyframeAction` in the same transaction can change the key at
+tick zero (new key) or revert the updated value (existing key).
+
+For multiple new HOLD keys, explicitly add values without modes first. After
+confirmed readback, list the keys again and verify every target tick before a
+separate mode-only edit on existing keys. These are two transactions with
+independent outcomes. Never retry an unconfirmed write automatically.
+
+Premiere 25.6 does not expose the temporal mode on PointKeyframe.
+Its mode reads as null and requested
+point interpolation stays unconfirmed. Updating the value of an existing key
+whose interpolation reads as null requires an explicit interpolation; otherwise
+the edit is rejected before the transaction rather than resetting an unreadable
+mode. An optional `clear_range=[start, end]`
+removes other keys in the half-open interval before the final curve is verified.
+
+`project.remove_clip_keyframes(sequence, clip, **target, source_ticks=["381024000000"])`
+removes exact existing keys. Alternatively use `source_range=[start, end]` to
+remove keys with start <= sourceTicks < end. Set `disable_time_varying=True`
+only when no keys will remain. A matching no-op needs no transaction. Check
+`readbackConfirmed` even if `committed` is true. Never automatically replay
+a write after an error or uncertain outcome.
+
 Use `sequence.open()` to activate a sequence and read back the active sequence.
 `project.delete_sequence(sequence)` (alias `deleteSequence`) takes a sequence
 proxy or its stable ID. Select by ID from `project.sequences` when names repeat.
