@@ -109,6 +109,8 @@ async function main() {
   assert.strictEqual(sent[0].identity.bridge.moduleOrigin, "C:/extension/dist/main.js");
   assert.ok(sent[0].capabilities.methods.dom.includes("snapshot"));
   assert.ok(sent[0].capabilities.methods.app.includes("getFonts"));
+  assert.ok(sent[0].capabilities.methods.app.includes("getEffects"));
+  assert.ok(sent[0].capabilities.methods.layer.includes("listProperties"));
   assert.ok(sent[0].capabilities.methods.text.includes("setSourceTextStyle"));
   assert.deepStrictEqual(sent[0].capabilities.methods.raw, ["evalExtendScript"]);
   await testIllustratorIdentityHello();
@@ -143,6 +145,7 @@ async function main() {
 
   testExtendScriptDispatchers();
   testAfterEffectsPropertiesAndEffects();
+  testAfterEffectsDiscovery();
   testAfterEffectsFontsAndTextStyles();
   testAfterEffectsProjectEdits();
   console.log("CEP bridge protocol test passed");
@@ -2177,6 +2180,268 @@ function testAfterEffectsPropertiesAndEffects() {
   unreadableEffectSlot = null;
   assert.strictEqual(effects.length, 3);
   assert.strictEqual(call("effect", "getParameter", ["Slider.A", [1]]).value, 3.5);
+}
+
+function testAfterEffectsDiscovery() {
+  const types = {
+    NO_VALUE: "NO_VALUE",
+    ThreeD_SPATIAL: "ThreeD_SPATIAL",
+    ThreeD: "ThreeD",
+    TwoD_SPATIAL: "TwoD_SPATIAL",
+    TwoD: "TwoD",
+    OneD: "OneD",
+    COLOR: "COLOR",
+    CUSTOM_VALUE: "CUSTOM_VALUE",
+    MARKER: "MARKER",
+    LAYER_INDEX: "LAYER_INDEX",
+    MASK_INDEX: "MASK_INDEX",
+    SHAPE: "SHAPE",
+    TEXT_DOCUMENT: "TEXT_DOCUMENT",
+  };
+  const propertyTypes = { PROPERTY: 1, INDEXED_GROUP: 2, NAMED_GROUP: 3 };
+  function makeProp(name, matchName, valueType, extra = {}) {
+    return {
+      name,
+      matchName,
+      propertyType: propertyTypes.PROPERTY,
+      propertyValueType: valueType,
+      propertyIndex: 1,
+      elided: false,
+      active: true,
+      enabled: true,
+      canSetEnabled: false,
+      isModified: false,
+      numKeys: 0,
+      canVaryOverTime: true,
+      isTimeVarying: false,
+      unitsText: "",
+      hasMin: false,
+      hasMax: false,
+      isDropdownEffect: false,
+      isSeparationLeader: false,
+      isSeparationFollower: false,
+      canSetExpression: true,
+      expressionEnabled: false,
+      expression: "",
+      expressionError: "",
+      ...extra,
+    };
+  }
+  function makeGroup(name, matchName, propertyType, children, extra = {}) {
+    children.forEach((child, idx) => { child.propertyIndex = idx + 1; });
+    return {
+      name,
+      matchName,
+      propertyType,
+      propertyIndex: 1,
+      elided: false,
+      active: true,
+      enabled: true,
+      canSetEnabled: false,
+      isModified: false,
+      numProperties: children.length,
+      property(key) {
+        if (typeof key === "number") return children[key - 1] || null;
+        return children.find((c) => c.matchName === key || c.name === key) || null;
+      },
+      ...extra,
+    };
+  }
+
+  const posLeader = makeProp("Position", "ADBE Position", types.ThreeD_SPATIAL, {
+    isSeparationLeader: true,
+    dimensionsSeparated: true,
+  });
+  Object.defineProperty(posLeader, "minValue", {
+    enumerable: true,
+    get() { throw new Error("should not read minValue when hasMin is false"); },
+  });
+  Object.defineProperty(posLeader, "maxValue", {
+    enumerable: true,
+    get() { throw new Error("should not read maxValue when hasMax is false"); },
+  });
+  const posX = makeProp("X Position", "ADBE Position_0", types.OneD, {
+    isSeparationFollower: true,
+    separationDimension: 0,
+    numKeys: 2,
+    isTimeVarying: true,
+  });
+  const opacity = makeProp("Opacity", "ADBE Opacity", types.OneD, {
+    hasMin: true,
+    minValue: 0,
+    hasMax: true,
+    maxValue: 100,
+    unitsText: "%",
+    expressionEnabled: true,
+    expression: "bad(",
+    expressionError: "SyntaxError",
+  });
+  const noValueLeaf = makeProp("NoVal", "ADBE NoVal", types.NO_VALUE);
+  const brokenLeaf = makeProp("Broken", "ADBE Broken", types.CUSTOM_VALUE);
+  Object.defineProperty(brokenLeaf, "unitsText", {
+    enumerable: true,
+    get() { throw new Error("units getter boom"); },
+  });
+  Object.defineProperty(brokenLeaf, "isModified", {
+    enumerable: true,
+    get() { throw new Error("modified getter boom"); },
+  });
+  const dropdownLeaf = makeProp("Menu", "ADBE Dropdown Control-0001", types.OneD, {
+    isDropdownEffect: true,
+    hasMin: true,
+    minValue: 1,
+    hasMax: true,
+    maxValue: 3,
+  });
+  const blur1Param = makeProp("Blurriness", "ADBE Gaussian Blur 2-0001", types.OneD, { hasMin: true, minValue: 0 });
+  const blur2Param = makeProp("Blurriness", "ADBE Gaussian Blur 2-0001", types.OneD, { hasMin: true, minValue: 0 });
+  const blur1 = makeGroup("Gaussian Blur", "ADBE Gaussian Blur 2", propertyTypes.NAMED_GROUP, [blur1Param], {
+    enabled: false,
+    active: false,
+    canSetEnabled: true,
+  });
+  const blur2 = makeGroup("Gaussian Blur 2", "ADBE Gaussian Blur 2", propertyTypes.NAMED_GROUP, [blur2Param]);
+  const dropdownFx = makeGroup("Dropdown Menu Control", "ADBE Dropdown Control", propertyTypes.NAMED_GROUP, [dropdownLeaf]);
+  const effectsGroup = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [blur1, blur2, dropdownFx]);
+  const transformGroup = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [posLeader, posX, opacity, noValueLeaf, brokenLeaf]);
+  const hiddenMatGroup = makeGroup("Material Options", "ADBE Material Options Group", propertyTypes.NAMED_GROUP, [
+    makeProp("Casts Shadows", "ADBE Casts Shadows", types.OneD),
+  ], { active: false, canSetEnabled: false });
+  const elidedProp = makeProp("Scale", "ADBE Text Scale 3D", types.ThreeD, { numKeys: 1 });
+  const elidedGroup = makeGroup("Animator Properties", "ADBE Text Animator Properties", propertyTypes.NAMED_GROUP, [elidedProp], {
+    elided: true,
+    active: false,
+    canSetEnabled: false,
+  });
+  const textGroup = makeGroup("Text", "ADBE Text Properties", propertyTypes.NAMED_GROUP, [elidedGroup]);
+
+  // Simulate AE root layer where named groups are NOT all in numProperties.
+  const enumerableRootChildren = [effectsGroup];
+  const layer = {
+    id: 21,
+    name: "Discovery Layer",
+    index: 1,
+    locked: true,
+    numProperties: enumerableRootChildren.length,
+    property(key) {
+      if (typeof key === "number") return enumerableRootChildren[key - 1] || null;
+      const map = {
+        "ADBE Effect Parade": effectsGroup,
+        "ADBE Transform Group": transformGroup,
+        "ADBE Material Options Group": hiddenMatGroup,
+        "ADBE Text Properties": textGroup,
+      };
+      return map[key] || null;
+    },
+  };
+  const comp = { id: 201, name: "Discovery Comp", typeName: "Composition", numLayers: 1, layer() { return layer; } };
+  const effectsCatalog = [
+    { displayName: "Gaussian Blur", matchName: "ADBE Gaussian Blur 2", category: "Blur & Sharpen", version: "2.0" },
+    { displayName: "Glow", matchName: "ADBE Glo2", category: "Stylize", version: 1.5 },
+    { displayName: "Synthetic Internal", matchName: "ADBE Internal", category: "", version: null },
+  ];
+  const appObj = { project: { numItems: 1, item() { return comp; } }, effects: effectsCatalog };
+  const ae = loadDispatcher(afterEffectsDispatcherPath, { app: appObj, PropertyType: propertyTypes, PropertyValueType: types });
+
+  // app.getEffects
+  const allFx = dispatch(ae, "fx_all", "app", "getEffects", []).result;
+  assert.strictEqual(allFx.totalCount, 3);
+  assert.strictEqual(allFx.matchedCount, 3);
+  assert.deepStrictEqual(allFx.categories, ["", "Blur & Sharpen", "Stylize"]);
+  assert.strictEqual(allFx.effects[1].version, "1.5");
+  assert.strictEqual(allFx.effects[2].version, null);
+  const queryFx = dispatch(ae, "fx_query", "app", "getEffects", [{ query: "BLUR" }]).result;
+  assert.strictEqual(queryFx.matchedCount, 1);
+  assert.strictEqual(queryFx.effects[0].matchName, "ADBE Gaussian Blur 2");
+  const catEmptyFx = dispatch(ae, "fx_cat_empty", "app", "getEffects", [{ category: "" }]).result;
+  assert.strictEqual(catEmptyFx.matchedCount, 1);
+  assert.strictEqual(catEmptyFx.effects[0].matchName, "ADBE Internal");
+  assert.strictEqual(dispatch(ae, "fx_bad_key", "app", "getEffects", [{ foo: "bar" }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "fx_bad_type", "app", "getEffects", [{ query: 123 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "fx_bad_filter", "app", "getEffects", [["blur"]]).error.code, -32004);
+  appObj.effects = null;
+  assert.strictEqual(dispatch(ae, "fx_missing", "app", "getEffects", []).error.code, -32004);
+  appObj.effects = effectsCatalog;
+
+  // layer.listProperties full bounded read on a locked layer
+  const full = dispatch(ae, "lp_full", "layer", "listProperties", [201, 21, [], { maxDepth: 4, maxNodes: 200 }]).result;
+  assert.strictEqual(full.truncated, false);
+  assert.strictEqual(full.truncatedReason, null);
+  const rootMatchNames = full.properties.map((n) => n.matchName);
+  assert.ok(rootMatchNames.includes("ADBE Effect Parade"));
+  assert.ok(rootMatchNames.includes("ADBE Transform Group"));
+  assert.ok(rootMatchNames.includes("ADBE Text Properties"));
+  assert.ok(!rootMatchNames.includes("ADBE Material Options Group"), "inactive non-toggleable group must be hidden by default");
+
+  const fxNode = full.properties.find((n) => n.matchName === "ADBE Effect Parade");
+  assert.strictEqual(fxNode.children.length, 3, "disabled toggleable effect must remain visible");
+  assert.deepStrictEqual(fxNode.children[0].path, ["ADBE Effect Parade", 1], "duplicate matchName must emit 1-based index path");
+  assert.deepStrictEqual(fxNode.children[1].path, ["ADBE Effect Parade", 2]);
+  assert.strictEqual(fxNode.children[0].enabled, false);
+  assert.strictEqual(fxNode.children[2].children[0].isDropdownEffect, true);
+
+  const txNode = full.properties.find((n) => n.matchName === "ADBE Transform Group");
+  assert.ok(!txNode.children.some((n) => n.matchName === "ADBE NoVal"), "NO_VALUE property must be hidden by default");
+  const posNode = txNode.children.find((n) => n.matchName === "ADBE Position");
+  assert.strictEqual(posNode.dimensionsSeparated, true);
+  assert.strictEqual(posNode.minValue, null);
+  assert.strictEqual(posNode.maxValue, null);
+  assert.strictEqual(posNode.metadataErrors, undefined);
+  const posXNode = txNode.children.find((n) => n.matchName === "ADBE Position_0");
+  assert.strictEqual(posXNode.separationDimension, 0);
+  const opacityNode = txNode.children.find((n) => n.matchName === "ADBE Opacity");
+  assert.strictEqual(opacityNode.hasMin, true);
+  assert.strictEqual(opacityNode.minValue, 0);
+  assert.strictEqual(opacityNode.maxValue, 100);
+  assert.strictEqual(opacityNode.expressionError, "SyntaxError");
+  const brokenNode = txNode.children.find((n) => n.matchName === "ADBE Broken");
+  assert.strictEqual(brokenNode.valueType, "CUSTOM_VALUE");
+  assert.match(brokenNode.metadataErrors.unitsText, /units getter boom/);
+  assert.match(brokenNode.metadataErrors.isModified, /modified getter boom/);
+
+  const textNode = full.properties.find((n) => n.matchName === "ADBE Text Properties");
+  assert.strictEqual(textNode.children[0].elided, true, "elided group must be traversed by default");
+  assert.strictEqual(textNode.children[0].children[0].matchName, "ADBE Text Scale 3D");
+
+  // Exact maxNodes boundary (N vs N-1)
+  const exactCount = full.visitedCount;
+  const atExact = dispatch(ae, "lp_exact", "layer", "listProperties", [201, 21, [], { maxDepth: 4, maxNodes: exactCount }]).result;
+  assert.strictEqual(atExact.truncated, false);
+  assert.strictEqual(atExact.truncatedReason, null);
+  const atMinusOne = dispatch(ae, "lp_minus_one", "layer", "listProperties", [201, 21, [], { maxDepth: 4, maxNodes: exactCount - 1 }]).result;
+  assert.strictEqual(atMinusOne.truncated, true);
+  assert.strictEqual(atMinusOne.truncatedReason, "maxNodes");
+
+  // maxDepth truncation
+  const shallow = dispatch(ae, "lp_shallow", "layer", "listProperties", [201, 21, [], { maxDepth: 1, maxNodes: 200 }]).result;
+  assert.strictEqual(shallow.truncated, true);
+  assert.strictEqual(shallow.truncatedReason, "maxDepth");
+
+  // includeHidden & includeExpressions=false & onlyAnimated
+  const withHidden = dispatch(ae, "lp_hidden", "layer", "listProperties", [201, 21, [], { maxDepth: 4, includeHidden: true }]).result;
+  assert.ok(withHidden.properties.some((n) => n.matchName === "ADBE Material Options Group"));
+  const noExpr = dispatch(ae, "lp_no_expr", "layer", "listProperties", [201, 21, ["ADBE Transform Group", "ADBE Opacity"], { includeExpressions: false }]).result;
+  assert.strictEqual(noExpr.properties[0].expression, undefined);
+  assert.strictEqual(noExpr.properties[0].expressionError, undefined);
+  const animated = dispatch(ae, "lp_anim", "layer", "listProperties", [201, 21, [], { maxDepth: 4, onlyAnimated: true }]).result;
+  assert.deepStrictEqual(animated.properties.map((n) => n.matchName), ["ADBE Transform Group", "ADBE Text Properties"]);
+  const animTx = animated.properties[0].children.map((n) => n.matchName);
+  assert.deepStrictEqual(animTx, ["ADBE Position_0", "ADBE Opacity"]);
+
+  // Error cases: ambiguous duplicate, missing sibling hints, invalid options/IDs
+  const ambig = dispatch(ae, "lp_ambig", "layer", "listProperties", [201, 21, ["ADBE Effect Parade", "ADBE Gaussian Blur 2"]]);
+  assert.strictEqual(ambig.error.code, -32004);
+  assert.match(ambig.error.message, /Ambiguous/);
+  const missing = dispatch(ae, "lp_missing", "layer", "listProperties", [201, 21, ["ADBE Transform Group", "NoSuchProp"]]);
+  assert.strictEqual(missing.error.code, -32004);
+  assert.match(missing.error.message, /available siblings/);
+  assert.match(missing.error.message, /Opacity/);
+  assert.strictEqual(dispatch(ae, "lp_bad_depth", "layer", "listProperties", [201, 21, [], { maxDepth: 99 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_nodes", "layer", "listProperties", [201, 21, [], { maxNodes: 0 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_bool", "layer", "listProperties", [201, 21, [], { onlyAnimated: "yes" }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_opt", "layer", "listProperties", [201, 21, [], { extra: 1 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_comp", "layer", "listProperties", ["Discovery Comp", 21, []]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_layer", "layer", "listProperties", [201, 1, []]).error.code, -32004);
 }
 
 function testAfterEffectsFontsAndTextStyles() {

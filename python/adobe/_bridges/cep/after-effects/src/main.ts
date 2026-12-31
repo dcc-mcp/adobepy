@@ -16,7 +16,7 @@ startCepBridge({
     namespaces: ["app", "project", "item", "layer", "mask", "effect", "text", "renderQueue", "renderQueueItem", "outputModule", "dom", "raw"],
     features: ["extendscript", "projectInfo", "projectItems", "compositions", "footageItems", "layers", "masks", "effects", "text", "renderQueue", "outputModule", "officialDom"],
     methods: {
-      app: ["getVersion", "getFonts", "openProject"],
+      app: ["getVersion", "getFonts", "getEffects", "openProject"],
       project: ["getActive", "getItems", "getCompositions", "getFootageItems", "getFolders", "getActiveItem", "getSelectedItems", "save", "editItems", "importFile", "createComposition"],
       item: ["getById", "getByName"],
       layer: [
@@ -33,6 +33,7 @@ startCepBridge({
         "updateLayer",
         "duplicate",
         "remove",
+        "listProperties",
         "getProperty",
         "setProperty",
         "getExpression",

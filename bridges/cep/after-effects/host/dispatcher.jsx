@@ -7,6 +7,9 @@ function adobepyDispatch(payload) {
     if (request.namespace === "app" && request.method === "getFonts") {
       return adobepyResult(request.id, adobepyAfterEffectsFonts());
     }
+    if (request.namespace === "app" && request.method === "getEffects") {
+      return adobepyResult(request.id, adobepyAfterEffectsAvailableEffects((request.args || [])[0]));
+    }
     if (request.namespace === "app" && request.method === "openProject") {
       var projectPath = String((request.args || [])[0] || "");
       if (!projectPath) throw new Error("After Effects project path required");
@@ -93,6 +96,9 @@ function adobepyDispatch(payload) {
     }
     if (request.namespace === "layer" && request.method === "remove") {
       return adobepyResult(request.id, adobepyAfterEffectsRemoveLayer(app.project, (request.args || [])[0], (request.args || [])[1]));
+    }
+    if (request.namespace === "layer" && request.method === "listProperties") {
+      return adobepyResult(request.id, adobepyAfterEffectsListProperties(app.project, request.args || []));
     }
     if (request.namespace === "layer" &&
         (request.method === "getProperty" || request.method === "setProperty" ||
@@ -1530,6 +1536,685 @@ function adobepyAfterEffectsEffect(effect, index) {
     selected: adobepyBooleanOrNull(adobepySafeValue(effect, "selected")),
     propertyCount: adobepyNumberOrNull(adobepySafeValue(effect, "numProperties")),
     typename: "EffectPropertyGroup"
+  };
+}
+
+var ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_DEPTH = 3;
+var ADOBEPY_AE_LIST_PROPS_MAX_DEPTH_LIMIT = 16;
+var ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_NODES = 200;
+var ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT = 2000;
+var ADOBEPY_AE_MAX_SIBLING_HINTS = 20;
+var ADOBEPY_AE_ROOT_NAMED_GROUPS = [
+  "ADBE Marker",
+  "ADBE Time Remapping",
+  "ADBE MTrackers",
+  "ADBE Mask Parade",
+  "ADBE Effect Parade",
+  "ADBE Transform Group",
+  "ADBE Layer Styles",
+  "ADBE Geometry Options Group",
+  "ADBE Material Options Group",
+  "ADBE Audio Group",
+  "ADBE Text Properties",
+  "ADBE Root Vectors Group",
+  "ADBE Camera Options Group",
+  "ADBE Light Options Group",
+  "ADBE Plane Options Group",
+  "ADBE Data Group"
+];
+var ADOBEPY_AE_PROPERTY_VALUE_TYPES = [
+  "NO_VALUE",
+  "ThreeD_SPATIAL",
+  "ThreeD",
+  "TwoD_SPATIAL",
+  "TwoD",
+  "OneD",
+  "COLOR",
+  "CUSTOM_VALUE",
+  "MARKER",
+  "LAYER_INDEX",
+  "MASK_INDEX",
+  "SHAPE",
+  "TEXT_DOCUMENT"
+];
+
+function adobepyAfterEffectsIsPlainObject(value) {
+  return value !== null && typeof value === "object" && !adobepyAfterEffectsIsArray(value);
+}
+
+function adobepyAfterEffectsAvailableEffects(filter) {
+  var queryFilter = null;
+  var categoryFilter = null;
+  if (filter !== null && typeof filter !== "undefined") {
+    if (!adobepyAfterEffectsIsPlainObject(filter)) {
+      throw new Error("After Effects effects filter must be an object");
+    }
+    for (var key in filter) {
+      if (!Object.prototype.hasOwnProperty.call(filter, key)) continue;
+      if (key !== "query" && key !== "category") {
+        throw new Error("Unsupported After Effects effects filter key: " + key);
+      }
+      var val = filter[key];
+      if (val !== null && typeof val !== "undefined") {
+        if (typeof val !== "string") {
+          throw new Error("After Effects effects filter " + key + " must be a string");
+        }
+        if (key === "query") queryFilter = val.toLowerCase();
+        if (key === "category") categoryFilter = val.toLowerCase();
+      }
+    }
+  }
+  var catalog = adobepySafeValue(app, "effects");
+  if (!catalog || typeof catalog !== "object") {
+    throw new Error("After Effects app.effects unavailable");
+  }
+  var total = adobepySafeValue(catalog, "length");
+  if (typeof total !== "number" || !isFinite(total) || total < 0 || Math.floor(total) !== total) {
+    throw new Error("After Effects app.effects unavailable");
+  }
+  var matched = [];
+  var categorySeen = {};
+  var categories = [];
+  for (var index = 0; index < total; index += 1) {
+    var item = catalog[index];
+    if (!item || typeof item !== "object") continue;
+    var displayNameRaw = adobepySafeValue(item, "displayName");
+    var matchNameRaw = adobepySafeValue(item, "matchName");
+    var categoryRaw = adobepySafeValue(item, "category");
+    var versionRaw = adobepySafeValue(item, "version");
+    var displayName = typeof displayNameRaw === "string" ? displayNameRaw : (displayNameRaw !== null && typeof displayNameRaw !== "undefined" ? String(displayNameRaw) : "");
+    var matchName = typeof matchNameRaw === "string" ? matchNameRaw : (matchNameRaw !== null && typeof matchNameRaw !== "undefined" ? String(matchNameRaw) : "");
+    var category = typeof categoryRaw === "string" ? categoryRaw : (categoryRaw !== null && typeof categoryRaw !== "undefined" ? String(categoryRaw) : "");
+    var version = null;
+    if (typeof versionRaw === "string" && versionRaw.length > 0) {
+      version = versionRaw;
+    } else if (typeof versionRaw === "number" && isFinite(versionRaw)) {
+      version = String(versionRaw);
+    }
+    if (categoryFilter !== null && category.toLowerCase() !== categoryFilter) continue;
+    if (queryFilter !== null && queryFilter.length > 0) {
+      if (displayName.toLowerCase().indexOf(queryFilter) < 0 &&
+          matchName.toLowerCase().indexOf(queryFilter) < 0 &&
+          category.toLowerCase().indexOf(queryFilter) < 0) {
+        continue;
+      }
+    }
+    matched.push({
+      displayName: displayName,
+      matchName: matchName,
+      category: category,
+      version: version
+    });
+    if (!Object.prototype.hasOwnProperty.call(categorySeen, category)) {
+      categorySeen[category] = true;
+      categories.push(category);
+    }
+  }
+  categories.sort();
+  return {
+    totalCount: total,
+    matchedCount: matched.length,
+    categories: categories,
+    effects: matched
+  };
+}
+
+function adobepyAfterEffectsParseListPropertiesOptions(rawOptions) {
+  var options = {
+    maxDepth: ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_DEPTH,
+    maxNodes: ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_NODES,
+    onlyAnimated: false,
+    includeExpressions: true,
+    includeHidden: false
+  };
+  if (rawOptions === null || typeof rawOptions === "undefined") return options;
+  if (!adobepyAfterEffectsIsPlainObject(rawOptions)) {
+    throw new Error("After Effects listProperties options must be an object");
+  }
+  for (var key in rawOptions) {
+    if (!Object.prototype.hasOwnProperty.call(rawOptions, key)) continue;
+    var val = rawOptions[key];
+    if (typeof val === "undefined") continue;
+    if (key === "maxDepth") {
+      if (typeof val !== "number" || !isFinite(val) || Math.floor(val) !== val ||
+          val < 0 || val > ADOBEPY_AE_LIST_PROPS_MAX_DEPTH_LIMIT) {
+        throw new Error("After Effects listProperties maxDepth must be an integer within [0, " + ADOBEPY_AE_LIST_PROPS_MAX_DEPTH_LIMIT + "]");
+      }
+      options.maxDepth = val;
+    } else if (key === "maxNodes") {
+      if (typeof val !== "number" || !isFinite(val) || Math.floor(val) !== val ||
+          val < 1 || val > ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT) {
+        throw new Error("After Effects listProperties maxNodes must be an integer within [1, " + ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT + "]");
+      }
+      options.maxNodes = val;
+    } else if (key === "onlyAnimated" || key === "includeExpressions" || key === "includeHidden") {
+      if (typeof val !== "boolean") {
+        throw new Error("After Effects listProperties " + key + " must be a boolean");
+      }
+      options[key] = val;
+    } else {
+      throw new Error("Unsupported After Effects listProperties option: " + key);
+    }
+  }
+  return options;
+}
+
+function adobepyAfterEffectsReadField(object, key, errors) {
+  try {
+    return object ? object[key] : undefined;
+  } catch (error) {
+    if (errors) {
+      errors[key] = error && error.message ? String(error.message) : String(error);
+    }
+    return undefined;
+  }
+}
+
+function adobepyAfterEffectsHasOwnKeys(object) {
+  for (var key in object) {
+    if (Object.prototype.hasOwnProperty.call(object, key)) return true;
+  }
+  return false;
+}
+
+function adobepyAfterEffectsPropertyTypeName(node, errors) {
+  var rawType = adobepyAfterEffectsReadField(node, "propertyType", errors);
+  if (typeof PropertyType !== "undefined") {
+    if (typeof PropertyType.PROPERTY !== "undefined" && rawType === PropertyType.PROPERTY) return "PROPERTY";
+    if (typeof PropertyType.INDEXED_GROUP !== "undefined" && rawType === PropertyType.INDEXED_GROUP) return "INDEXED_GROUP";
+    if (typeof PropertyType.NAMED_GROUP !== "undefined" && rawType === PropertyType.NAMED_GROUP) return "NAMED_GROUP";
+  }
+  var count = adobepySafeValue(node, "numProperties");
+  if (typeof count === "number" && isFinite(count) && count >= 0) return "NAMED_GROUP";
+  return "PROPERTY";
+}
+
+function adobepyAfterEffectsAllPropertyValueType(property, errors) {
+  var rawValueType = adobepyAfterEffectsReadField(property, "propertyValueType", errors);
+  if (typeof PropertyValueType !== "undefined") {
+    for (var index = 0; index < ADOBEPY_AE_PROPERTY_VALUE_TYPES.length; index += 1) {
+      var name = ADOBEPY_AE_PROPERTY_VALUE_TYPES[index];
+      if (typeof PropertyValueType[name] !== "undefined" && rawValueType === PropertyValueType[name]) {
+        return name;
+      }
+    }
+  }
+  return "UNKNOWN";
+}
+
+function adobepyAfterEffectsCollectChildren(group, isRootLayer) {
+  var children = [];
+  var seenRefs = [];
+  var seenMatchNames = {};
+  var rawCount = adobepySafeValue(group, "numProperties");
+  var count = 0;
+  if (typeof rawCount === "number" && isFinite(rawCount) && rawCount >= 0 && Math.floor(rawCount) === rawCount) {
+    count = rawCount;
+  } else if (!isRootLayer) {
+    throw new Error("After Effects property group children unavailable");
+  }
+  for (var index = 1; index <= count; index += 1) {
+    var child = adobepyPropertyGroup(group, index);
+    if (!child) continue;
+    var matchName = adobepyStringOrNull(adobepySafeValue(child, "matchName"));
+    children.push({
+      child: child,
+      slotIndex: index,
+      fromNamedProbe: false,
+      matchName: matchName
+    });
+    seenRefs.push(child);
+    if (matchName) seenMatchNames[matchName] = true;
+  }
+  if (isRootLayer && typeof group.property === "function") {
+    for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
+      var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
+      if (Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
+      var probed = adobepyPropertyGroup(group, probeName);
+      if (!probed) continue;
+      var duplicate = false;
+      for (var refIndex = 0; refIndex < seenRefs.length; refIndex += 1) {
+        if (seenRefs[refIndex] === probed) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
+      var probedMatchName = adobepyStringOrNull(adobepySafeValue(probed, "matchName")) || probeName;
+      if (Object.prototype.hasOwnProperty.call(seenMatchNames, probedMatchName)) continue;
+      var probedIndex = adobepyNumberOrNull(adobepySafeValue(probed, "propertyIndex"));
+      children.push({
+        child: probed,
+        slotIndex: probedIndex !== null && probedIndex >= 1 ? probedIndex : null,
+        fromNamedProbe: true,
+        matchName: probedMatchName
+      });
+      seenRefs.push(probed);
+      seenMatchNames[probedMatchName] = true;
+    }
+  }
+  return children;
+}
+
+function adobepyAfterEffectsMatchNameCounts(children) {
+  var counts = {};
+  for (var index = 0; index < children.length; index += 1) {
+    var mn = children[index].matchName;
+    if (!mn) continue;
+    counts[mn] = Object.prototype.hasOwnProperty.call(counts, mn) ? counts[mn] + 1 : 1;
+  }
+  return counts;
+}
+
+function adobepyAfterEffectsChildSegment(childInfo, matchNameCounts) {
+  var mn = childInfo.matchName;
+  if (mn && matchNameCounts[mn] === 1) return mn;
+  if (childInfo.slotIndex !== null && childInfo.slotIndex >= 1) return childInfo.slotIndex;
+  if (mn) return mn;
+  return childInfo.slotIndex;
+}
+
+function adobepyAfterEffectsSiblingHints(children) {
+  var hints = [];
+  var limit = children.length < ADOBEPY_AE_MAX_SIBLING_HINTS ? children.length : ADOBEPY_AE_MAX_SIBLING_HINTS;
+  for (var index = 0; index < limit; index += 1) {
+    var info = children[index];
+    var mn = info.matchName;
+    var nm = adobepyStringOrNull(adobepySafeValue(info.child, "name"));
+    if (mn && nm && mn !== nm) {
+      hints.push(nm + " (" + mn + ")");
+    } else if (mn) {
+      hints.push(mn);
+    } else if (nm) {
+      hints.push(nm);
+    } else if (info.slotIndex !== null) {
+      hints.push("#" + info.slotIndex);
+    }
+  }
+  if (children.length > limit) {
+    hints.push("... (" + (children.length - limit) + " more)");
+  }
+  return hints;
+}
+
+function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
+  if (path === null || typeof path === "undefined") {
+    return { target: layer, isRoot: true, path: [] };
+  }
+  if (!adobepyAfterEffectsIsArray(path)) {
+    throw new Error("After Effects property path must be an array");
+  }
+  var current = layer;
+  var isRoot = true;
+  var resolvedPath = [];
+  for (var index = 0; index < path.length; index += 1) {
+    var segment = path[index];
+    if (!current || typeof current.property !== "function") {
+      throw new Error("After Effects property group unavailable");
+    }
+    var children = adobepyAfterEffectsCollectChildren(current, isRoot);
+    var matchNameCounts = adobepyAfterEffectsMatchNameCounts(children);
+    var nextNode = null;
+    var nextSeg = null;
+    if (typeof segment === "number" && isFinite(segment) && segment >= 1 && Math.floor(segment) === segment) {
+      nextNode = adobepyPropertyGroup(current, segment);
+      if (nextNode) {
+        var matchedInfo = null;
+        for (var cIndex = 0; cIndex < children.length; cIndex += 1) {
+          if (children[cIndex].slotIndex === segment || children[cIndex].child === nextNode) {
+            matchedInfo = children[cIndex];
+            break;
+          }
+        }
+        nextSeg = matchedInfo ? adobepyAfterEffectsChildSegment(matchedInfo, matchNameCounts) : segment;
+      }
+    } else if (typeof segment === "string" && segment.length > 0) {
+      var foundInfo = null;
+      var indexedGroup = typeof PropertyType !== "undefined" &&
+        typeof PropertyType.INDEXED_GROUP !== "undefined" &&
+        adobepySafeValue(current, "propertyType") === PropertyType.INDEXED_GROUP;
+      for (var sIndex = 0; sIndex < children.length; sIndex += 1) {
+        var info = children[sIndex];
+        var nm = adobepyStringOrNull(adobepySafeValue(info.child, "name"));
+        if (info.matchName === segment || nm === segment) {
+          if (foundInfo) {
+            throw new Error("Ambiguous After Effects property: " + segment + "; use an explicit index");
+          }
+          foundInfo = info;
+        }
+      }
+      if (foundInfo) {
+        nextNode = foundInfo.child;
+        nextSeg = adobepyAfterEffectsChildSegment(foundInfo, matchNameCounts);
+      } else if (!indexedGroup) {
+        var named = adobepyPropertyGroup(current, segment);
+        if (named) {
+          var namedMn = adobepyStringOrNull(adobepySafeValue(named, "matchName"));
+          var namedNm = adobepyStringOrNull(adobepySafeValue(named, "name"));
+          if (namedMn === segment || namedNm === segment) {
+            nextNode = named;
+            nextSeg = namedMn || segment;
+          }
+        }
+      }
+    } else {
+      throw new Error("Invalid After Effects property path segment");
+    }
+    if (!nextNode) {
+      var hints = adobepyAfterEffectsSiblingHints(children);
+      throw new Error(
+        "After Effects property unavailable: " + String(segment) +
+        (hints.length > 0 ? "; available siblings: " + hints.join(", ") : "")
+      );
+    }
+    resolvedPath.push(nextSeg);
+    current = nextNode;
+    isRoot = false;
+  }
+  return { target: current, isRoot: isRoot, path: resolvedPath };
+}
+
+function adobepyAfterEffectsBuildNodeMetadata(node, nodePath, fallbackIndex, options, errors) {
+  var nameRaw = adobepyAfterEffectsReadField(node, "name", errors);
+  var matchNameRaw = adobepyAfterEffectsReadField(node, "matchName", errors);
+  var propIndexRaw = adobepyAfterEffectsReadField(node, "propertyIndex", errors);
+  var propertyType = adobepyAfterEffectsPropertyTypeName(node, errors);
+  var elidedRaw = adobepyAfterEffectsReadField(node, "elided", errors);
+  var activeRaw = adobepyAfterEffectsReadField(node, "active", errors);
+  var enabledRaw = adobepyAfterEffectsReadField(node, "enabled", errors);
+  var canSetEnabledRaw = adobepyAfterEffectsReadField(node, "canSetEnabled", errors);
+  var isModifiedRaw = adobepyAfterEffectsReadField(node, "isModified", errors);
+  var propIndex = adobepyNumberOrNull(propIndexRaw);
+  if (propIndex === null && fallbackIndex !== null && fallbackIndex >= 1) propIndex = fallbackIndex;
+  return {
+    name: typeof nameRaw === "string" ? nameRaw : (nameRaw !== null && typeof nameRaw !== "undefined" ? String(nameRaw) : ""),
+    matchName: typeof matchNameRaw === "string" ? matchNameRaw : (matchNameRaw !== null && typeof matchNameRaw !== "undefined" ? String(matchNameRaw) : ""),
+    propertyIndex: propIndex,
+    propertyType: propertyType,
+    path: nodePath,
+    elided: adobepyBooleanOrNull(elidedRaw),
+    active: adobepyBooleanOrNull(activeRaw),
+    enabled: adobepyBooleanOrNull(enabledRaw),
+    canSetEnabled: adobepyBooleanOrNull(canSetEnabledRaw),
+    isModified: adobepyBooleanOrNull(isModifiedRaw)
+  };
+}
+
+function adobepyAfterEffectsIsHiddenNode(base, valueType) {
+  if (base.elided === true) return false;
+  if (base.propertyType === "PROPERTY" && valueType === "NO_VALUE") return true;
+  if (base.active === false && base.canSetEnabled !== true) return true;
+  return false;
+}
+
+function adobepyAfterEffectsSerializeLeaf(node, base, options, errors) {
+  var valueType = adobepyAfterEffectsAllPropertyValueType(node, errors);
+  var numKeysRaw = adobepyAfterEffectsReadField(node, "numKeys", errors);
+  var canVaryRaw = adobepyAfterEffectsReadField(node, "canVaryOverTime", errors);
+  var isVaryingRaw = adobepyAfterEffectsReadField(node, "isTimeVarying", errors);
+  var unitsRaw = adobepyAfterEffectsReadField(node, "unitsText", errors);
+  var hasMinRaw = adobepyAfterEffectsReadField(node, "hasMin", errors);
+  var hasMaxRaw = adobepyAfterEffectsReadField(node, "hasMax", errors);
+  var hasMin = adobepyBooleanOrNull(hasMinRaw);
+  var hasMax = adobepyBooleanOrNull(hasMaxRaw);
+  var minValue = null;
+  var maxValue = null;
+  if (hasMin === true) {
+    minValue = adobepyNumberOrNull(adobepyAfterEffectsReadField(node, "minValue", errors));
+  }
+  if (hasMax === true) {
+    maxValue = adobepyNumberOrNull(adobepyAfterEffectsReadField(node, "maxValue", errors));
+  }
+  var isDropdownRaw = adobepyAfterEffectsReadField(node, "isDropdownEffect", errors);
+  var isSepLeaderRaw = adobepyAfterEffectsReadField(node, "isSeparationLeader", errors);
+  var isSepFollowerRaw = adobepyAfterEffectsReadField(node, "isSeparationFollower", errors);
+  var isSepLeader = adobepyBooleanOrNull(isSepLeaderRaw);
+  var isSepFollower = adobepyBooleanOrNull(isSepFollowerRaw);
+  var dimensionsSeparated = null;
+  if (isSepLeader === true) {
+    dimensionsSeparated = adobepyBooleanOrNull(adobepyAfterEffectsReadField(node, "dimensionsSeparated", errors));
+  }
+  var separationDimension = null;
+  if (isSepFollower === true) {
+    separationDimension = adobepyNumberOrNull(adobepyAfterEffectsReadField(node, "separationDimension", errors));
+  }
+  var exprEnabledForFilter = false;
+  var canSetExpr = null;
+  var exprEnabled = false;
+  var exprText = "";
+  var exprError = "";
+  if (options.includeExpressions || options.onlyAnimated) {
+    var canSetExprRaw = adobepyAfterEffectsReadField(node, "canSetExpression", errors);
+    canSetExpr = adobepyBooleanOrNull(canSetExprRaw);
+    if (canSetExpr === true) {
+      var exprEnabledRaw = adobepyAfterEffectsReadField(node, "expressionEnabled", errors);
+      exprEnabled = exprEnabledRaw === true;
+      exprEnabledForFilter = exprEnabled;
+      if (options.includeExpressions) {
+        var exprRaw = adobepyAfterEffectsReadField(node, "expression", errors);
+        var exprErrRaw = adobepyAfterEffectsReadField(node, "expressionError", errors);
+        exprText = typeof exprRaw === "string" ? exprRaw : (exprRaw !== null && typeof exprRaw !== "undefined" ? String(exprRaw) : "");
+        exprError = typeof exprErrRaw === "string" ? exprErrRaw : (exprErrRaw !== null && typeof exprErrRaw !== "undefined" ? String(exprErrRaw) : "");
+      }
+    }
+  }
+  var out = {
+    name: base.name,
+    matchName: base.matchName,
+    propertyIndex: base.propertyIndex,
+    propertyType: base.propertyType,
+    path: base.path,
+    elided: base.elided,
+    active: base.active,
+    enabled: base.enabled,
+    canSetEnabled: base.canSetEnabled,
+    isModified: base.isModified,
+    valueType: valueType,
+    numKeys: adobepyNumberOrNull(numKeysRaw),
+    canVaryOverTime: adobepyBooleanOrNull(canVaryRaw),
+    isTimeVarying: adobepyBooleanOrNull(isVaryingRaw),
+    unitsText: adobepyStringOrNull(unitsRaw),
+    hasMin: hasMin,
+    minValue: minValue,
+    hasMax: hasMax,
+    maxValue: maxValue,
+    isDropdownEffect: adobepyBooleanOrNull(isDropdownRaw),
+    isSeparationLeader: isSepLeader,
+    isSeparationFollower: isSepFollower,
+    dimensionsSeparated: dimensionsSeparated,
+    separationDimension: separationDimension
+  };
+  if (options.includeExpressions) {
+    out.canSetExpression = canSetExpr;
+    out.expressionEnabled = exprEnabled;
+    out.expression = exprText;
+    out.expressionError = exprError;
+  }
+  if (adobepyAfterEffectsHasOwnKeys(errors)) {
+    out.metadataErrors = errors;
+  }
+  return {
+    node: out,
+    valueType: valueType,
+    isAnimated: (out.numKeys !== null && out.numKeys > 0) || out.isTimeVarying === true || exprEnabledForFilter
+  };
+}
+
+function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer, options, state) {
+  var rawCount = adobepySafeValue(group, "numProperties");
+  var hasDeclaredCount = typeof rawCount === "number" && isFinite(rawCount) && rawCount > 0;
+  if (options.includeHidden && hasDeclaredCount) {
+    return true;
+  }
+  var children = [];
+  try {
+    children = adobepyAfterEffectsCollectChildren(group, isRootLayer);
+  } catch (error) {
+    return hasDeclaredCount;
+  }
+  if (children.length === 0) return false;
+  if (options.includeHidden) return true;
+  var scanLimit = children.length;
+  var maxProbe = options.maxNodes;
+  if (scanLimit > maxProbe) {
+    scanLimit = maxProbe;
+    state.hitMaxNodes = true;
+  }
+  for (var index = 0; index < scanLimit; index += 1) {
+    var child = children[index].child;
+    var tmpErrors = {};
+    var tmpBase = adobepyAfterEffectsBuildNodeMetadata(child, [], children[index].slotIndex, options, tmpErrors);
+    var valueType = tmpBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(child, tmpErrors) : null;
+    if (!adobepyAfterEffectsIsHiddenNode(tmpBase, valueType)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function adobepyAfterEffectsWalkChildren(group, isRootLayer, basePath, depth, options, state) {
+  var result = { children: [], truncated: false };
+  var children = adobepyAfterEffectsCollectChildren(group, isRootLayer);
+  var matchNameCounts = adobepyAfterEffectsMatchNameCounts(children);
+  for (var index = 0; index < children.length; index += 1) {
+    if (state.visitedCount >= options.maxNodes) {
+      state.hitMaxNodes = true;
+      result.truncated = true;
+      break;
+    }
+    state.visitedCount += 1;
+    var childInfo = children[index];
+    var childSeg = adobepyAfterEffectsChildSegment(childInfo, matchNameCounts);
+    var childPath = basePath.slice(0);
+    childPath.push(childSeg);
+    var errors = {};
+    var base = adobepyAfterEffectsBuildNodeMetadata(childInfo.child, childPath, childInfo.slotIndex, options, errors);
+    if (base.propertyType === "PROPERTY") {
+      var leaf = adobepyAfterEffectsSerializeLeaf(childInfo.child, base, options, errors);
+      if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, leaf.valueType)) {
+        continue;
+      }
+      if (options.onlyAnimated && !leaf.isAnimated) {
+        continue;
+      }
+      state.returnedCount += 1;
+      result.children.push(leaf.node);
+    } else {
+      if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, null)) {
+        continue;
+      }
+      var numProps = adobepyNumberOrNull(adobepyAfterEffectsReadField(childInfo.child, "numProperties", errors));
+      var groupNode = {
+        name: base.name,
+        matchName: base.matchName,
+        propertyIndex: base.propertyIndex,
+        propertyType: base.propertyType,
+        path: base.path,
+        elided: base.elided,
+        active: base.active,
+        enabled: base.enabled,
+        canSetEnabled: base.canSetEnabled,
+        isModified: base.isModified,
+        numProperties: numProps,
+        children: [],
+        childrenTruncated: false
+      };
+      if (depth >= options.maxDepth) {
+        if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(childInfo.child, false, options, state)) {
+          groupNode.childrenTruncated = true;
+          state.hitMaxDepth = true;
+        }
+      } else {
+        var sub = adobepyAfterEffectsWalkChildren(childInfo.child, false, childPath, depth + 1, options, state);
+        groupNode.children = sub.children;
+        groupNode.childrenTruncated = sub.truncated;
+      }
+      if (adobepyAfterEffectsHasOwnKeys(errors)) {
+        groupNode.metadataErrors = errors;
+      }
+      if (options.onlyAnimated && groupNode.children.length === 0 && !groupNode.childrenTruncated) {
+        continue;
+      }
+      state.returnedCount += 1;
+      result.children.push(groupNode);
+    }
+  }
+  return result;
+}
+
+function adobepyAfterEffectsTruncatedReason(state) {
+  if (state.hitMaxDepth && state.hitMaxNodes) return "maxDepth,maxNodes";
+  if (state.hitMaxDepth) return "maxDepth";
+  if (state.hitMaxNodes) return "maxNodes";
+  return null;
+}
+
+function adobepyAfterEffectsListProperties(project, args) {
+  var target = adobepyAfterEffectsPropertyTarget(project, args[0], args[1], false);
+  var options = adobepyAfterEffectsParseListPropertiesOptions(args[3]);
+  var resolved = adobepyAfterEffectsResolveDiscoveryPath(target.layer, args[2]);
+  var state = {
+    visitedCount: 0,
+    returnedCount: 0,
+    hitMaxNodes: false,
+    hitMaxDepth: false
+  };
+  var rootErrors = {};
+  var rootBase = adobepyAfterEffectsBuildNodeMetadata(resolved.target, resolved.path, null, options, rootErrors);
+  var properties = [];
+  var rootSummary = null;
+  if (!resolved.isRoot && rootBase.propertyType === "PROPERTY") {
+    state.visitedCount = 1;
+    var rootLeaf = adobepyAfterEffectsSerializeLeaf(resolved.target, rootBase, options, rootErrors);
+    rootSummary = rootLeaf.node;
+    var includeRoot = (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(rootBase, rootLeaf.valueType)) &&
+      (!options.onlyAnimated || rootLeaf.isAnimated);
+    if (includeRoot) {
+      state.returnedCount = 1;
+      properties = [rootLeaf.node];
+    }
+  } else {
+    var rootNumProps = adobepyNumberOrNull(adobepyAfterEffectsReadField(resolved.target, "numProperties", rootErrors));
+    rootSummary = {
+      name: rootBase.name,
+      matchName: rootBase.matchName,
+      propertyIndex: rootBase.propertyIndex,
+      propertyType: resolved.isRoot ? "LAYER" : rootBase.propertyType,
+      path: resolved.path,
+      elided: rootBase.elided,
+      active: rootBase.active,
+      enabled: rootBase.enabled,
+      canSetEnabled: rootBase.canSetEnabled,
+      isModified: rootBase.isModified,
+      numProperties: rootNumProps,
+      childrenTruncated: false
+    };
+    if (options.maxDepth === 0) {
+      if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(resolved.target, resolved.isRoot, options, state)) {
+        rootSummary.childrenTruncated = true;
+        state.hitMaxDepth = true;
+      }
+    } else {
+      var walked = adobepyAfterEffectsWalkChildren(resolved.target, resolved.isRoot, resolved.path, 1, options, state);
+      properties = walked.children;
+      rootSummary.childrenTruncated = walked.truncated;
+    }
+    if (adobepyAfterEffectsHasOwnKeys(rootErrors)) {
+      rootSummary.metadataErrors = rootErrors;
+    }
+  }
+  return {
+    compId: adobepySafeValue(target.comp, "id"),
+    layerId: adobepySafeValue(target.layer, "id"),
+    rootPath: resolved.path,
+    root: rootSummary,
+    properties: properties,
+    maxDepth: options.maxDepth,
+    maxNodes: options.maxNodes,
+    visitedCount: state.visitedCount,
+    returnedCount: state.returnedCount,
+    truncated: state.hitMaxNodes || state.hitMaxDepth,
+    truncatedReason: adobepyAfterEffectsTruncatedReason(state)
   };
 }
 
