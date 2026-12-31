@@ -3,6 +3,7 @@ import { DomRuntime } from "../../core/src/dom";
 import type { HostAdapter } from "../../core/src/host-adapter";
 import { ERROR_CODES, type RpcRequest } from "../../core/src/protocol";
 import { asNumber, asString, evalJavaScript, isObject, maybePromise, optionalRequire, property, toFileUrl, type HostObject } from "../../core/src/runtime";
+import { dispatchKeyframeRequest } from "./keyframes";
 import { dispatchEffectRequest, type PremiereEffectHostDeps } from "./effects";
 import { editVideoTransition, videoTransitionMatchNames } from "./video-transitions";
 
@@ -72,8 +73,8 @@ export const premiereAdapter: HostAdapter = {
       bridgeKind: "uxp",
       bridgeVersion: "0.1.0",
       hostVersion: premiereVersion(),
-      namespaces: ["app", "project", "sequence", "track", "clip", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-      features: ["project", "sequence", "track", "clip", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects"],
+      namespaces: ["app", "project", "sequence", "track", "clip", "keyframe", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
+      features: ["project", "sequence", "track", "clip", "keyframe", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects", "clipKeyframes"],
       methods: {
         app: ["getVersion"],
         project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "deleteSequence", "importFiles", "open"],
@@ -88,6 +89,7 @@ export const premiereAdapter: HostAdapter = {
         ],
         track: ["getClips", "setMute"],
         clip: ["getSelected", "setRange", "move", "clone", "remove", "edit", "setEnabled"],
+        keyframe: ["list", "set", "remove"],
         effect: ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
         transition: ["listVideoMatchNames", "addVideo", "removeVideo"],
         projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath", "move", "remove"],
@@ -135,6 +137,7 @@ export const premiereAdapter: HostAdapter = {
     if (request.namespace === "clip" && request.method === "clone") return cloneClip(request);
     if (request.namespace === "clip" && request.method === "remove") return removeClip(request);
     if (request.namespace === "clip" && request.method === "edit") return editClips(request);
+    if (request.namespace === "keyframe") return dispatchKeyframeRequest(request, keyframeHost);
     if (request.namespace === "effect") return dispatchEffectRequest(request, effectHostDeps);
     if (request.namespace === "transition") {
       if (request.method === "listVideoMatchNames") return videoTransitionMatchNames(premiereModule());
@@ -4826,3 +4829,8 @@ const effectHostDeps: PremiereEffectHostDeps = {
   booleanValue,
   validateCollectionCount
 };
+
+const keyframeHost = {
+  ...effectHostDeps, checkProjectScope, editId, sequenceIndex, premiereTickTime, executeProjectActions, syncReadValue
+};
+export type KeyframeHost = typeof keyframeHost;

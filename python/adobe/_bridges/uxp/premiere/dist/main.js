@@ -38,8 +38,8 @@
       this.data = data;
     }
   };
-  function methodNotFound(namespace, method2) {
-    throw new BridgeRpcError(ERROR_METHOD_NOT_FOUND, `unsupported method ${namespace}.${method2}`);
+  function methodNotFound(namespace, method3) {
+    throw new BridgeRpcError(ERROR_METHOD_NOT_FOUND, `unsupported method ${namespace}.${method3}`);
   }
   function unavailable(feature) {
     throw new BridgeRpcError(ERROR_HOST_SCRIPT, `${feature} is unavailable in this host runtime`);
@@ -610,11 +610,11 @@
     deps.validateCollectionCount(count);
     return count;
   }
-  function readComponentAt(chain, index) {
+  function readComponentAt(chain, index2) {
     const getAt = property(chain, "getComponentAtIndex");
     if (!getAt) unavailable("Premiere ComponentChain.getComponentAtIndex");
-    const component = getAt.call(chain, index);
-    if (!isObject(component)) unavailable(`Premiere component at index ${index}`);
+    const component = getAt.call(chain, index2);
+    if (!isObject(component)) unavailable(`Premiere component at index ${index2}`);
     return component;
   }
   function isThenable(value) {
@@ -676,7 +676,7 @@
     }
     return true;
   }
-  async function serializeComponentParam(param, index, deps) {
+  async function serializeComponentParam(param, index2, deps) {
     const rawDisplay = property(param, "displayName");
     const displayName = typeof rawDisplay === "string" ? rawDisplay : "";
     let areKeyframesSupported = null;
@@ -708,7 +708,7 @@
       value = null;
     }
     return {
-      index,
+      index: index2,
       displayName,
       areKeyframesSupported,
       isTimeVarying,
@@ -716,7 +716,7 @@
       value
     };
   }
-  async function serializeComponent(component, index, includeParams, deps) {
+  async function serializeComponent(component, index2, includeParams, deps) {
     let matchName = null;
     try {
       const value = await deps.readValue(component, "getMatchName", "matchName");
@@ -736,7 +736,7 @@
     const paramCount = getParamCount.call(component);
     deps.validateCollectionCount(paramCount);
     const entry = {
-      index,
+      index: index2,
       matchName,
       displayName,
       isIntrinsic: isIntrinsicComponentMatchName(matchName),
@@ -758,16 +758,16 @@
   async function serializeComponentChain(chain, includeParams, deps) {
     const count = readChainCount(chain, deps);
     const effects = [];
-    for (let index = 0; index < count; index += 1) {
-      const component = readComponentAt(chain, index);
-      effects.push(await serializeComponent(component, index, includeParams, deps));
+    for (let index2 = 0; index2 < count; index2 += 1) {
+      const component = readComponentAt(chain, index2);
+      effects.push(await serializeComponent(component, index2, includeParams, deps));
     }
     return effects;
   }
   async function readStringArray(factory, methodName, label, deps) {
-    const method2 = property(factory, methodName);
-    if (!method2) unavailable(`Premiere ${label}.${methodName}`);
-    const raw = await maybePromise(method2.call(factory));
+    const method3 = property(factory, methodName);
+    if (!method3) unavailable(`Premiere ${label}.${methodName}`);
+    const raw = await maybePromise(method3.call(factory));
     if (!Array.isArray(raw)) unavailable(`Premiere ${label}.${methodName} array`);
     deps.validateCollectionCount(raw.length);
     return raw.map((item) => {
@@ -808,9 +808,9 @@
       if (property(videoFactory, "getDisplayNames")) {
         displayNames = await readStringArray(videoFactory, "getDisplayNames", "VideoFilterFactory", deps);
       }
-      const video = matchNames.map((matchName, index) => ({
+      const video = matchNames.map((matchName, index2) => ({
         matchName,
-        displayName: displayNames && index < displayNames.length ? displayNames[index] : null
+        displayName: displayNames && index2 < displayNames.length ? displayNames[index2] : null
       }));
       response.video = video;
       response.videoCount = video.length;
@@ -1098,9 +1098,9 @@
       const verifiedComponent = readComponentAt(chain, componentIndex);
       const stableObjectIdentity = readComponentAt(chain, componentIndex) === verifiedComponent;
       const beforeEffects = [];
-      for (let index = 0; index < beforeCount; index += 1) {
-        const component = index === componentIndex ? verifiedComponent : readComponentAt(chain, index);
-        beforeEffects.push(await serializeComponent(component, index, false, deps));
+      for (let index2 = 0; index2 < beforeCount; index2 += 1) {
+        const component = index2 === componentIndex ? verifiedComponent : readComponentAt(chain, index2);
+        beforeEffects.push(await serializeComponent(component, index2, false, deps));
       }
       const targetEffect = beforeEffects[componentIndex];
       if (expectedMatchName !== void 0 && targetEffect.matchName !== expectedMatchName) {
@@ -1523,14 +1523,300 @@
     });
   }
 
-  // bridges/uxp/premiere/src/video-transitions.ts
+  // bridges/uxp/premiere/src/keyframes.ts
+  var modes = ["linear", "hold", "bezier"];
   function method(receiver, name) {
+    const fn = property(receiver, name);
+    if (typeof fn !== "function") unavailable("Premiere " + name);
+    return fn.bind(receiver);
+  }
+  function fields(value, allowed) {
+    if (!isObject(value) || Array.isArray(value) || Object.keys(value).some((k) => !allowed.includes(k))) {
+      unavailable("Premiere keyframe fields (expected " + allowed.join(", ") + ")");
+    }
+  }
+  function ticks(value) {
+    if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(value) || BigInt(value) > 9223372036854775807n) {
+      unavailable("Premiere keyframe sourceTicks (non-negative decimal string)");
+    }
+    return value;
+  }
+  function index(value) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) unavailable("Premiere keyframe index");
+    return value;
+  }
+  function validValue(type, value) {
+    return type === "number" ? typeof value === "number" && Number.isFinite(value) : type === "point" && Array.isArray(value) && value.length === 2 && value.every(Number.isFinite);
+  }
+  function sameValue(actual, expected) {
+    const equal = (a, b) => a === b || a === Math.fround(b);
+    return typeof actual === "number" ? typeof expected === "number" && equal(actual, expected) : Array.isArray(expected) && equal(actual[0], expected[0]) && equal(actual[1], expected[1]);
+  }
+  function times(param, host) {
+    const list = method(param, "getKeyframeListAsTickTimes")();
+    if (!Array.isArray(list)) unavailable("Premiere keyframe list");
+    host.validateCollectionCount(list.length);
+    const result = list.map((time) => ({ time, sourceTicks: ticks(property(time, "ticks")) }));
+    if (new Set(result.map((k) => k.sourceTicks)).size !== list.length) unavailable("Distinct Premiere keyframe times");
+    return result.sort((a, b) => BigInt(a.sourceTicks) < BigInt(b.sourceTicks) ? -1 : 1);
+  }
+  async function readFrames(param, info, host, constants) {
+    const frames = [];
+    for (const { time, sourceTicks } of times(param, host)) {
+      if (!info.isTimeVarying) unavailable("Premiere static parameter with stored keys");
+      const sample = await method(param, "getValueAtTime")(time);
+      const { value } = unwrapParamStartValue(sample);
+      if (!validValue(info.valueType, value)) unavailable("Premiere keyframe value");
+      let interpolation = null;
+      if (info.valueType === "number") {
+        const ptr = method(param, "getKeyframePtr")(time);
+        if (property(property(ptr, "position"), "ticks") !== sourceTicks) unavailable("Premiere keyframe position");
+        const mode = await method(ptr, "getTemporalInterpolationMode")();
+        if (typeof mode !== "number") unavailable("Premiere temporal interpolation mode");
+        interpolation = modes.find((name) => property(constants, name.toUpperCase()) === mode) ?? null;
+      }
+      frames.push({ sourceTicks, value, interpolation });
+    }
+    return frames;
+  }
+  async function readParameter(clip, spec, write, host, constants) {
+    const componentIndex = index(spec.componentIndex);
+    const paramIndex = index(spec.paramIndex);
+    const chain = await readComponentChain(clip);
+    const count = readChainCount(chain, host);
+    if (componentIndex >= count) host.clipIdentityStale("Premiere keyframe component missing");
+    const component = readComponentAt(chain, componentIndex);
+    const stable = readComponentAt(chain, componentIndex) === component;
+    const entry = await serializeComponent(component, componentIndex, false, host);
+    if (paramIndex >= entry.paramCount) host.clipIdentityStale("Premiere keyframe parameter missing");
+    const param = method(component, "getParam")(paramIndex);
+    const info = await serializeComponentParam(param, paramIndex, host);
+    if (write && (!entry.matchName || spec.expectedMatchName !== entry.matchName || typeof property(param, "displayName") !== "string" || spec.expectedParamDisplayName !== info.displayName)) {
+      host.clipIdentityStale("Premiere keyframe component or parameter changed");
+    }
+    if (info.areKeyframesSupported !== true || info.isTimeVarying === null || info.valueType !== "number" && info.valueType !== "point") {
+      unavailable("Premiere keyframe support for this parameter (number or PointF required)");
+    }
+    const frames = await readFrames(param, info, host, constants);
+    const data = {
+      component: entry,
+      parameter: info,
+      isTimeVarying: info.isTimeVarying,
+      keyframes: frames,
+      timeSpace: "source",
+      interpolationVerified: info.valueType === "number" && frames.every((f) => f.interpolation !== null)
+    };
+    return { chain, count, component, stable, param, data };
+  }
+  function checkUnderLock(state, host) {
+    const { chain, count, component, stable, param, data } = state;
+    const current = readComponentAt(chain, data.component.index);
+    const name = readSyncString(current, "matchName", "getMatchName");
+    const currentParam = method(current, "getParam")(data.parameter.index);
+    if (readChainCount(chain, host) !== count || current !== component && (stable || name !== data.component.matchName) || name !== void 0 && name !== data.component.matchName || property(currentParam, "displayName") !== data.parameter.displayName || method(param, "isTimeVarying")() !== data.isTimeVarying) {
+      host.clipIdentityStale("Premiere keyframe target changed before transaction");
+    }
+    const list = times(param, host);
+    if (list.length !== data.keyframes.length || list.some((k, i) => k.sourceTicks !== data.keyframes[i].sourceTicks)) {
+      host.clipIdentityStale("Premiere keyframe times changed before transaction");
+    }
+  }
+  async function plan(state, spec, remove, host, constants) {
+    const { data, param } = state;
+    const expected = new Map(data.keyframes.map((frame) => [frame.sourceTicks, frame]));
+    const actions = [];
+    const ppro = host.premiereModule();
+    const toggle = remove ? spec.disableTimeVarying : spec.enableTimeVarying;
+    if (toggle !== void 0 && typeof toggle !== "boolean") unavailable("Boolean time-varying option");
+    const varying = remove ? data.isTimeVarying && !toggle : true;
+    if (!remove && !data.isTimeVarying) {
+      if (!toggle) unavailable("Explicit enableTimeVarying for a static parameter");
+      const enable = method(param, "createSetTimeVaryingAction");
+      actions.push(() => enable(true));
+    }
+    const range = remove ? spec.sourceRange : spec.clearRange;
+    const deleting = /* @__PURE__ */ new Set();
+    if (remove && range === void 0 === (spec.sourceTicks === void 0)) {
+      unavailable("Exactly one of sourceTicks or sourceRange");
+    }
+    if (range !== void 0) {
+      if (!Array.isArray(range) || range.length !== 2) unavailable("Premiere source tick range");
+      const [start, end] = range.map((t) => BigInt(ticks(t)));
+      if (start >= end) unavailable("Increasing Premiere source tick range");
+      for (const t of expected.keys()) if (BigInt(t) >= start && BigInt(t) < end) deleting.add(t);
+    } else if (remove) {
+      if (!Array.isArray(spec.sourceTicks) || !spec.sourceTicks.length) unavailable("Premiere keyframe times to remove");
+      host.validateCollectionCount(spec.sourceTicks.length);
+      for (const raw of spec.sourceTicks) {
+        const t = ticks(raw);
+        if (deleting.has(t) || !expected.has(t)) unavailable("Distinct existing Premiere keyframes");
+        deleting.add(t);
+      }
+    }
+    const nativeTime = (sourceTicks) => {
+      const time = host.premiereTickTime({ ticks: sourceTicks });
+      if (property(time, "ticks") !== sourceTicks) unavailable("Exact source tick time");
+      return time;
+    };
+    let unverifiedMode = false;
+    if (!remove) {
+      if (!Array.isArray(spec.keyframes) || !spec.keyframes.length) unavailable("Non-empty Premiere keyframe batch");
+      host.validateCollectionCount(spec.keyframes.length);
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of spec.keyframes) {
+        fields(item, ["sourceTicks", "value", "interpolation"]);
+        const t = ticks(item.sourceTicks);
+        if (seen.has(t)) unavailable("Distinct Premiere source ticks");
+        seen.add(t);
+        const prior = expected.get(t);
+        const { value, interpolation } = item;
+        if (value === void 0 && (!prior || interpolation === void 0)) unavailable("Value for a new keyframe");
+        if (interpolation !== void 0 && (typeof interpolation !== "string" || !modes.includes(interpolation))) {
+          unavailable("Premiere interpolation (linear, hold or bezier)");
+        }
+        if (!prior && interpolation === "hold" && spec.keyframes.length > 1) {
+          unavailable("Premiere HOLD on a new key in a multi-key batch");
+        }
+        const newHold = !prior && interpolation === "hold";
+        const time = nativeTime(t);
+        deleting.delete(t);
+        if (value !== void 0) {
+          if (!validValue(data.parameter.valueType, value)) unavailable("Premiere keyframe value type");
+          if (data.component.matchName?.startsWith("Internal Volume ") && data.parameter.index === 1 && typeof value === "number" && (value < 0 || value > 1)) unavailable("Premiere Volume level in [0, 1]");
+          if (!prior || !sameValue(prior.value, value)) {
+            const create = method(param, "createKeyframe");
+            const add = method(param, "createAddKeyframeAction");
+            let input = value;
+            if (Array.isArray(value)) {
+              const PointF = property(ppro, "PointF");
+              if (!PointF) unavailable("Premiere PointF");
+              input = new PointF(value[0], value[1]);
+            }
+            const makeFrame = () => {
+              const frame = create(input);
+              if (!isObject(frame)) unavailable("Premiere keyframe");
+              frame.position = time;
+              if (property(frame.position, "ticks") !== t) unavailable("Premiere keyframe position");
+              return frame;
+            };
+            if (newHold) {
+              const frame = makeFrame();
+              const mode = property(constants, "HOLD");
+              if (typeof mode !== "number" || await method(frame, "setTemporalInterpolationMode")(mode) !== true || await method(frame, "getTemporalInterpolationMode")() !== mode || property(frame.position, "ticks") !== t) unavailable("Premiere detached HOLD keyframe");
+              actions.push(() => add(frame));
+            } else {
+              actions.push(() => add(makeFrame()));
+            }
+          }
+        }
+        const changedValue = value !== void 0 && (!prior || !sameValue(prior.value, value));
+        if (!newHold && interpolation !== void 0 && (changedValue || interpolation !== prior?.interpolation)) {
+          const mode = property(constants, interpolation.toUpperCase());
+          if (typeof mode !== "number") unavailable("Premiere InterpolationMode");
+          const set = method(param, "createSetInterpolationAtKeyframeAction");
+          actions.push(() => set(time, mode, true));
+          if (data.parameter.valueType === "point") unverifiedMode = true;
+        }
+        expected.set(t, { sourceTicks: t, value: value ?? prior.value, interpolation: interpolation ?? prior?.interpolation ?? null });
+      }
+    }
+    for (const t of deleting) {
+      const erase = method(param, "createRemoveKeyframeAction");
+      const time = nativeTime(t);
+      actions.push(() => erase(time, true));
+      expected.delete(t);
+    }
+    if (remove && toggle) {
+      if (expected.size) unavailable("Cannot disable animation with unselected keyframes");
+      if (data.isTimeVarying) {
+        const disable = method(param, "createSetTimeVaryingAction");
+        actions.push(() => disable(false));
+      }
+    }
+    const matches = (after) => !unverifiedMode && after.count === state.count && after.data.parameter.valueType === data.parameter.valueType && after.data.isTimeVarying === varying && after.data.keyframes.length === expected.size && after.data.keyframes.every((frame) => {
+      const wanted = expected.get(frame.sourceTicks);
+      return wanted && sameValue(frame.value, wanted.value) && (wanted.interpolation === null || frame.interpolation === wanted.interpolation);
+    });
+    return { actions, matches };
+  }
+  async function dispatchKeyframeRequest(request, host) {
+    const remove = request.method === "remove";
+    const write = request.method !== "list";
+    if (write && !remove && request.method !== "set") methodNotFound(request.namespace, request.method);
+    const [sequenceId2, ref, spec, scope] = request.args ?? [];
+    const allowed = ["componentIndex", "paramIndex"];
+    if (write) allowed.push("expectedMatchName", "expectedParamDisplayName", ...remove ? ["sourceTicks", "sourceRange", "disableTimeVarying"] : ["keyframes", "clearRange", "enableTimeVarying"]);
+    fields(spec, allowed);
+    if (request.args?.length !== 4 || !isObject(ref) || Array.isArray(ref)) unavailable("Premiere clip snapshot");
+    const id = host.editId(sequenceId2);
+    const constants = property(property(host.premiereModule(), "Constants"), "InterpolationMode");
+    return host.withProjectEditLock(request, async (project, checkDeadline) => {
+      await host.checkProjectScope(project, scope);
+      const sequence = async () => {
+        const seq = (await host.sequenceIndex(project)).get(id);
+        if (!seq) host.clipIdentityStale("Premiere keyframe sequence ID not found");
+        return seq;
+      };
+      const initial = await host.resolveClipTarget(await sequence(), ref);
+      const read = async () => {
+        const seq = await sequence();
+        const current = await host.revalidateClipBeforeLock(seq, ref, initial.snapshot);
+        const { target } = current;
+        if (target.mediaType !== initial.target.mediaType || target.trackIndex !== initial.target.trackIndex || target.clipIndex !== initial.target.clipIndex) host.clipIdentityStale("Premiere keyframe clip moved");
+        const state2 = await readParameter(target.clip, spec, write, host, constants);
+        const locked = host.booleanValue(await host.readValue(target.track, "isLocked", "locked")) ?? null;
+        const projectIdentity = await host.checkProjectScope(project, scope);
+        return {
+          state: state2,
+          guard: { project, projectIdentity, sequence: seq, sequenceIds: host.sequenceIdentityStrings(seq), ...current },
+          result: { clip: current.snapshot, trackLocked: locked, ...state2.data }
+        };
+      };
+      const { state, guard, result } = await read();
+      if (!write) return result;
+      if (result.trackLocked) unavailable("Premiere keyframes on a locked track");
+      const { actions, matches } = await plan(state, spec, remove, host, constants);
+      if (!actions.length) return { ...result, committed: false, editCommitted: false, readbackConfirmed: true };
+      const command = asString(request.options?.commandName) ?? (remove ? "Remove clip keyframes" : "Set clip keyframes");
+      let created = 0;
+      await host.executeProjectActions(project, actions.map((make) => () => {
+        const action = make();
+        if (action) created++;
+        return action;
+      }), command, () => {
+        host.verifyClipWriteUnderLock(guard, checkDeadline);
+        const lock = host.syncReadValue(guard.target.track, "isLocked", "locked");
+        if (lock.ok ? host.booleanValue(lock.value) === true : lock.kind === "error") {
+          unavailable("Premiere keyframe track locked or lock check failed");
+        }
+        checkUnderLock(state, host);
+        checkDeadline();
+      }, true);
+      if (created !== actions.length) unavailable("Premiere keyframe transaction outcome unknown. Inspect before editing");
+      const receipt = { committed: true, editCommitted: true };
+      try {
+        const after = await read();
+        if (matches(after.state)) return { ...receipt, ...after.result, readbackConfirmed: true };
+        return {
+          ...receipt,
+          ...after.result,
+          readbackConfirmed: false,
+          readbackWarnings: ["Keyframe values, times or interpolation could not be confirmed. Inspect before editing."]
+        };
+      } catch (error) {
+        return { ...receipt, readbackConfirmed: false, readbackWarnings: ["Readback failed after commit: " + host.errorMessage(error)] };
+      }
+    });
+  }
+
+  // bridges/uxp/premiere/src/video-transitions.ts
+  function method2(receiver, name) {
     const fn = property(receiver, name);
     if (typeof fn !== "function") unavailable(`Premiere ${name}`);
     return fn.bind(receiver);
   }
   async function videoTransitionMatchNames(ppro) {
-    const names = await method(property(ppro, "TransitionFactory"), "getVideoTransitionMatchNames")();
+    const names = await method2(property(ppro, "TransitionFactory"), "getVideoTransitionMatchNames")();
     if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && name.trim())) {
       unavailable("Premiere video transition match names");
     }
@@ -1539,7 +1825,7 @@
   async function transitionCount(track, constants, host) {
     const type = property(property(constants, "TrackItemType"), "TRANSITION");
     if (type == null) unavailable("Premiere TrackItemType.TRANSITION");
-    const entries = await method(track, "getTrackItems")(type, false);
+    const entries = await method2(track, "getTrackItems")(type, false);
     if (!Array.isArray(entries)) unavailable("Premiere transition array");
     return (await host.collectionItems(entries, true)).length;
   }
@@ -1571,31 +1857,31 @@
       unavailable("Premiere sequence timebase");
     }
     const frame = await host.clipSnapTolerance(sequence);
-    const ticks = durationFrames === void 0 ? void 0 : BigInt(durationFrames) * frame;
-    if (frame <= 0n || (atStart ? start : end) % frame !== 0n || ticks !== void 0 && ticks > end - start) {
+    const ticks2 = durationFrames === void 0 ? void 0 : BigInt(durationFrames) * frame;
+    if (frame <= 0n || (atStart ? start : end) % frame !== 0n || ticks2 !== void 0 && ticks2 > end - start) {
       unavailable("Premiere transition duration or frame boundary");
     }
     let neighbor;
     if (!forceSingleSided) {
-      const index = target.clipIndex + (atStart ? -1 : 1);
-      const adjacent = (await host.trackClipObjects(target.track))[index];
+      const index2 = target.clipIndex + (atStart ? -1 : 1);
+      const adjacent = (await host.trackClipObjects(target.track))[index2];
       if (!adjacent) unavailable("Premiere shared cut (use forceSingleSided for an isolated edge)");
-      neighbor = await host.serializeClip(adjacent, sequence, "video", target.trackIndex, index);
+      neighbor = await host.serializeClip(adjacent, sequence, "video", target.trackIndex, index2);
       const other = clipSpan(neighbor, host);
-      if ((atStart ? other.end !== start : other.start !== end) || ticks !== void 0 && ticks > other.end - other.start) {
+      if ((atStart ? other.end !== start : other.start !== end) || ticks2 !== void 0 && ticks2 > other.end - other.start) {
         unavailable("Premiere shared cut (requires touching clips long enough for the transition)");
       }
     }
     const factory = property(ppro, "TransitionFactory");
-    const transition = await method(factory, "createVideoTransition")(matchName);
+    const transition = await method2(factory, "createVideoTransition")(matchName);
     if (!transition) unavailable("Premiere video transition");
-    const options = method(ppro, "AddTransitionOptions")();
-    method(options, "setApplyToStart")(atStart);
-    if (forceSingleSided !== void 0) method(options, "setForceSingleSided")(forceSingleSided);
-    if (ticks !== void 0) method(options, "setDuration")(host.premiereTickTime({ ticks: ticks.toString() }));
-    if (alignment !== void 0) method(options, "setTransitionAlignment")(alignment);
+    const options = method2(ppro, "AddTransitionOptions")();
+    method2(options, "setApplyToStart")(atStart);
+    if (forceSingleSided !== void 0) method2(options, "setForceSingleSided")(forceSingleSided);
+    if (ticks2 !== void 0) method2(options, "setDuration")(host.premiereTickTime({ ticks: ticks2.toString() }));
+    if (alignment !== void 0) method2(options, "setTransitionAlignment")(alignment);
     const verifyOptions = () => {
-      if (property(options, "applyToStart") !== atStart || forceSingleSided !== void 0 && property(options, "forceSingleSided") !== forceSingleSided || ticks !== void 0 && property(property(options, "duration"), "ticks") !== ticks.toString() || alignment !== void 0 && property(options, "transitionAlignment") !== alignment) {
+      if (property(options, "applyToStart") !== atStart || forceSingleSided !== void 0 && property(options, "forceSingleSided") !== forceSingleSided || ticks2 !== void 0 && property(property(options, "duration"), "ticks") !== ticks2.toString() || alignment !== void 0 && property(options, "transitionAlignment") !== alignment) {
         unavailable("Premiere transition options do not match the requested edge, duration or alignment");
       }
     };
@@ -1605,8 +1891,8 @@
     return host.withProjectEditLock(request, async (project, checkDeadline) => {
       const [sequenceId2, ref, payload, scope] = request.args ?? [];
       const remove = request.method === "removeVideo";
-      const fields = remove ? ["position"] : ["position", "matchName", "durationFrames", "forceSingleSided", "alignment"];
-      if (request.args?.length !== 4 || !isObject(payload) || Array.isArray(payload) || Object.keys(payload).some((key) => !fields.includes(key)) || payload.position !== "start" && payload.position !== "end") {
+      const fields2 = remove ? ["position"] : ["position", "matchName", "durationFrames", "forceSingleSided", "alignment"];
+      if (request.args?.length !== 4 || !isObject(payload) || Array.isArray(payload) || Object.keys(payload).some((key) => !fields2.includes(key)) || payload.position !== "start" && payload.position !== "end") {
         unavailable("Premiere transition settings (position must be start or end)");
       }
       const atStart = payload.position === "start";
@@ -1646,7 +1932,7 @@
       }
       const before = await transitionCount(target.track, constants, host);
       if (remove && before === 0) unavailable("Premiere track has no video transitions");
-      const create = method(target.clip, remove ? "createRemoveVideoTransitionAction" : "createAddVideoTransitionAction");
+      const create = method2(target.clip, remove ? "createRemoveVideoTransitionAction" : "createAddVideoTransitionAction");
       const projectIdentity = await host.checkProjectScope(project, scope);
       const guard = { project, projectIdentity, sequence: current, sequenceIds: host.sequenceIdentityStrings(current) };
       const command = asString(request.options?.commandName) ?? (remove ? "Remove video transition" : "Add video transition");
@@ -1743,8 +2029,8 @@
         bridgeKind: "uxp",
         bridgeVersion: "0.1.0",
         hostVersion: premiereVersion(),
-        namespaces: ["app", "project", "sequence", "track", "clip", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
-        features: ["project", "sequence", "track", "clip", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects"],
+        namespaces: ["app", "project", "sequence", "track", "clip", "keyframe", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "dom", "raw"],
+        features: ["project", "sequence", "track", "clip", "keyframe", "effect", "transition", "projectItem", "bin", "marker", "encoder", "export", "structuredDom", "sourceRangeEdit", "scaleToFrameSizeEdit", "crossTrackMove", "clipEffects", "clipKeyframes"],
         methods: {
           app: ["getVersion"],
           project: ["getActive", "getSequences", "getActiveSequence", "getRootItem", "save", "saveAs", "createSequence", "deleteSequence", "importFiles", "open"],
@@ -1759,6 +2045,7 @@
           ],
           track: ["getClips", "setMute"],
           clip: ["getSelected", "setRange", "move", "clone", "remove", "edit", "setEnabled"],
+          keyframe: ["list", "set", "remove"],
           effect: ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
           transition: ["listVideoMatchNames", "addVideo", "removeVideo"],
           projectItem: ["getChildren", "getSelected", "findByMediaPath", "changeMediaPath", "move", "remove"],
@@ -1806,6 +2093,7 @@
       if (request.namespace === "clip" && request.method === "clone") return cloneClip(request);
       if (request.namespace === "clip" && request.method === "remove") return removeClip(request);
       if (request.namespace === "clip" && request.method === "edit") return editClips(request);
+      if (request.namespace === "keyframe") return dispatchKeyframeRequest(request, keyframeHost);
       if (request.namespace === "effect") return dispatchEffectRequest(request, effectHostDeps);
       if (request.namespace === "transition") {
         if (request.method === "listVideoMatchNames") return videoTransitionMatchNames(premiereModule());
@@ -2144,9 +2432,9 @@
       const editorType = property(premiere, "SequenceEditor");
       const getEditor = property(editorType, "getEditor");
       const editor = getEditor ? getEditor.call(editorType, sequence) : null;
-      const method2 = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
-      if (!method2) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
-      const createEdit = () => overwrite ? method2.call(editor, item, time, videoTrack, audioTrack) : method2.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
+      const method3 = property(editor, overwrite ? "createOverwriteItemAction" : "createInsertProjectItemAction");
+      if (!method3) unavailable(`Premiere SequenceEditor ${overwrite ? "overwrite" : "insert"}`);
+      const createEdit = () => overwrite ? method3.call(editor, item, time, videoTrack, audioTrack) : method3.call(editor, item, time, videoTrack, audioTrack, booleanValue(property(payload, "limitShift") ?? property(payload, "limit_shift")) ?? false);
       const ranged = sourceIn !== void 0 || sourceOut !== void 0;
       const lookup = await projectItemTaintLookup(project, item);
       await assertProjectItemNotTainted(item, lookup, requestSeq, premiere);
@@ -2323,9 +2611,9 @@
   function agreeAliases(payload, names, label, same) {
     const entries = aliasEntries(payload, names);
     if (!entries.length) return void 0;
-    for (let index = 1; index < entries.length; index += 1) {
-      if (!same(entries[0].value, entries[index].value)) {
-        unavailable(`Premiere ${label}: conflicting values for ${entries[0].name} and ${entries[index].name}`);
+    for (let index2 = 1; index2 < entries.length; index2 += 1) {
+      if (!same(entries[0].value, entries[index2].value)) {
+        unavailable(`Premiere ${label}: conflicting values for ${entries[0].name} and ${entries[index2].name}`);
       }
     }
     return entries[0].value;
@@ -2448,17 +2736,17 @@
     }
     if (typeof value === "string") return /^-?\d+$/.test(value) ? BigInt(value) : void 0;
     if (!isObject(value)) return void 0;
-    const ticks = asString(property(value, "ticks"));
-    if (ticks !== void 0 && /^-?\d+$/.test(ticks)) return BigInt(ticks);
+    const ticks2 = asString(property(value, "ticks"));
+    if (ticks2 !== void 0 && /^-?\d+$/.test(ticks2)) return BigInt(ticks2);
     const seconds = asNumber(property(value, "seconds"));
     if (seconds !== void 0 && Number.isFinite(seconds)) return BigInt(Math.round(seconds * TICKS_PER_SECOND));
     return void 0;
   }
   function clipTimeTicks(value, label, allowNegative) {
-    const ticks = clipTickCount(value);
-    if (ticks === void 0) unavailable(`${label} (seconds or {ticks})`);
-    if (!allowNegative && ticks < BigInt(0)) unavailable(`${label} (must not be negative)`);
-    return ticks;
+    const ticks2 = clipTickCount(value);
+    if (ticks2 === void 0) unavailable(`${label} (seconds or {ticks})`);
+    if (!allowNegative && ticks2 < BigInt(0)) unavailable(`${label} (must not be negative)`);
+    return ticks2;
   }
   async function clipAtPosition(sequence, mediaType, trackIndex, clipIndex) {
     const tracks = await sequenceTracks(sequence, mediaType);
@@ -2691,16 +2979,16 @@
       validateCollectionCount(count);
       const at = property(value, "at") ?? property(value, "getAt") ?? property(value, "item");
       const items = [];
-      for (let index = 0; index < count; index += 1) {
+      for (let index2 = 0; index2 < count; index2 += 1) {
         let item;
         if (at) {
-          item = at.call(value, index);
+          item = at.call(value, index2);
           if (isThenable2(item)) {
             Promise.resolve(item).catch(() => void 0);
             return { ok: false, kind: "promise", reason: "collection item access returned a Promise" };
           }
         } else {
-          item = property(value, String(index));
+          item = property(value, String(index2));
           if (isThenable2(item)) {
             Promise.resolve(item).catch(() => void 0);
             return { ok: false, kind: "promise", reason: "collection item is a Promise" };
@@ -2760,10 +3048,10 @@
         return { ok: false, kind: "unavailable", reason: `sequence.get${prefix}TrackCount unavailable synchronously` };
       }
       const tracks = [];
-      for (let index = 0; index < count; index += 1) {
+      for (let index2 = 0; index2 < count; index2 += 1) {
         let track;
         try {
-          track = getTrack.call(sequence, index);
+          track = getTrack.call(sequence, index2);
         } catch (error) {
           return { ok: false, kind: "error", reason: `get${prefix}Track threw: ${errorMessage(error)}` };
         }
@@ -2848,8 +3136,8 @@
     return { available: true, clip: clipsResult.clips[clipIndex] };
   }
   function clipTimeKey(value) {
-    const ticks = clipTickCount(value);
-    return ticks === void 0 ? "?" : ticks.toString();
+    const ticks2 = clipTickCount(value);
+    return ticks2 === void 0 ? "?" : ticks2.toString();
   }
   function clipRecognitionKey(snapshot) {
     return JSON.stringify([
@@ -3199,37 +3487,37 @@
         ["start", "start", "createSetStartAction", rawStart],
         ["end", "end", "createSetEndAction", rawEnd]
       ];
-      const ticks = {};
-      const plan = [];
+      const ticks2 = {};
+      const plan2 = [];
       for (const [key, , methodName, raw] of steps) {
         if (raw === void 0) continue;
-        ticks[key] = clipTimeTicks(raw, `Premiere clip range ${key}`, false);
+        ticks2[key] = clipTimeTicks(raw, `Premiere clip range ${key}`, false);
         if (!property(target.clip, methodName)) unavailable(`Premiere clip.${methodName}`);
-        plan.push({ methodName, value: premiereTickTime(raw) });
+        plan2.push({ methodName, value: premiereTickTime(raw) });
       }
-      if (!plan.length) unavailable("Premiere clip range (give at least one of inPoint, outPoint, start, end)");
+      if (!plan2.length) unavailable("Premiere clip range (give at least one of inPoint, outPoint, start, end)");
       const currentIn = clipTickCount(snapshot.inPoint);
       const currentOut = clipTickCount(snapshot.outPoint);
       const currentStart = clipTickCount(snapshot.start);
       const currentEnd = clipTickCount(snapshot.end);
       if (mediaTime) {
-        if (ticks.inPoint !== void 0 && ticks.outPoint !== void 0 && ticks.inPoint >= ticks.outPoint) {
+        if (ticks2.inPoint !== void 0 && ticks2.outPoint !== void 0 && ticks2.inPoint >= ticks2.outPoint) {
           unavailable("Premiere clip range (inPoint must be less than outPoint)");
         }
-        if (ticks.inPoint !== void 0 && ticks.outPoint === void 0 && currentOut !== void 0 && ticks.inPoint >= currentOut) {
+        if (ticks2.inPoint !== void 0 && ticks2.outPoint === void 0 && currentOut !== void 0 && ticks2.inPoint >= currentOut) {
           unavailable("Premiere clip range (inPoint must be less than the current outPoint)");
         }
-        if (ticks.outPoint !== void 0 && ticks.inPoint === void 0 && currentIn !== void 0 && ticks.outPoint <= currentIn) {
+        if (ticks2.outPoint !== void 0 && ticks2.inPoint === void 0 && currentIn !== void 0 && ticks2.outPoint <= currentIn) {
           unavailable("Premiere clip range (outPoint must be greater than the current inPoint)");
         }
       } else {
-        if (ticks.start !== void 0 && ticks.end !== void 0 && ticks.start >= ticks.end) {
+        if (ticks2.start !== void 0 && ticks2.end !== void 0 && ticks2.start >= ticks2.end) {
           unavailable("Premiere clip range (start must be less than end)");
         }
-        if (ticks.start !== void 0 && ticks.end === void 0 && currentEnd !== void 0 && ticks.start >= currentEnd) {
+        if (ticks2.start !== void 0 && ticks2.end === void 0 && currentEnd !== void 0 && ticks2.start >= currentEnd) {
           unavailable("Premiere clip range (start must be less than the current end)");
         }
-        if (ticks.end !== void 0 && ticks.start === void 0 && currentStart !== void 0 && ticks.end <= currentStart) {
+        if (ticks2.end !== void 0 && ticks2.start === void 0 && currentStart !== void 0 && ticks2.end <= currentStart) {
           unavailable("Premiere clip range (end must be greater than the current start)");
         }
       }
@@ -3245,7 +3533,7 @@
       const sequenceIds = sequenceIdentityStrings(sequence);
       if (!sequenceIds.length) clipIdentityUnavailable("Premiere parent sequence identity is unavailable for a verifiable clip edit");
       const actions = [];
-      for (const step of plan) {
+      for (const step of plan2) {
         const create = property(rechecked.target.clip, step.methodName);
         if (!create) unavailable(`Premiere clip.${step.methodName}`);
         actions.push(() => create.call(rechecked.target.clip, step.value));
@@ -3263,7 +3551,7 @@
       await executeProjectActions(project, actions, commandName, () => verifyClipWriteUnderLock(guard, checkDeadline));
       const readback = await readBackClipAfterEdit(sequence, rechecked.snapshot, beforeTrackClips, rechecked.target, {
         toleranceTicks,
-        requestedFields: Object.entries(ticks).map(([key, value]) => ({ key, ticks: value }))
+        requestedFields: Object.entries(ticks2).map(([key, value]) => ({ key, ticks: value }))
       });
       if (!readback.snapshot) {
         return {
@@ -3365,8 +3653,8 @@
     if (!track) return [];
     const clips = await trackClipObjects(track);
     const snapshots = [];
-    for (let index = 0; index < clips.length; index += 1) {
-      snapshots.push(await serializeClip(clips[index], sequence, mediaType, trackIndex, index));
+    for (let index2 = 0; index2 < clips.length; index2 += 1) {
+      snapshots.push(await serializeClip(clips[index2], sequence, mediaType, trackIndex, index2));
     }
     return snapshots;
   }
@@ -3829,9 +4117,9 @@
         const actual = after.get(track)?.slice();
         if (!actual) throw new Error("track disappeared");
         const take = (match) => {
-          const index = actual.findIndex(match);
-          if (index < 0) throw new Error(`clip readback mismatch on ${track}`);
-          actual.splice(index, 1);
+          const index2 = actual.findIndex(match);
+          if (index2 < 0) throw new Error(`clip readback mismatch on ${track}`);
+          actual.splice(index2, 1);
         };
         unchanged.forEach((s, i) => {
           if (!removed.get(track)?.has(i)) take((a) => fingerprint(a) === fingerprint(s));
@@ -3970,13 +4258,13 @@
           claimClipUsage
         );
       }
-      for (let index = 0; index < operations.length; index += 1) {
-        const operation = operations[index];
+      for (let index2 = 0; index2 < operations.length; index2 += 1) {
+        const operation = operations[index2];
         if (!isObject(operation) || Array.isArray(operation)) {
-          unavailable(`Premiere clip edit operation ${index} must be an object`);
+          unavailable(`Premiere clip edit operation ${index2} must be an object`);
         }
         const kind = asString(property(operation, "op"));
-        const label = `operation ${index} (${kind ?? "?"})`;
+        const label = `operation ${index2} (${kind ?? "?"})`;
         if (kind === "move") {
           countRef();
           const ref = property(operation, "clip");
@@ -4024,11 +4312,11 @@
             ["start", "createSetStartAction", rawStart],
             ["end", "createSetEndAction", rawEnd]
           ];
-          const ticks = {};
+          const ticks2 = {};
           const steps = [];
           for (const [key, methodName, raw] of defs) {
             if (raw === void 0) continue;
-            ticks[key] = clipTimeTicks(raw, `Premiere clip edit ${label} ${key}`, false);
+            ticks2[key] = clipTimeTicks(raw, `Premiere clip edit ${label} ${key}`, false);
             if (!property(target.clip, methodName)) unavailable(`Premiere clip.${methodName}`);
             steps.push({ key, methodName, value: premiereTickTime(raw) });
           }
@@ -4037,27 +4325,27 @@
           const currentStart = clipTickCount(snapshot.start);
           const currentEnd = clipTickCount(snapshot.end);
           if (mediaTime) {
-            if (ticks.inPoint !== void 0 && ticks.outPoint !== void 0 && ticks.inPoint >= ticks.outPoint) {
+            if (ticks2.inPoint !== void 0 && ticks2.outPoint !== void 0 && ticks2.inPoint >= ticks2.outPoint) {
               unavailable(`Premiere clip edit ${label}: inPoint must be less than outPoint`);
             }
-            if (ticks.inPoint !== void 0 && ticks.outPoint === void 0 && currentOut !== void 0 && ticks.inPoint >= currentOut) {
+            if (ticks2.inPoint !== void 0 && ticks2.outPoint === void 0 && currentOut !== void 0 && ticks2.inPoint >= currentOut) {
               unavailable(`Premiere clip edit ${label}: inPoint must be less than the current outPoint`);
             }
-            if (ticks.outPoint !== void 0 && ticks.inPoint === void 0 && currentIn !== void 0 && ticks.outPoint <= currentIn) {
+            if (ticks2.outPoint !== void 0 && ticks2.inPoint === void 0 && currentIn !== void 0 && ticks2.outPoint <= currentIn) {
               unavailable(`Premiere clip edit ${label}: outPoint must be greater than the current inPoint`);
             }
           } else {
-            if (ticks.start !== void 0 && ticks.end !== void 0 && ticks.start >= ticks.end) {
+            if (ticks2.start !== void 0 && ticks2.end !== void 0 && ticks2.start >= ticks2.end) {
               unavailable(`Premiere clip edit ${label}: start must be less than end`);
             }
-            if (ticks.start !== void 0 && ticks.end === void 0 && currentEnd !== void 0 && ticks.start >= currentEnd) {
+            if (ticks2.start !== void 0 && ticks2.end === void 0 && currentEnd !== void 0 && ticks2.start >= currentEnd) {
               unavailable(`Premiere clip edit ${label}: start must be less than the current end`);
             }
-            if (ticks.end !== void 0 && ticks.start === void 0 && currentStart !== void 0 && ticks.end <= currentStart) {
+            if (ticks2.end !== void 0 && ticks2.start === void 0 && currentStart !== void 0 && ticks2.end <= currentStart) {
               unavailable(`Premiere clip edit ${label}: end must be greater than the current start`);
             }
           }
-          planned.push({ kind: "trim", label, ref, snapshot, mediaTime, ticks, steps });
+          planned.push({ kind: "trim", label, ref, snapshot, mediaTime, ticks: ticks2, steps });
         } else if (kind === "clone") {
           countRef();
           const ref = property(operation, "clip");
@@ -4345,8 +4633,8 @@
     return error instanceof Error ? error.message : String(error);
   }
   function toTicks(value) {
-    const ticks = asString(property(value, "ticks"));
-    if (ticks !== void 0 && /^-?\d+$/.test(ticks)) return BigInt(ticks);
+    const ticks2 = asString(property(value, "ticks"));
+    if (ticks2 !== void 0 && /^-?\d+$/.test(ticks2)) return BigInt(ticks2);
     const seconds = asNumber(property(value, "seconds"));
     if (seconds !== void 0 && Number.isFinite(seconds)) {
       return BigInt(Math.round(seconds * TICKS_PER_SECOND));
@@ -4614,8 +4902,8 @@
     if (a.kind === "set" && b.kind === "set") return compareTickTimes(a.value, b.value) === 0;
     return false;
   }
-  async function readMarkState(item, method2, prop, mediaType) {
-    const getter = property(item, method2);
+  async function readMarkState(item, method3, prop, mediaType) {
+    const getter = property(item, method3);
     if (getter) {
       try {
         const value = await maybePromise(mediaType === void 0 ? getter.call(item) : getter.call(item, mediaType));
@@ -4632,7 +4920,7 @@
         return { kind: "unknown", reason: errorMessage(error) };
       }
     }
-    return { kind: "unknown", reason: `missing ${method2}/${prop}` };
+    return { kind: "unknown", reason: `missing ${method3}/${prop}` };
   }
   function classifyMarkValue(value) {
     if (value === void 0 || value === null || !isObject(value)) {
@@ -4681,11 +4969,11 @@
   }
   function premiereTickTime(value) {
     const tickTime = property(premiereModule(), "TickTime");
-    const ticks = typeof value === "string" ? value : property(value, "ticks");
-    if (ticks !== void 0) {
+    const ticks2 = typeof value === "string" ? value : property(value, "ticks");
+    if (ticks2 !== void 0) {
       const createWithTicks = property(tickTime, "createWithTicks");
-      if (typeof ticks !== "string" || !/^-?\d+$/.test(ticks) || !createWithTicks) unavailable("Premiere TickTime ticks");
-      return createWithTicks.call(tickTime, ticks);
+      if (typeof ticks2 !== "string" || !/^-?\d+$/.test(ticks2) || !createWithTicks) unavailable("Premiere TickTime ticks");
+      return createWithTicks.call(tickTime, ticks2);
     }
     const seconds = asNumber(isObject(value) ? property(value, "seconds") : value);
     if (seconds === void 0 || !Number.isFinite(seconds)) unavailable("Premiere TickTime seconds");
@@ -4984,9 +5272,9 @@
       const count = await maybePromise(getCount.call(sequence));
       validateCollectionCount(count);
       const tracks = [];
-      for (let index = 0; index < count; index += 1) {
-        const track = await maybePromise(getTrack.call(sequence, index));
-        if (!isObject(track)) unavailable(`Premiere ${mediaType} track at index ${index}`);
+      for (let index2 = 0; index2 < count; index2 += 1) {
+        const track = await maybePromise(getTrack.call(sequence, index2));
+        if (!isObject(track)) unavailable(`Premiere ${mediaType} track at index ${index2}`);
         tracks.push(track);
       }
       return tracks;
@@ -4995,14 +5283,14 @@
     return await read(property(sequence, propertyName), true);
   }
   async function serializeTracks(tracks, mediaType) {
-    return Promise.all(tracks.map((track, index) => serializeTrack(track, index, mediaType)));
+    return Promise.all(tracks.map((track, index2) => serializeTrack(track, index2, mediaType)));
   }
-  async function serializeTrack(track, index, mediaType) {
+  async function serializeTrack(track, index2, mediaType) {
     if (!isObject(track)) unavailable("Premiere track object");
     return {
-      id: serializeId(property(track, "id") ?? property(track, "trackID") ?? property(track, "trackId")) ?? index,
+      id: serializeId(property(track, "id") ?? property(track, "trackID") ?? property(track, "trackId")) ?? index2,
       name: asString(property(track, "name")),
-      index: asNumber(await readValue(track, "getIndex", "index")) ?? index,
+      index: asNumber(await readValue(track, "getIndex", "index")) ?? index2,
       mediaType,
       isLocked: booleanValue(await readValue(track, "isLocked", "locked")),
       isMuted: booleanValue(await readValue(track, "isMuted", "muted")),
@@ -5027,13 +5315,13 @@
     return withProjectEditLock(request, async (project, checkDeadline) => {
       const [key, ref, muted, scope] = request.args ?? [];
       if (typeof muted !== "boolean" || !isObject(ref) || ref.mediaType !== "audio") unavailable("Premiere audio track and boolean mute state");
-      const index = ref.index;
-      if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) unavailable("Premiere audio track index");
+      const index2 = ref.index;
+      if (typeof index2 !== "number" || !Number.isSafeInteger(index2) || index2 < 0) unavailable("Premiere audio track index");
       const read = async () => {
         const sequence = await audioSequence(project, key, scope);
-        const track2 = (await sequenceTracks(sequence, "audio"))[index];
+        const track2 = (await sequenceTracks(sequence, "audio"))[index2];
         const id = serializeId(property(track2, "id") ?? property(track2, "trackID") ?? property(track2, "trackId"));
-        if (!track2 || editId(id) !== editId(ref.id) || (await readValue(track2, "getIndex", "index") ?? index) !== index) {
+        if (!track2 || editId(id) !== editId(ref.id) || (await readValue(track2, "getIndex", "index") ?? index2) !== index2) {
           clipIdentityMismatch("Premiere audio track ID or index changed");
         }
         const value = await audioBoolean(track2, "isMuted");
@@ -5041,7 +5329,7 @@
         return { track: track2, value };
       };
       const { track, value: before } = await read();
-      if (before === muted) return { trackIndex: index, before, after: before, changed: false, nativeResult: null, readbackConfirmed: true };
+      if (before === muted) return { trackIndex: index2, before, after: before, changed: false, nativeResult: null, readbackConfirmed: true };
       const set = property(track, "setMute");
       if (typeof set !== "function") unavailable("Premiere audio track.setMute");
       if (booleanValue(await readValue(track, "isLocked", "locked")) === true) unavailable("Premiere audio track is locked");
@@ -5051,7 +5339,7 @@
       const nativeResult = typeof result === "boolean" ? result : null;
       const after = await read().then((state) => state.value, () => null);
       const changed = after === null ? null : after !== before;
-      return { trackIndex: index, before, after, changed, nativeResult, readbackConfirmed: nativeResult === true && after === muted };
+      return { trackIndex: index2, before, after, changed, nativeResult, readbackConfirmed: nativeResult === true && after === muted };
     });
   }
   async function setAudioClipEnabled(request) {
@@ -5099,7 +5387,7 @@
     const found = await findTrack(sequence, mediaType, request.args?.[2]);
     if (!found) unavailable("Premiere track");
     const clips = await trackClipObjects(found.track);
-    return Promise.all(clips.map((clip, index) => serializeClip(clip, sequence, mediaType, found.index, index)));
+    return Promise.all(clips.map((clip, index2) => serializeClip(clip, sequence, mediaType, found.index, index2)));
   }
   async function selectedClips(sequence) {
     const selected = [];
@@ -5110,9 +5398,9 @@
         const clips = await trackClipObjects(tracks[trackIndex]);
         count += clips.length;
         validateCollectionCount(count);
-        for (let index = 0; index < clips.length; index += 1) {
-          if (booleanValue(await readValue(clips[index], "getIsSelected", "isSelected", "selected")) === true) {
-            selected.push(await serializeClip(clips[index], sequence, mediaType, trackIndex, index));
+        for (let index2 = 0; index2 < clips.length; index2 += 1) {
+          if (booleanValue(await readValue(clips[index2], "getIsSelected", "isSelected", "selected")) === true) {
+            selected.push(await serializeClip(clips[index2], sequence, mediaType, trackIndex, index2));
           }
         }
       }
@@ -5121,17 +5409,17 @@
   }
   async function findTrack(sequence, mediaType, idOrIndex) {
     const tracks = await sequenceTracks(sequence, mediaType);
-    let index = 0;
+    let index2 = 0;
     if (idOrIndex !== void 0 && idOrIndex !== null) {
       const matches = (value) => value !== void 0 && String(value) === String(idOrIndex);
-      index = tracks.findIndex((track) => matches(serializeId(property(track, "id") ?? property(track, "trackID") ?? property(track, "trackId"))));
-      if (index < 0) index = tracks.findIndex((track) => matches(property(track, "name")));
-      if (index < 0) {
+      index2 = tracks.findIndex((track) => matches(serializeId(property(track, "id") ?? property(track, "trackID") ?? property(track, "trackId"))));
+      if (index2 < 0) index2 = tracks.findIndex((track) => matches(property(track, "name")));
+      if (index2 < 0) {
         const indices = await Promise.all(tracks.map((track, position) => readValue(track, "getIndex", "index").then((value) => value ?? position)));
-        index = indices.findIndex(matches);
+        index2 = indices.findIndex(matches);
       }
     }
-    return index >= 0 && tracks[index] ? { track: tracks[index], index } : void 0;
+    return index2 >= 0 && tracks[index2] ? { track: tracks[index2], index: index2 } : void 0;
   }
   async function trackClipObjects(track, read = collectionItems) {
     const getTrackItems = property(track, "getTrackItems");
@@ -5804,8 +6092,8 @@
     const queue = root ? [root] : [];
     const seen = /* @__PURE__ */ new Set();
     const seenIds = /* @__PURE__ */ new Set();
-    for (let index = 0; index < queue.length; index += 1) {
-      const item = queue[index];
+    for (let index2 = 0; index2 < queue.length; index2 += 1) {
+      const item = queue[index2];
       if (!item || seen.has(item)) continue;
       seen.add(item);
       const id = await projectItemId(item);
@@ -5834,8 +6122,8 @@
     const mediaPaths = await Promise.all(candidates.map(projectItemMediaPath));
     const matches = [];
     for (const filePath of filePaths) {
-      const index = mediaPaths.findIndex((path) => path?.replace(/\\/g, "/") === filePath.replace(/\\/g, "/"));
-      if (index >= 0) matches.push(candidates[index]);
+      const index2 = mediaPaths.findIndex((path) => path?.replace(/\\/g, "/") === filePath.replace(/\\/g, "/"));
+      if (index2 >= 0) matches.push(candidates[index2]);
     }
     return matches;
   }
@@ -5897,9 +6185,9 @@
     validateCollectionCount(count);
     const at = property(value, "at") ?? property(value, "getAt") ?? property(value, "item");
     const result = [];
-    for (let index = 0; index < count; index += 1) {
-      const item = await maybePromise(at ? at.call(value, index) : property(value, String(index)));
-      if ((item === void 0 || item === null) && required) unavailable(`Premiere collection item ${index}`);
+    for (let index2 = 0; index2 < count; index2 += 1) {
+      const item = await maybePromise(at ? at.call(value, index2) : property(value, String(index2)));
+      if ((item === void 0 || item === null) && required) unavailable(`Premiere collection item ${index2}`);
       if (item !== void 0 && item !== null) result.push(item);
     }
     return result;
@@ -5916,9 +6204,9 @@
         if (count !== void 0) return count;
       }
       for (const name of collectionCountMethods) {
-        const method2 = property(value, name);
-        if (typeof method2 !== "function") continue;
-        const count = asNumber(await maybePromise(method2.call(value)));
+        const method3 = property(value, name);
+        if (typeof method3 !== "function") continue;
+        const count = asNumber(await maybePromise(method3.call(value)));
         if (count !== void 0) return count;
       }
     } catch {
@@ -5941,12 +6229,12 @@
   function serializeTime(value) {
     if (!isObject(value)) return asNumber(value) ?? asString(value) ?? value;
     const seconds = asNumber(property(value, "seconds"));
-    const ticks = asString(property(value, "ticks"));
+    const ticks2 = asString(property(value, "ticks"));
     const ticksPerSecond = asString(property(value, "ticksPerSecond"));
-    if (seconds !== void 0 && ticks === void 0 && ticksPerSecond === void 0) return seconds;
+    if (seconds !== void 0 && ticks2 === void 0 && ticksPerSecond === void 0) return seconds;
     const result = {
       ...seconds === void 0 ? {} : { seconds },
-      ...ticks === void 0 ? {} : { ticks },
+      ...ticks2 === void 0 ? {} : { ticks: ticks2 },
       ...ticksPerSecond === void 0 ? {} : { ticksPerSecond }
     };
     if (Object.keys(result).length > 0) return result;
@@ -5978,6 +6266,15 @@
     readValue,
     booleanValue,
     validateCollectionCount
+  };
+  var keyframeHost = {
+    ...effectHostDeps,
+    checkProjectScope,
+    editId,
+    sequenceIndex,
+    premiereTickTime,
+    executeProjectActions,
+    syncReadValue
   };
 
   // bridges/shared/status.ts

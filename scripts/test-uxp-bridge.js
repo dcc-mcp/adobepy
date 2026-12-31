@@ -4288,6 +4288,7 @@ async function main() {
   await testInDesignBridge();
   await testPremiereBridge();
   await testPremiereAudioSwitches();
+  await require("./test-premiere-effects.js")();
   await testPremiereClipEdits();
   await require("./test-premiere-transitions").testVideoTransitions({ loadBundle, rpc, result, error });
   await testPremiereSequenceOps();

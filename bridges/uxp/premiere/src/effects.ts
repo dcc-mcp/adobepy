@@ -204,7 +204,7 @@ function nonNegativeInteger(value: unknown, label: string): number {
   return parsed;
 }
 
-function unwrapParamStartValue(raw: unknown): {
+export function unwrapParamStartValue(raw: unknown): {
   valueType: SerializedEffectParam["valueType"];
   value: unknown;
 } {
@@ -250,7 +250,7 @@ function unwrapParamStartValue(raw: unknown): {
   return { valueType: "unknown", value: null };
 }
 
-async function readComponentChain(clip: unknown): Promise<unknown> {
+export async function readComponentChain(clip: unknown): Promise<unknown> {
   const getChain = property<Callable>(clip, "getComponentChain");
   if (!getChain) unavailable("Premiere clip.getComponentChain");
   const chain = await maybePromise(getChain.call(clip));
@@ -258,7 +258,7 @@ async function readComponentChain(clip: unknown): Promise<unknown> {
   return chain;
 }
 
-function readChainCount(chain: unknown, deps: PremiereEffectHostDeps): number {
+export function readChainCount(chain: unknown, deps: PremiereEffectHostDeps): number {
   const getCount = property<Callable>(chain, "getComponentCount");
   if (!getCount) unavailable("Premiere ComponentChain.getComponentCount");
   const count = getCount.call(chain);
@@ -266,7 +266,7 @@ function readChainCount(chain: unknown, deps: PremiereEffectHostDeps): number {
   return count;
 }
 
-function readComponentAt(chain: unknown, index: number): unknown {
+export function readComponentAt(chain: unknown, index: number): unknown {
   const getAt = property<Callable>(chain, "getComponentAtIndex");
   if (!getAt) unavailable("Premiere ComponentChain.getComponentAtIndex");
   const component = getAt.call(chain, index);
@@ -278,7 +278,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   return (typeof value === "object" || typeof value === "function") && value !== null && typeof (value as { then?: unknown }).then === "function";
 }
 
-function readSyncString(receiver: unknown, ...names: string[]): string | undefined {
+export function readSyncString(receiver: unknown, ...names: string[]): string | undefined {
   for (const name of names) {
     try {
       const candidate = property(receiver, name);
@@ -345,7 +345,7 @@ function sameSyncParamSignature(a: SyncParamSignature, b: SyncParamSignature): b
   return true;
 }
 
-async function serializeComponentParam(
+export async function serializeComponentParam(
   param: unknown,
   index: number,
   deps: PremiereEffectHostDeps
@@ -390,7 +390,7 @@ async function serializeComponentParam(
   };
 }
 
-async function serializeComponent(
+export async function serializeComponent(
   component: unknown,
   index: number,
   includeParams: boolean,

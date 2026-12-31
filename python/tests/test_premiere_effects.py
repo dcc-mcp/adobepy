@@ -15,6 +15,7 @@ class _RecordingClient:
     def capabilities(self):
         methods = self._methods if self._methods is not None else {
             "app": ["getVersion"],
+            "keyframe": ["list", "set", "remove"],
             "project": ["getActive", "getActiveSequence"],
             "effect": ["listAvailable", "getEffects", "addEffect", "removeEffect", "setParameter"],
         }
@@ -42,6 +43,8 @@ class _RecordingClient:
                 "options": options or {},
             }
         )
+        if namespace == "project" and method == "getActive":
+            return {"guid": "p1"}
         if namespace == "project" and method == "getActiveSequence":
             return {"id": "seq-1", "name": "AuditSeq"}
         if namespace == "effect" and method == "listAvailable":
@@ -75,6 +78,64 @@ class PremiereEffectsFacadeTests(unittest.TestCase):
                 "outPoint": 5.0,
             }
         )
+
+
+    def test_clip_keyframes_roundtrip(self):
+        client = _RecordingClient()
+        app = Premiere(client=client)
+        project = app.active_project
+        clip = self._clip()
+        target = dict(component_index=0, param_index=0, expected_match_name="AE.ADBE Opacity",
+                      expected_param_display_name="Opacity")
+        frames = [{"sourceTicks": "520732799999", "value": 20.0, "interpolation": "hold"}]
+        project.list_clip_keyframes("seq-1", clip, component_index=0, param_index=0)
+        self.assertEqual(client.calls[-1]["method"], "list")
+        project.set_clip_keyframes("seq-1", clip, **target, keyframes=frames, enable_time_varying=True)
+        call = client.calls[-1]
+        self.assertEqual((call["namespace"], call["method"]), ("keyframe", "set"))
+        self.assertEqual(call["args"][1]["projectItemId"], "item-a")
+        self.assertEqual(call["args"][2]["keyframes"], frames)
+        self.assertTrue(call["args"][2]["enableTimeVarying"])
+        self.assertEqual(call["args"][3], {"guid": "p1"})
+        self.assertTrue(call["options"]["modal"])
+        project.remove_clip_keyframes("seq-1", clip, **target, source_ticks=["520732799999"])
+        self.assertEqual(client.calls[-1]["args"][2]["sourceTicks"], ["520732799999"])
+        js = dict(componentIndex=0, paramIndex=0, expectedMatchName="AE.ADBE Opacity",
+                  expectedParamDisplayName="Opacity")
+        project.listClipKeyframes("seq-1", clip, componentIndex=0, paramIndex=0, timeoutMs=1234)
+        self.assertEqual(client.calls[-1]["options"]["timeoutMs"], 1234)
+        project.setClipKeyframes("seq-1", clip, **js, keyframes=frames, clearRange=["0", "900000000000"])
+        self.assertEqual(client.calls[-1]["args"][2]["clearRange"], ["0", "900000000000"])
+        project.removeClipKeyframes("seq-1", clip, **js, sourceRange=["0", "900000000000"], disableTimeVarying=True)
+        self.assertTrue(client.calls[-1]["args"][2]["disableTimeVarying"])
+        self.assertEqual(client.calls[-1]["method"], "remove")
+
+    def test_keyframe_rejections_before_rpc(self):
+        client = _RecordingClient()
+        project = Premiere(client=client).active_project
+        clip = self._clip()
+        count = len(client.calls)
+        target = dict(component_index=0, param_index=0, expected_match_name="AE.ADBE Opacity",
+                      expected_param_display_name="Opacity")
+        for kwargs in ({}, {"source_ticks": []}, {"source_ticks": ["0"], "source_range": ["0", "1"]},
+                       {"source_ticks": [1.5]}, {"source_range": ["2", "2"]}, {"source_ticks": ["0", "0"]},
+                       {"source_ticks": ["1"], "disable_time_varying": 1}):
+            with self.subTest(kwargs=kwargs), self.assertRaises((ValueError, TypeError)):
+                project.remove_clip_keyframes("seq-1", clip, **target, **kwargs)
+        for frames in ([], [{"sourceTicks": "0"}], [{"sourceTicks": "0", "value": float("nan")}],
+                       [{"sourceTicks": 0.5, "value": 1}], [{"sourceTicks": "1", "value": True}],
+                       [{"sourceTicks": "1", "value": [1]}], [{"sourceTicks": "-1", "value": 3}],
+                       [{"sourceTicks": "1", "interpolation": "unknown"}]):
+            with self.subTest(frames=frames), self.assertRaises((ValueError, TypeError)):
+                project.set_clip_keyframes("seq-1", clip, **target, keyframes=frames)
+        with self.assertRaises(ValueError):
+            project.list_clip_keyframes("wrong", clip, component_index=0, param_index=0)
+        with self.assertRaises(ValueError):
+            project.list_clip_keyframes("seq-1", clip, component_index=False, param_index=0)
+        self.assertEqual(len(client.calls), count)
+        old = _RecordingClient(methods={"project": ["getActive"]})
+        with self.assertRaises(CapabilityError):
+            Premiere(client=old).active_project.list_clip_keyframes("seq-1", clip, component_index=0, param_index=0)
 
     def test_list_available_effects_and_validation(self):
         client = _RecordingClient()

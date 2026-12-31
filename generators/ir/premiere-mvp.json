@@ -44,6 +44,14 @@
     {"name": "track", "methods": [{"name": "getClips", "returns": "list[Clip]"}, {"name": "setMute", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
     {"name": "clip", "methods": [{"name": "getSelected", "returns": "list[Clip]"}, {"name": "setRange", "returns": "Clip", "mutates": true, "modal": true}, {"name": "move", "returns": "Clip", "mutates": true, "modal": true}, {"name": "clone", "returns": "dict", "mutates": true, "modal": true}, {"name": "remove", "returns": "dict", "mutates": true, "modal": true}, {"name": "edit", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}, {"name": "setEnabled", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}]},
     {
+      "name": "keyframe",
+      "methods": [
+        {"name": "list", "returns": "dict"},
+        {"name": "set", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "remove", "returns": "dict", "mutatesState": true, "requiresModalWhenMutating": true}
+      ]
+    },
+    {
       "name": "effect",
       "methods": [
         {"name": "listAvailable", "returns": "dict"},
@@ -134,6 +142,9 @@
         {"name": "getVideoTransitionMatchNames", "returns": "list[str]", "source": "transition.listVideoMatchNames"},
         {"name": "addVideoTransition", "returns": "dict", "source": "transition.addVideo", "mutatesState": true, "requiresModalWhenMutating": true},
         {"name": "removeVideoTransition", "returns": "dict", "source": "transition.removeVideo", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "listClipKeyframes", "returns": "dict", "source": "keyframe.list"},
+        {"name": "setClipKeyframes", "returns": "dict", "source": "keyframe.set"},
+        {"name": "removeClipKeyframes", "returns": "dict", "source": "keyframe.remove"},
         {"name": "moveItem", "returns": "dict", "source": "projectItem.move"},
         {"name": "removeItem", "returns": "dict", "source": "projectItem.remove"},
         {"name": "getSequence", "returns": "Sequence | None"},

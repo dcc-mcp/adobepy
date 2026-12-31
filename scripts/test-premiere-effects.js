@@ -128,7 +128,10 @@ function makeParam({
       }
       if (kind === "scalar") {
         if (typeof input !== typeof current) throw new Error("Illegal Parameter type");
-        return { __kf: true, kind: "scalar", raw: input };
+        const frame = { __kf: true, kind: "scalar", raw: input, mode: 0 };
+        frame.setTemporalInterpolationMode = async mode => { frame.mode = mode; return true; };
+        frame.getTemporalInterpolationMode = async () => frame.mode;
+        return frame;
       }
       throw new Error("Unsupported createKeyframe");
     },
@@ -199,7 +202,259 @@ function makeClip({ name, projectItemId, mediaPath, start, end, inPoint, outPoin
   };
 }
 
-async function runTests() {
+
+function animate(param, isPoint = false) {
+  const keys = new Map();
+  param.getKeyframeListAsTickTimes = () => Array.from(keys.values(), k => k.position);
+  param.getKeyframePtr = t => keys.get(t.ticks);
+  param.getValueAtTime = async t => keys.get(t.ticks).value;
+  param.createSetTimeVaryingAction = enabled => () => param.setTimeVaryingForTest(enabled);
+  param.createAddKeyframeAction = k => () => {
+    const key = { position: k.position, value: { value: k.raw }, mode: k.mode ?? 0 };
+    if (!isPoint) key.getTemporalInterpolationMode = async () => key.mode;
+    keys.set(k.position.ticks, key);
+  };
+  param.createSetInterpolationAtKeyframeAction = (t, mode) => () => { keys.get(t.ticks).mode = mode; };
+  param.createRemoveKeyframeAction = t => () => { keys.delete(t.ticks); };
+  return keys;
+}
+
+async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, audioChain, transactions, premierepro }) {
+  const opacity = videoChain.components[0].getParam(0);
+  const keys = animate(opacity);
+  const scope = { guid: project.guid, path: project.path };
+  const target = { componentIndex: 0, paramIndex: 0, expectedMatchName: "AE.ADBE Opacity",
+    expectedParamDisplayName: opacity.displayName };
+  const call = (method, spec, clip = vSnap, expected = scope, options = {}) =>
+    rpc(env, "keyframe", method, ["seq-1", clip, spec, expected], options);
+  const list = () => call("list", { componentIndex: 0, paramIndex: 0 });
+  const first = "381024000000", last = "889056000000";
+  const add = { ...target, enableTimeVarying: true, keyframes: [
+    { sourceTicks: first, value: 20 }, { sourceTicks: last, value: 80 }
+  ] };
+  const initial = okResult(await list());
+  assert.deepStrictEqual(initial.keyframes, []);
+  assert.strictEqual(initial.timeSpace, "source");
+  const start = transactions();
+  const batch = ["0", "711244800000", "1066867200000"].map((sourceTicks, i) =>
+    ({ sourceTicks, value: i === 1 ? 100 : 0, interpolation: "hold" }));
+  for (const keyframes of [batch, [batch[0], add.keyframes[1]], [add.keyframes[0], batch[1]]]) {
+    const error = errResult(await call("set", { ...add, keyframes }));
+    assert.match(error.message, /HOLD on a new key/);
+    assert.strictEqual(transactions(), start);
+    assert.deepStrictEqual(okResult(await list()), initial);
+  }
+  const rejects = [
+    () => call("set", add, vSnap, { guid: "wrong" }),
+    () => call("set", add, { ...vSnap, start: tick(3) }),
+    () => call("set", { ...add, expectedMatchName: "wrong" }),
+    () => call("set", { ...add, expectedParamDisplayName: "wrong" }),
+    () => call("set", { ...add, paramIndex: -1 }),
+    () => call("set", { ...add, enableTimeVarying: false }),
+    () => call("set", { ...add, enableTimeVarying: "yes" }),
+    () => call("set", { ...add, timeSpace: "sequence" }),
+    () => call("set", { ...add, keyframes: [] }),
+    () => call("set", { ...add, keyframes: [add.keyframes[0], add.keyframes[0]] }),
+    () => call("set", { ...add, keyframes: [{ sourceTicks: first, value: false }] }),
+    () => call("set", { ...add, keyframes: [{ sourceTicks: first, value: 3, interpolation: "time" }] }),
+    () => call("remove", { ...target, sourceTicks: [first], sourceRange: [first, last] }),
+    () => call("remove", { ...target, sourceRange: [last, first] }),
+    () => call("remove", { ...target, sourceTicks: [first] }),
+    ...[1.5, -1, "1.5", "-1", "02", "9223372036854775808"].map(sourceTicks =>
+      () => call("set", { ...add, keyframes: [{ sourceTicks, value: 10 }] }))
+  ];
+  for (const bad of rejects) errResult(await bad());
+  vTrack.isLocked = () => true;
+  errResult(await call("set", add));
+  delete vTrack.isLocked;
+  const supported = opacity.areKeyframesSupported;
+  opacity.areKeyframesSupported = async () => false;
+  errResult(await call("set", add));
+  opacity.areKeyframesSupported = supported;
+  const lock = project.lockedAccess;
+  project.lockedAccess = cb => lock(() => {
+    const comps = videoChain.components;
+    comps.reverse();
+    try { cb(); } finally { comps.reverse(); }
+  });
+  errResult(await call("set", add));
+  project.lockedAccess = lock;
+  assert.strictEqual(transactions(), start);
+
+  const made = okResult(await call("set", add));
+  assert.strictEqual(transactions(), start + 1);
+  assert.ok(made.committed && made.readbackConfirmed && made.isTimeVarying);
+  assert.deepStrictEqual(made.keyframes.map(k => k.sourceTicks), [first, last]);
+  assert.strictEqual(made.keyframes[0].interpolation, "linear");
+  const edit = { ...target, keyframes: [{ sourceTicks: first, value: 45, interpolation: "hold" }] };
+  assert.ok(okResult(await call("set", edit)).readbackConfirmed);
+  assert.strictEqual(keys.size, 2);
+  assert.strictEqual(keys.get(first).value.value, 45);
+  assert.strictEqual(keys.get(first).mode, 4);
+  assert.strictEqual(okResult(await call("set", edit)).committed, false);
+  assert.strictEqual(transactions(), start + 2);
+  assert.ok(okResult(await call("set", { ...target, keyframes: [{ sourceTicks: first, interpolation: "bezier" }] })).readbackConfirmed);
+  assert.strictEqual(keys.get(first).mode, 5);
+  assert.strictEqual(okResult(await list()).keyframes[0].interpolation, "bezier");
+
+  const beforeRemove = transactions();
+  const saved = okResult(await list());
+  errResult(await call("set", { ...target, clearRange: ["0", last],
+    keyframes: [{ sourceTicks: last, value: 60 }, batch[1]] }));
+  assert.deepStrictEqual(okResult(await list()), saved);
+  assert.strictEqual(transactions(), beforeRemove);
+  errResult(await call("remove", { ...target, sourceTicks: [first], disableTimeVarying: true }));
+  errResult(await call("remove", { ...target, sourceTicks: [first, "0"] }));
+  errResult(await call("remove", { ...target, sourceTicks: [first, first] }));
+  assert.strictEqual(transactions(), beforeRemove);
+  const removed = okResult(await call("remove", { ...target, sourceRange: [first, last] }));
+  assert.ok(removed.readbackConfirmed && removed.isTimeVarying);
+  assert.deepStrictEqual(removed.keyframes.map(k => k.sourceTicks), [last]);
+  const precise = "520732799999";
+  const replace = okResult(await call("set", { ...target, clearRange: ["0", "900000000000"],
+    keyframes: [{ sourceTicks: precise, value: 100, interpolation: "linear" }] }));
+  assert.ok(replace.readbackConfirmed);
+  assert.deepStrictEqual(replace.keyframes.map(k => k.sourceTicks), [precise]);
+  assert.strictEqual(transactions(), beforeRemove + 2);
+  const off = okResult(await call("remove", { ...target, sourceTicks: [precise], disableTimeVarying: true }));
+  assert.ok(off.readbackConfirmed && !off.isTimeVarying && !off.keyframes.length);
+  const point = videoChain.components[1].getParam(0);
+  animate(point, true);
+  const placed = okResult(await call("set", { ...add, componentIndex: 1, expectedMatchName: "AE.ADBE Motion",
+    expectedParamDisplayName: point.displayName, keyframes: [{ sourceTicks: first, value: [0.25, 0.75] }] }));
+  assert.ok(placed.readbackConfirmed);
+  assert.deepStrictEqual(placed.keyframes[0].value, [0.25, 0.75]);
+  assert.strictEqual(placed.keyframes[0].interpolation, null);
+  assert.strictEqual(placed.interpolationVerified, false);
+
+  const level = audioChain.components[0].getParam(1);
+  animate(level);
+  const fade = { ...add, paramIndex: 1, expectedMatchName: "Internal Volume Stereo",
+    expectedParamDisplayName: level.displayName,
+    keyframes: [1,2,4,5].map((s,i) => ({ sourceTicks: tick(s).ticks, value: i === 0 || i === 3 ? 0 : 0.17782793939113617 })) };
+  const beforeFade = transactions();
+  const audio = okResult(await call("set", fade, aSnap));
+  assert.ok(audio.readbackConfirmed && audio.keyframes.length === 4);
+  assert.strictEqual(transactions(), beforeFade + 1);
+  errResult(await call("set", { ...fade, keyframes: [{ sourceTicks: first, value: 2 }] }, aSnap));
+  assert.strictEqual(transactions(), beforeFade + 1);
+
+  const execute = project.executeTransaction;
+  project.executeTransaction = () => true;
+  errResult(await call("set", add));
+  project.executeTransaction = cb => { execute(cb); };
+  const unknown = errResult(await call("set", add));
+  assert.match(unknown.message, /unknown/);
+  assert.strictEqual(transactions(), beforeFade + 2);
+  project.executeTransaction = cb => { execute(cb); keys.get(last).value.value = 42; return true; };
+  const drift = okResult(await call("set", edit));
+  assert.ok(drift.committed && !drift.readbackConfirmed);
+  assert.strictEqual(transactions(), beforeFade + 3);
+  project.executeTransaction = execute;
+
+  const control = okResult(await list());
+  assert.strictEqual(control.trackLocked, null);
+  const tx = transactions();
+  const makeTime = premierepro.TickTime.createWithTicks;
+  premierepro.TickTime.createWithTicks = t => ({ ticks: String(BigInt(t) - 1n) });
+  errResult(await call("set", { ...add, keyframes: [{ sourceTicks: precise, value: 30 }] }));
+  premierepro.TickTime.createWithTicks = makeTime;
+  const erase = opacity.createRemoveKeyframeAction;
+  delete opacity.createRemoveKeyframeAction;
+  errResult(await call("remove", { ...target, sourceTicks: [first] }));
+  opacity.createRemoveKeyframeAction = erase;
+  errResult(await call("set", add, vSnap, scope, {timeoutMs: 0}));
+  assert.strictEqual(transactions(), tx);
+
+  const getMode = keys.get(first).getTemporalInterpolationMode;
+  delete keys.get(first).getTemporalInterpolationMode;
+  errResult(await list());
+  keys.get(first).getTemporalInterpolationMode = getMode;
+  assert.strictEqual(transactions(), tx);
+
+  const setPointMode = okResult(await call("set", { ...target, componentIndex: 1, expectedMatchName: "AE.ADBE Motion",
+    expectedParamDisplayName: point.displayName, keyframes: [{sourceTicks: first, interpolation: "hold"}] }));
+  assert.ok(setPointMode.committed && !setPointMode.readbackConfirmed && !setPointMode.interpolationVerified);
+  project.executeTransaction = cb => { execute(cb); keys.get(first).value.value = 100; return true; };
+  const clamped = okResult(await call("set", { ...target, keyframes: [{ sourceTicks: first, value: 150 }] }));
+  assert.ok(clamped.committed && !clamped.readbackConfirmed);
+  assert.strictEqual(clamped.keyframes[0].value, 100);
+  const readAt = opacity.getValueAtTime;
+  project.executeTransaction = cb => { execute(cb); opacity.getValueAtTime = () => { throw new Error("readback lost"); }; return true; };
+  const lost = okResult(await call("set", edit));
+  assert.ok(lost.committed && !lost.readbackConfirmed);
+  assert.match(lost.readbackWarnings[0], /readback lost/);
+  opacity.getValueAtTime = readAt;
+  project.executeTransaction = execute;
+  assert.strictEqual(transactions(), tx + 3);
+  project.lockedAccess = cb => lock(() => {
+    vTrack.isLocked = () => true;
+    try { cb(); } finally { delete vTrack.isLocked; }
+  });
+  errResult(await call("remove", { ...target, sourceTicks: [first] }));
+  project.lockedAccess = lock;
+  assert.strictEqual(transactions(), tx + 3);
+
+  const beforeHold = transactions();
+  const single = okResult(await call("set", { ...target, keyframes: [batch[1]] }));
+  assert.ok(single.readbackConfirmed && keys.get(batch[1].sourceTicks).mode === 4);
+  const modes = okResult(await call("set", { ...target,
+    keyframes: [first, last].map(sourceTicks => ({ sourceTicks, interpolation: "hold" })) }));
+  assert.ok(modes.readbackConfirmed && modes.keyframes.every(k => k.interpolation === "hold"));
+  assert.strictEqual(transactions(), beforeHold + 2);
+
+  // A time-based HOLD action constructed before a new tick exists can hit tick zero.
+  const setAt = opacity.createSetInterpolationAtKeyframeAction;
+  opacity.createSetInterpolationAtKeyframeAction = (t, mode) => {
+    assert.ok(keys.has(t.ticks), "time-based interpolation must target an existing key");
+    return setAt(t, mode);
+  };
+  const make = opacity.createKeyframe;
+  const addKey = opacity.createAddKeyframeAction;
+  const request = { ...add, keyframes: [{ sourceTicks: batch[1].sourceTicks, value: 0, interpolation: "hold" }] };
+  keys.clear();
+  opacity.setTimeVaryingForTest(false);
+  const beforeNew = transactions();
+  const created = okResult(await call("set", request));
+  assert.ok(created.readbackConfirmed);
+  assert.deepStrictEqual(created.keyframes, request.keyframes);
+  assert.strictEqual(transactions(), beforeNew + 1);
+  keys.clear();
+  const linear = batch.map(k => ({ ...k, interpolation: "linear" }));
+  const seed = linear.map(({ sourceTicks, value }) => ({ sourceTicks, value }));
+  assert.ok(okResult(await call("set", { ...target, keyframes: seed })).readbackConfirmed);
+  const insert = { sourceTicks: "762048000000", value: 100, interpolation: "hold" };
+  const spec = { ...target, keyframes: [insert] };
+  const prior = okResult(await list());
+  for (const fault of [
+    k => { delete k.setTemporalInterpolationMode; },
+    k => { delete k.getTemporalInterpolationMode; },
+    k => { k.setTemporalInterpolationMode = async () => false; },
+    k => { k.getTemporalInterpolationMode = async () => 0; },
+    k => { k.setTemporalInterpolationMode = async () => { throw Error("not supported"); }; },
+    k => { k.setTemporalInterpolationMode = async () => { k.position = tick(0); k.mode = 4; return true; }; }
+  ]) {
+    opacity.createKeyframe = v => { const k = make(v); fault(k); return k; };
+    errResult(await call("set", { ...spec, clearRange: ["0", last] }));
+    assert.strictEqual(transactions(), beforeNew + 2);
+    assert.deepStrictEqual(okResult(await list()), prior);
+  }
+  opacity.createKeyframe = make;
+  const inserted = okResult(await call("set", spec));
+  assert.ok(inserted.readbackConfirmed);
+  assert.deepStrictEqual(inserted.keyframes, [...linear.slice(0, 2), insert, linear[2]]);
+  assert.strictEqual(transactions(), beforeNew + 3);
+  // Simulate a successful detached setter whose mode is discarded on insertion.
+  opacity.createAddKeyframeAction = k => addKey({ ...k, mode: 0 });
+  const dropped = okResult(await call("set", { ...target, keyframes: [{ ...insert, sourceTicks: "345" }] }));
+  assert.ok(dropped.committed && !dropped.readbackConfirmed && dropped.readbackWarnings.length);
+  assert.strictEqual(transactions(), beforeNew + 4);
+  opacity.createAddKeyframeAction = addKey;
+  opacity.createSetInterpolationAtKeyframeAction = setAt;
+  console.log("Premiere keyframe bridge tests passed");
+}
+
+async function runTests(onlyKeys = false) {
   const videoChain = makeChain([
     makeComponent({
       matchName: "AE.ADBE Opacity",
@@ -354,6 +609,12 @@ async function runTests() {
   // Fetch canonical clip snapshots
   const vSnap = okResult(await rpc(env, "track", "getClips", ["seq-1", "video", 0]))[0];
   const aSnap = okResult(await rpc(env, "track", "getClips", ["seq-1", "audio", 0]))[0];
+
+  if (onlyKeys) {
+    premierepro.Constants.InterpolationMode = { LINEAR: 0, HOLD: 4, BEZIER: 5 };
+    premierepro.TickTime = { createWithTicks: ticks => ({ ticks, seconds: Number(ticks) / 254016000000 }) };
+    return testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, audioChain, transactions: () => txCount, premierepro });
+  }
 
   // 2. getEffects on video and audio
   const vList = okResult(await rpc(env, "effect", "getEffects", ["seq-1", vSnap, { includeParams: true }]));
@@ -765,7 +1026,12 @@ async function runTests() {
   console.log("Premiere effects bridge tests passed");
 }
 
-runTests().catch((error) => {
+module.exports = async () => {
+  await runTests();
+  await runTests(true);
+};
+
+if (require.main === module) module.exports().catch((error) => {
   console.error(error.stack || error.message);
   process.exit(1);
 });
