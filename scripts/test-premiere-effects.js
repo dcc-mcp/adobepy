@@ -582,6 +582,20 @@ async function testKeyframes({ env, project, vTrack, vSnap, aSnap, videoChain, a
   assert.strictEqual(pointInterpCalls, 1);
   assert.deepStrictEqual(pointKeys.get(first).value.value, [0.4, 0.6]);
   assert.strictEqual(pointKeys.get(first).mode, 5);
+  // Creating a new non-zero PointF HOLD key must still fail before the transaction
+  // because PointKeyframe lacks detached interpolation getter/setter methods (no add+setInterp fallback).
+  const pointNewHoldTick = "762048000000";
+  const beforePointNewHold = transactions();
+  const pointNewHoldRej = errResult(await call("set", { ...pointTarget,
+    clearRange: [pointSecond, "1500000000000"],
+    keyframes: [{ sourceTicks: pointNewHoldTick, value: [0.6, 0.4], interpolation: "hold" }] }));
+  assert.strictEqual(pointNewHoldRej.code, -32004);
+  assert.strictEqual(transactions(), beforePointNewHold);
+  assert.strictEqual(pointInterpCalls, 1);
+  assert.strictEqual(pointKeys.has(pointNewHoldTick), false);
+  assert.deepStrictEqual(pointKeys.get(first).value.value, [0.4, 0.6]);
+  assert.strictEqual(pointKeys.get(first).mode, 5);
+  assert.ok(pointKeys.has(pointSecond));
   point.createSetInterpolationAtKeyframeAction = origPointInterp;
 
   // Existing scalar key with an unrecognized native interpolation mode (e.g. TIME = 6)

@@ -1687,7 +1687,8 @@
           if (data.component.matchName?.startsWith("Internal Volume ") && data.parameter.index === 1 && typeof value === "number" && (value < 0 || value > 1)) unavailable("Premiere Volume level in [0, 1]");
           changedValue = !prior || !sameValue(prior.value, value);
           targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? void 0 : void 0);
-          detachedMode = changedValue && data.parameter.valueType === "number" && targetInterpolation !== void 0;
+          const newHold = !prior && interpolation === "hold";
+          detachedMode = newHold || changedValue && data.parameter.valueType === "number" && targetInterpolation !== void 0;
           if (changedValue) {
             if (prior && interpolation === void 0 && prior.interpolation === null) {
               unavailable("Premiere interpolation for value-only update on an existing key with unreadable mode");

@@ -199,7 +199,8 @@ async function plan(state: State, spec: Record<string, unknown>, remove: boolean
             typeof value === "number" && (value < 0 || value > 1)) unavailable("Premiere Volume level in [0, 1]");
         changedValue = !prior || !sameValue(prior.value, value);
         targetInterpolation = interpolation ?? (prior && changedValue ? prior.interpolation ?? undefined : undefined);
-        detachedMode = changedValue && data.parameter.valueType === "number" && targetInterpolation !== undefined;
+        const newHold = !prior && interpolation === "hold";
+        detachedMode = newHold || (changedValue && data.parameter.valueType === "number" && targetInterpolation !== undefined);
         if (changedValue) {
           if (prior && interpolation === undefined && prior.interpolation === null) {
             unavailable("Premiere interpolation for value-only update on an existing key with unreadable mode");
