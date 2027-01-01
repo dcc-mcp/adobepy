@@ -1718,6 +1718,127 @@ class FacadeTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(RuntimeError, r"removal may have occurred; inspect the layer before retrying"):
             layer.remove_keyframes(blur_path, indices=[1], expected_project_path=project_path)
+        # R5 P2-08a: exact boundary parity with dispatcher.jsx (no +1e-12 widening).
+        for boundary_times, req_t, tol, rem_t in (
+            ([2.0, 2.0001], [2.0], None, 2.0001),
+            ([0.3, 0.4], [0.3], 0.1, 0.4),
+            ([1.0, 1.1000000000005], [1.0], 0.1, 1.1000000000005),
+        ):
+            client.call = lambda *a, _bt=boundary_times, _rt=rem_t, **kw: {
+                "compId": 201, "layerId": 21, "path": blur_path,
+                "removedCount": 1, "removedIndices": [1], "removedTimes": [_bt[0]],
+                "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": _rt, "value": 20.0}],
+            }
+            self.assertEqual(
+                layer.remove_keyframes(blur_path, times=req_t, time_tolerance=tol, expected_project_path=project_path)["removedCount"],
+                1,
+            )
+            self.assertEqual(
+                layer.removeKeyframes(blur_path, times=req_t, timeTolerance=tol, expectedProjectPath=project_path)["removedCount"],
+                1,
+            )
+        # Zero tolerance rejects 1.0000000000005 for requested 1.0.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [1.0000000000005],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+            layer.remove_keyframes(blur_path, times=[1.0], time_tolerance=0.0, expected_project_path=project_path)
+        # Genuine ambiguity [0.3, 0.375] with tol=0.1 is rejected.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.3],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.375, "value": 20.0}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.remove_keyframes(blur_path, times=[0.3], time_tolerance=0.1, expected_project_path=project_path)
+        # R5 P2-08b: contradictory leaf/top-level/path/resolvedSegments fields are rejected (both with & without resolvedSegments).
+        for conflict_with_segs in (True, False):
+            def _conflict_call(*a, _with=conflict_with_segs, **kw):
+                res = {
+                    "compId": 201, "layerId": 21,
+                    "path": blur_path,
+                    "matchName": "ADBE Gaussian Blur 2-0002",
+                    "propertyName": "Blur Dimensions",
+                    "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+                    "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 20.0}],
+                }
+                if _with:
+                    res["resolvedSegments"] = [
+                        {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                        {"matchName": "ADBE Gaussian Blur 2", "name": "Gaussian Blur", "matchedBy": "index"},
+                        {"matchName": "ADBE Gaussian Blur 2-0001", "name": "Blurriness", "matchedBy": "matchName"},
+                    ]
+                return res
+            client.call = _conflict_call
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.remove_keyframes(blur_path, indices=[1], expected_project_path=project_path)
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.removeKeyframes(blur_path, indices=[1], expectedProjectPath=project_path)
+        # Contradictory intermediate segment matchName vs path[1] on display-name match ("ADBE red").
+        for seg_mn, p_seg in (("ADBE Other", "ADBE Fill"), ("ADBE Fill", "ADBE Other")):
+            client.call = lambda *a, _sm=seg_mn, _ps=p_seg, **kw: {
+                "compId": 201, "layerId": 21,
+                "path": ["ADBE Effect Parade", _ps, "ADBE Fill-0002"],
+                "resolvedSegments": [
+                    {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                    {"matchName": _sm, "name": "ADBE red", "matchedBy": "name"},
+                    {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+                ],
+                "matchName": "ADBE Fill-0002",
+                "propertyName": "Color",
+                "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+                "remainingCount": 0, "remainingKeyframes": [],
+            }
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)
+        # Unhashable non-string matchedBy raises RuntimeError (not TypeError).
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": []},
+                {"matchName": "ADBE Fill", "name": "ADBE red", "matchedBy": "name"},
+                {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Fill-0002",
+            "propertyName": "Color",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+            layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)
+        # Positive compatibility checks: display name -> numeric slot, numeric index leaf, legacy receipt without resolvedSegments.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                {"matchName": "ADBE Gaussian Blur 2", "name": "Gaussian Blur", "matchedBy": "name"},
+                {"matchName": "ADBE Gaussian Blur 2-0001", "name": "Blurriness", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Gaussian Blur 2-0001",
+            "propertyName": "Blurriness",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Effect Parade", "Gaussian Blur", "ADBE Gaussian Blur 2-0001"], remove_all=True, expected_project_path=project_path)["removedCount"],
+            0,
+        )
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, 1],
+            "matchName": "ADBE Gaussian Blur 2-0001",
+            "propertyName": "Blurriness",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Effect Parade", 1, 1], remove_all=True, expected_project_path=project_path)["removedCount"],
+            0,
+        )
         client.call = orig_call
 
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.

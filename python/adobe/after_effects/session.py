@@ -3069,9 +3069,39 @@ def _validate_remove_keyframes_receipt(
     if resolved_segments is not None:
         if not isinstance(resolved_segments, list) or len(resolved_segments) != len(path):
             raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments; {hint}")
-        for seg_info in resolved_segments:
-            if not isinstance(seg_info, dict) or seg_info.get("matchedBy") not in {"index", "matchName", "name"}:
+        for idx, seg_info in enumerate(resolved_segments):
+            if not isinstance(seg_info, dict):
                 raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments entry; {hint}")
+            matched_by = seg_info.get("matchedBy")
+            if not isinstance(matched_by, str) or matched_by not in {"index", "matchName", "name"}:
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments matchedBy; {hint}")
+            seg_mn = seg_info.get("matchName")
+            seg_nm = seg_info.get("name")
+            if seg_mn is not None and not isinstance(seg_mn, str):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments matchName; {hint}")
+            if seg_nm is not None and not isinstance(seg_nm, str):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments name; {hint}")
+            rec_seg = path[idx]
+            if isinstance(rec_seg, str):
+                if seg_mn:
+                    if rec_seg != seg_mn:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt path segment conflicts with resolvedSegments matchName; {hint}")
+                elif seg_nm:
+                    if rec_seg != seg_nm:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt path segment conflicts with resolvedSegments name; {hint}")
+                else:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt path segment uncorroborated by resolvedSegments; {hint}")
+    # Cross-check canonical leaf path against top-level matchName even when resolvedSegments is absent.
+    if isinstance(path[-1], str) and receipt_match_name and path[-1] != receipt_match_name:
+        raise RuntimeError(f"After Effects remove_keyframes receipt path leaf conflicts with matchName; {hint}")
+    if resolved_segments is not None:
+        leaf_seg = resolved_segments[-1]
+        leaf_mn = leaf_seg.get("matchName")
+        leaf_nm = leaf_seg.get("name")
+        if receipt_match_name and leaf_mn and receipt_match_name != leaf_mn:
+            raise RuntimeError(f"After Effects remove_keyframes receipt matchName conflicts with resolvedSegments leaf; {hint}")
+        if receipt_prop_name and leaf_nm and receipt_prop_name != leaf_nm:
+            raise RuntimeError(f"After Effects remove_keyframes receipt propertyName conflicts with resolvedSegments leaf; {hint}")
     if isinstance(target, str):
         if len(path) != 2 or path[0] != "ADBE Transform Group":
             raise RuntimeError(f"After Effects remove_keyframes receipt path mismatch for Transform target; {hint}")
@@ -3082,7 +3112,25 @@ def _validate_remove_keyframes_receipt(
                 raise RuntimeError(f"After Effects remove_keyframes receipt Transform matchName mismatch; {hint}")
             if receipt_match_name and receipt_match_name != expected_mn:
                 raise RuntimeError(f"After Effects remove_keyframes receipt matchName mismatch; {hint}")
+            if resolved_segments is not None:
+                if resolved_segments[0].get("matchedBy") != "matchName" or resolved_segments[0].get("matchName") != "ADBE Transform Group":
+                    raise RuntimeError(f"After Effects remove_keyframes receipt Transform root segment mismatch; {hint}")
+                if resolved_segments[1].get("matchedBy") != "matchName" or resolved_segments[1].get("matchName") != expected_mn:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf segment mismatch; {hint}")
         else:
+            if resolved_segments is not None:
+                if resolved_segments[0].get("matchedBy") != "matchName" or resolved_segments[0].get("matchName") != "ADBE Transform Group":
+                    raise RuntimeError(f"After Effects remove_keyframes receipt Transform root segment mismatch; {hint}")
+                leaf_seg = resolved_segments[1]
+                leaf_by = leaf_seg.get("matchedBy")
+                if leaf_by == "matchName":
+                    if leaf_seg.get("matchName") != target:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf matchName mismatch; {hint}")
+                elif leaf_by == "name":
+                    if leaf_seg.get("name") != target:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf name mismatch; {hint}")
+                else:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt unexpected matchedBy for Transform target; {hint}")
             leaf_candidates = {
                 v for v in (
                     path[-1] if isinstance(path[-1], str) else None,
@@ -3120,6 +3168,12 @@ def _validate_remove_keyframes_receipt(
                 elif idx == 0 and req_seg in _KNOWN_AE_ROOT_GROUPS and isinstance(rec_seg, str) and rec_seg != req_seg:
                     raise RuntimeError(f"After Effects remove_keyframes receipt root group mismatch; {hint}")
         if isinstance(target[-1], str):
+            if resolved_segments is not None:
+                leaf_by = resolved_segments[-1].get("matchedBy")
+                if leaf_by == "matchName" and receipt_match_name and receipt_match_name != target[-1]:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt leaf matchName mismatch; {hint}")
+                if leaf_by == "name" and receipt_prop_name and receipt_prop_name != target[-1]:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt leaf propertyName mismatch; {hint}")
             leaf_candidates = {
                 v for v in (
                     path[-1] if isinstance(path[-1], str) else None,
@@ -3196,7 +3250,7 @@ def _validate_remove_keyframes_receipt(
             hits = [
                 slot_idx
                 for slot_idx, st in enumerate(slot_times, start=1)
-                if abs(st - req_t) <= time_tolerance + 1e-12
+                if abs(st - req_t) <= time_tolerance
             ]
             if len(hits) != 1:
                 raise RuntimeError(f"After Effects remove_keyframes receipt times selector is missing or ambiguous against timeline; {hint}")
