@@ -2216,10 +2216,20 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
         var selectorCounts = collected.allSelectorCounts || adobepyAfterEffectsSelectorCounts(lookupItems);
         var canProveUnique = collected.enumeratedAll && !collected.hasReadError &&
           !collected.identitiesIncomplete && !collected.hasProbeReadError && !collected.hasProbeIdentityError;
-        nextNode = foundInfo.child;
-        nextSeg = foundInfo.fromNamedProbe
-          ? foundInfo.matchName
-          : adobepyAfterEffectsChildSegment(foundInfo, selectorCounts, canProveUnique);
+        if (foundInfo.fromNamedProbe) {
+          if (!foundInfo.verifiedNamedSegment) {
+            throw new Error(
+              "Ambiguous After Effects named root group canonical path: " +
+              String(foundInfo.matchName || segment) +
+              (collected.probeErrorSummary ? " (" + collected.probeErrorSummary + ")" : "")
+            );
+          }
+          nextNode = foundInfo.child;
+          nextSeg = foundInfo.verifiedNamedSegment;
+        } else {
+          nextNode = foundInfo.child;
+          nextSeg = adobepyAfterEffectsChildSegment(foundInfo, selectorCounts, canProveUnique);
+        }
       } else if (!indexedGroup && !collected.hasReadError && !collected.hasProbeReadError &&
                  !collected.identitiesIncomplete && !collected.hasProbeIdentityError && collected.enumeratedAll) {
         var named = adobepyPropertyGroup(current, segment);

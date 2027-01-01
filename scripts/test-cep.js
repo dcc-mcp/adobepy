@@ -2872,6 +2872,68 @@ function testAfterEffectsDiscovery() {
     const smallRes = dispatch(aeSmall, "r4_small_" + budget, "layer", "listProperties", [901, 91, [], { maxDepth: 1, maxNodes: budget }]).result;
     assertEveryEmittedRootRoundtrips(aeSmall, smallRes, "r4_small_" + budget);
   }
+
+  // --- P2-1a R5: display-name entry into colliding named-only root groups must reject with -32004 ---
+  function assertNodeTreeRoundtrips(ctx, res, label) {
+    assert.deepStrictEqual(res.rootPath, res.root.path, label + " rootPath must equal root.path");
+    const checks = [
+      { path: res.rootPath, matchName: res.root.matchName, name: res.root.name },
+      { path: res.root.path, matchName: res.root.matchName, name: res.root.name },
+    ];
+    function collect(nodes) {
+      for (const node of nodes || []) {
+        checks.push({ path: node.path, matchName: node.matchName, name: node.name });
+        collect(node.children);
+      }
+    }
+    collect(res.properties);
+    for (const item of checks) {
+      const rt = dispatch(ctx, label + "_rt", "layer", "listProperties", [901, 91, item.path, { maxDepth: 0 }]);
+      assert.ok(!rt.error, label + " roundtrip failed for " + JSON.stringify(item.path) + ": " + JSON.stringify(rt.error));
+      assert.strictEqual(rt.result.root.matchName, item.matchName, label + " roundtrip matchName mismatch for " + JSON.stringify(item.path));
+      assert.strictEqual(rt.result.root.name, item.name, label + " roundtrip name mismatch for " + JSON.stringify(item.path));
+    }
+  }
+
+  for (const budget of [2, 3, 4, 50]) {
+    // Collision 1: tx.name = txt.matchName, enter from ["Text"]
+    const aeColText = makeMultiRootFixture(({ tx, txt }) => { tx.name = txt.matchName; });
+    const colTextRes = dispatch(aeColText, "r5_col_text_" + budget, "layer", "listProperties", [901, 91, ["Text"], { maxDepth: 2, maxNodes: budget }]);
+    assert.strictEqual(colTextRes.result, undefined, "r5_col_text_" + budget + " must not emit a result");
+    assert.strictEqual(colTextRes.error.code, -32004, "r5_col_text_" + budget + " must return -32004");
+    assert.match(colTextRes.error.message, /Ambiguous/);
+    assert.match(colTextRes.error.message, /canonical path/);
+    assert.match(colTextRes.error.message, /ADBE Text Properties/);
+    assert.ok(!/slotIndex/.test(colTextRes.error.message));
+    assert.ok(!/TypeError/.test(colTextRes.error.message));
+
+    // Collision 2: fx.name = tx.matchName, enter from ["Transform"]
+    const aeColTx = makeMultiRootFixture(({ fx, tx }) => { fx.name = tx.matchName; });
+    const colTxRes = dispatch(aeColTx, "r5_col_tx_" + budget, "layer", "listProperties", [901, 91, ["Transform"], { maxDepth: 2, maxNodes: budget }]);
+    assert.strictEqual(colTxRes.result, undefined, "r5_col_tx_" + budget + " must not emit a result");
+    assert.strictEqual(colTxRes.error.code, -32004, "r5_col_tx_" + budget + " must return -32004");
+    assert.match(colTxRes.error.message, /Ambiguous/);
+    assert.match(colTxRes.error.message, /canonical path/);
+    assert.match(colTxRes.error.message, /ADBE Transform Group/);
+    assert.ok(!/slotIndex/.test(colTxRes.error.message));
+    assert.ok(!/TypeError/.test(colTxRes.error.message));
+
+    // Normal control: non-colliding display-name entry into Text and Transform
+    for (const [entry, expectedRootMatch, expectedChildMatch] of [
+      ["Text", "ADBE Text Properties", "ADBE Text Document"],
+      ["Transform", "ADBE Transform Group", "ADBE Opacity"],
+    ]) {
+      const aeCtrl = makeMultiRootFixture();
+      const ctrlRes = dispatch(aeCtrl, "r5_ctrl_" + entry + "_" + budget, "layer", "listProperties", [901, 91, [entry], { maxDepth: 2, maxNodes: budget }]);
+      assert.ok(!ctrlRes.error, "r5_ctrl_" + entry + "_" + budget + " unexpected error: " + JSON.stringify(ctrlRes.error));
+      assert.deepStrictEqual(ctrlRes.result.rootPath, [expectedRootMatch]);
+      assert.deepStrictEqual(ctrlRes.result.root.path, [expectedRootMatch]);
+      assert.strictEqual(ctrlRes.result.truncated, false);
+      assert.strictEqual(ctrlRes.result.properties.length, 1);
+      assert.strictEqual(ctrlRes.result.properties[0].matchName, expectedChildMatch);
+      assertNodeTreeRoundtrips(aeCtrl, ctrlRes.result, "r5_ctrl_" + entry + "_" + budget);
+    }
+  }
 }
 
 function testAfterEffectsFontsAndTextStyles() {
