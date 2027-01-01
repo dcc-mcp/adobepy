@@ -109,6 +109,8 @@ async function main() {
   assert.strictEqual(sent[0].identity.bridge.moduleOrigin, "C:/extension/dist/main.js");
   assert.ok(sent[0].capabilities.methods.dom.includes("snapshot"));
   assert.ok(sent[0].capabilities.methods.app.includes("getFonts"));
+  assert.ok(sent[0].capabilities.methods.app.includes("getEffects"));
+  assert.ok(sent[0].capabilities.methods.layer.includes("listProperties"));
   assert.ok(sent[0].capabilities.methods.text.includes("setSourceTextStyle"));
   assert.deepStrictEqual(sent[0].capabilities.methods.raw, ["evalExtendScript"]);
   await testIllustratorIdentityHello();
@@ -143,6 +145,7 @@ async function main() {
 
   testExtendScriptDispatchers();
   testAfterEffectsPropertiesAndEffects();
+  testAfterEffectsDiscovery();
   testAfterEffectsFontsAndTextStyles();
   testAfterEffectsProjectEdits();
   console.log("CEP bridge protocol test passed");
@@ -2177,6 +2180,1024 @@ function testAfterEffectsPropertiesAndEffects() {
   unreadableEffectSlot = null;
   assert.strictEqual(effects.length, 3);
   assert.strictEqual(call("effect", "getParameter", ["Slider.A", [1]]).value, 3.5);
+}
+
+function testAfterEffectsDiscovery() {
+  const types = {
+    NO_VALUE: "NO_VALUE",
+    ThreeD_SPATIAL: "ThreeD_SPATIAL",
+    ThreeD: "ThreeD",
+    TwoD_SPATIAL: "TwoD_SPATIAL",
+    TwoD: "TwoD",
+    OneD: "OneD",
+    COLOR: "COLOR",
+    CUSTOM_VALUE: "CUSTOM_VALUE",
+    MARKER: "MARKER",
+    LAYER_INDEX: "LAYER_INDEX",
+    MASK_INDEX: "MASK_INDEX",
+    SHAPE: "SHAPE",
+    TEXT_DOCUMENT: "TEXT_DOCUMENT",
+  };
+  const propertyTypes = { PROPERTY: 1, INDEXED_GROUP: 2, NAMED_GROUP: 3 };
+  function makeProp(name, matchName, valueType, extra = {}) {
+    return {
+      name,
+      matchName,
+      propertyType: propertyTypes.PROPERTY,
+      propertyValueType: valueType,
+      propertyIndex: 1,
+      elided: false,
+      active: true,
+      enabled: true,
+      canSetEnabled: false,
+      isModified: false,
+      numKeys: 0,
+      canVaryOverTime: true,
+      isTimeVarying: false,
+      unitsText: "",
+      hasMin: false,
+      hasMax: false,
+      isDropdownEffect: false,
+      isSeparationLeader: false,
+      isSeparationFollower: false,
+      canSetExpression: true,
+      expressionEnabled: false,
+      expression: "",
+      expressionError: "",
+      ...extra,
+    };
+  }
+  function makeGroup(name, matchName, propertyType, children, extra = {}) {
+    children.forEach((child, idx) => { child.propertyIndex = idx + 1; });
+    return {
+      name,
+      matchName,
+      propertyType,
+      propertyIndex: 1,
+      elided: false,
+      active: true,
+      enabled: true,
+      canSetEnabled: false,
+      isModified: false,
+      numProperties: children.length,
+      property(key) {
+        if (typeof key === "number") return children[key - 1] || null;
+        return children.find((c) => c.matchName === key || c.name === key) || null;
+      },
+      ...extra,
+    };
+  }
+
+  const posLeader = makeProp("Position", "ADBE Position", types.ThreeD_SPATIAL, {
+    isSeparationLeader: true,
+    dimensionsSeparated: true,
+  });
+  Object.defineProperty(posLeader, "minValue", {
+    enumerable: true,
+    get() { throw new Error("should not read minValue when hasMin is false"); },
+  });
+  Object.defineProperty(posLeader, "maxValue", {
+    enumerable: true,
+    get() { throw new Error("should not read maxValue when hasMax is false"); },
+  });
+  const posX = makeProp("X Position", "ADBE Position_0", types.OneD, {
+    isSeparationFollower: true,
+    separationDimension: 0,
+    numKeys: 2,
+    isTimeVarying: true,
+  });
+  const opacity = makeProp("Opacity", "ADBE Opacity", types.OneD, {
+    hasMin: true,
+    minValue: 0,
+    hasMax: true,
+    maxValue: 100,
+    unitsText: "%",
+    expressionEnabled: true,
+    expression: "bad(",
+    expressionError: "SyntaxError",
+  });
+  const noValueLeaf = makeProp("NoVal", "ADBE NoVal", types.NO_VALUE);
+  const brokenLeaf = makeProp("Broken", "ADBE Broken", types.CUSTOM_VALUE);
+  Object.defineProperty(brokenLeaf, "unitsText", {
+    enumerable: true,
+    get() { throw new Error("units getter boom"); },
+  });
+  Object.defineProperty(brokenLeaf, "isModified", {
+    enumerable: true,
+    get() { throw new Error("modified getter boom"); },
+  });
+  const dropdownLeaf = makeProp("Menu", "ADBE Dropdown Control-0001", types.OneD, {
+    isDropdownEffect: true,
+    hasMin: true,
+    minValue: 1,
+    hasMax: true,
+    maxValue: 3,
+  });
+  const blur1Param = makeProp("Blurriness", "ADBE Gaussian Blur 2-0001", types.OneD, { hasMin: true, minValue: 0 });
+  const blur2Param = makeProp("Blurriness", "ADBE Gaussian Blur 2-0001", types.OneD, { hasMin: true, minValue: 0 });
+  const blur1 = makeGroup("Gaussian Blur", "ADBE Gaussian Blur 2", propertyTypes.NAMED_GROUP, [blur1Param], {
+    enabled: false,
+    active: false,
+    canSetEnabled: true,
+  });
+  const blur2 = makeGroup("Gaussian Blur 2", "ADBE Gaussian Blur 2", propertyTypes.NAMED_GROUP, [blur2Param]);
+  const dropdownFx = makeGroup("Dropdown Menu Control", "ADBE Dropdown Control", propertyTypes.NAMED_GROUP, [dropdownLeaf]);
+  const effectsGroup = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [blur1, blur2, dropdownFx]);
+  const transformGroup = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [posLeader, posX, opacity, noValueLeaf, brokenLeaf]);
+  const hiddenMatGroup = makeGroup("Material Options", "ADBE Material Options Group", propertyTypes.NAMED_GROUP, [
+    makeProp("Casts Shadows", "ADBE Casts Shadows", types.OneD),
+  ], { active: false, canSetEnabled: false });
+  const elidedProp = makeProp("Scale", "ADBE Text Scale 3D", types.ThreeD, { numKeys: 1 });
+  const elidedGroup = makeGroup("Animator Properties", "ADBE Text Animator Properties", propertyTypes.NAMED_GROUP, [elidedProp], {
+    elided: true,
+    active: false,
+    canSetEnabled: false,
+  });
+  const textGroup = makeGroup("Text", "ADBE Text Properties", propertyTypes.NAMED_GROUP, [elidedGroup]);
+
+  // Simulate AE root layer where named groups are NOT all in numProperties.
+  const enumerableRootChildren = [effectsGroup];
+  const layer = {
+    id: 21,
+    name: "Discovery Layer",
+    index: 1,
+    locked: true,
+    numProperties: enumerableRootChildren.length,
+    property(key) {
+      if (typeof key === "number") return enumerableRootChildren[key - 1] || null;
+      const map = {
+        "ADBE Effect Parade": effectsGroup,
+        "ADBE Transform Group": transformGroup,
+        "ADBE Material Options Group": hiddenMatGroup,
+        "ADBE Text Properties": textGroup,
+      };
+      return map[key] || null;
+    },
+  };
+  const comp = { id: 201, name: "Discovery Comp", typeName: "Composition", numLayers: 1, layer() { return layer; } };
+  const effectsCatalog = [
+    { displayName: "Gaussian Blur", matchName: "ADBE Gaussian Blur 2", category: "Blur & Sharpen", version: "2.0" },
+    { displayName: "Glow", matchName: "ADBE Glo2", category: "Stylize", version: 1.5 },
+    { displayName: "Synthetic Internal", matchName: "ADBE Internal", category: "", version: null },
+  ];
+  const appObj = { project: { numItems: 1, item() { return comp; } }, effects: effectsCatalog };
+  const ae = loadDispatcher(afterEffectsDispatcherPath, { app: appObj, PropertyType: propertyTypes, PropertyValueType: types });
+
+  // app.getEffects
+  const allFx = dispatch(ae, "fx_all", "app", "getEffects", []).result;
+  assert.strictEqual(allFx.totalCount, 3);
+  assert.strictEqual(allFx.matchedCount, 3);
+  assert.deepStrictEqual(allFx.categories, ["", "Blur & Sharpen", "Stylize"]);
+  assert.strictEqual(allFx.effects[1].version, "1.5");
+  assert.strictEqual(allFx.effects[2].version, null);
+  const queryFx = dispatch(ae, "fx_query", "app", "getEffects", [{ query: "BLUR" }]).result;
+  assert.strictEqual(queryFx.matchedCount, 1);
+  assert.strictEqual(queryFx.effects[0].matchName, "ADBE Gaussian Blur 2");
+  const catEmptyFx = dispatch(ae, "fx_cat_empty", "app", "getEffects", [{ category: "" }]).result;
+  assert.strictEqual(catEmptyFx.matchedCount, 1);
+  assert.strictEqual(catEmptyFx.effects[0].matchName, "ADBE Internal");
+  const limitFx = dispatch(ae, "fx_limit", "app", "getEffects", [{ limit: 1 }]).result;
+  assert.strictEqual(limitFx.totalCount, 3);
+  assert.strictEqual(limitFx.matchedCount, 1);
+  assert.strictEqual(limitFx.effects[0].matchName, "ADBE Gaussian Blur 2");
+  const catLimitFx = dispatch(ae, "fx_cat_limit", "app", "getEffects", [{ category: "stylize", limit: 1 }]).result;
+  assert.strictEqual(catLimitFx.matchedCount, 1);
+  assert.strictEqual(catLimitFx.effects[0].matchName, "ADBE Glo2");
+  assert.strictEqual(dispatch(ae, "fx_zero_limit", "app", "getEffects", [{ limit: 0 }]).result.matchedCount, 0);
+  assert.strictEqual(dispatch(ae, "fx_bad_limit", "app", "getEffects", [{ limit: -1 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "fx_bad_limit_type", "app", "getEffects", [{ limit: "1" }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "fx_bad_key", "app", "getEffects", [{ foo: "bar" }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "fx_bad_type", "app", "getEffects", [{ query: 123 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "fx_bad_filter", "app", "getEffects", [["blur"]]).error.code, -32004);
+  appObj.effects = null;
+  assert.strictEqual(dispatch(ae, "fx_missing", "app", "getEffects", []).error.code, -32004);
+  appObj.effects = effectsCatalog;
+
+  // layer.listProperties full bounded read on a locked layer
+  const full = dispatch(ae, "lp_full", "layer", "listProperties", [201, 21, [], { maxDepth: 4, maxNodes: 200 }]).result;
+  assert.strictEqual(full.truncated, false);
+  assert.strictEqual(full.truncatedReason, null);
+  const rootMatchNames = full.properties.map((n) => n.matchName);
+  assert.ok(rootMatchNames.includes("ADBE Effect Parade"));
+  assert.ok(rootMatchNames.includes("ADBE Transform Group"));
+  assert.ok(rootMatchNames.includes("ADBE Text Properties"));
+  assert.ok(!rootMatchNames.includes("ADBE Material Options Group"), "inactive non-toggleable group must be hidden by default");
+
+  const fxNode = full.properties.find((n) => n.matchName === "ADBE Effect Parade");
+  assert.strictEqual(fxNode.children.length, 3, "disabled toggleable effect must remain visible");
+  assert.deepStrictEqual(fxNode.children[0].path, ["ADBE Effect Parade", 1], "duplicate matchName must emit 1-based index path");
+  assert.deepStrictEqual(fxNode.children[1].path, ["ADBE Effect Parade", 2]);
+  assert.strictEqual(fxNode.children[0].enabled, false);
+  assert.strictEqual(fxNode.children[2].children[0].isDropdownEffect, true);
+
+  const txNode = full.properties.find((n) => n.matchName === "ADBE Transform Group");
+  assert.ok(!txNode.children.some((n) => n.matchName === "ADBE NoVal"), "NO_VALUE property must be hidden by default");
+  const posNode = txNode.children.find((n) => n.matchName === "ADBE Position");
+  assert.strictEqual(posNode.dimensionsSeparated, true);
+  assert.strictEqual(posNode.minValue, null);
+  assert.strictEqual(posNode.maxValue, null);
+  assert.strictEqual(posNode.metadataErrors, undefined);
+  const posXNode = txNode.children.find((n) => n.matchName === "ADBE Position_0");
+  assert.strictEqual(posXNode.separationDimension, 0);
+  const opacityNode = txNode.children.find((n) => n.matchName === "ADBE Opacity");
+  assert.strictEqual(opacityNode.hasMin, true);
+  assert.strictEqual(opacityNode.minValue, 0);
+  assert.strictEqual(opacityNode.maxValue, 100);
+  assert.strictEqual(opacityNode.expressionError, "SyntaxError");
+  const brokenNode = txNode.children.find((n) => n.matchName === "ADBE Broken");
+  assert.strictEqual(brokenNode.valueType, "CUSTOM_VALUE");
+  assert.match(brokenNode.metadataErrors.unitsText, /units getter boom/);
+  assert.match(brokenNode.metadataErrors.isModified, /modified getter boom/);
+
+  const textNode = full.properties.find((n) => n.matchName === "ADBE Text Properties");
+  assert.strictEqual(textNode.children[0].elided, true, "elided group must be traversed by default");
+  assert.strictEqual(textNode.children[0].children[0].matchName, "ADBE Text Scale 3D");
+
+  // Exact maxNodes boundary (N vs N-1)
+  const exactCount = full.visitedCount;
+  const atExact = dispatch(ae, "lp_exact", "layer", "listProperties", [201, 21, [], { maxDepth: 4, maxNodes: exactCount }]).result;
+  assert.strictEqual(atExact.truncated, false);
+  assert.strictEqual(atExact.truncatedReason, null);
+  const atMinusOne = dispatch(ae, "lp_minus_one", "layer", "listProperties", [201, 21, [], { maxDepth: 4, maxNodes: exactCount - 1 }]).result;
+  assert.strictEqual(atMinusOne.truncated, true);
+  assert.strictEqual(atMinusOne.truncatedReason, "maxNodes");
+
+  // maxDepth truncation
+  const shallow = dispatch(ae, "lp_shallow", "layer", "listProperties", [201, 21, [], { maxDepth: 1, maxNodes: 200 }]).result;
+  assert.strictEqual(shallow.truncated, true);
+  assert.strictEqual(shallow.truncatedReason, "maxDepth");
+
+  // includeHidden & includeExpressions=false & onlyAnimated
+  const withHidden = dispatch(ae, "lp_hidden", "layer", "listProperties", [201, 21, [], { maxDepth: 4, includeHidden: true }]).result;
+  assert.ok(withHidden.properties.some((n) => n.matchName === "ADBE Material Options Group"));
+  const noExpr = dispatch(ae, "lp_no_expr", "layer", "listProperties", [201, 21, ["ADBE Transform Group", "ADBE Opacity"], { includeExpressions: false }]).result;
+  assert.strictEqual(noExpr.properties[0].expression, undefined);
+  assert.strictEqual(noExpr.properties[0].expressionError, undefined);
+  const animated = dispatch(ae, "lp_anim", "layer", "listProperties", [201, 21, [], { maxDepth: 4, onlyAnimated: true }]).result;
+  assert.deepStrictEqual(animated.properties.map((n) => n.matchName), ["ADBE Transform Group", "ADBE Text Properties"]);
+  const animTx = animated.properties[0].children.map((n) => n.matchName);
+  assert.deepStrictEqual(animTx, ["ADBE Position_0", "ADBE Opacity"]);
+
+  // Error cases: ambiguous duplicate, missing sibling hints, invalid options/IDs
+  const ambig = dispatch(ae, "lp_ambig", "layer", "listProperties", [201, 21, ["ADBE Effect Parade", "ADBE Gaussian Blur 2"]]);
+  assert.strictEqual(ambig.error.code, -32004);
+  assert.match(ambig.error.message, /Ambiguous/);
+  const missing = dispatch(ae, "lp_missing", "layer", "listProperties", [201, 21, ["ADBE Transform Group", "NoSuchProp"]]);
+  assert.strictEqual(missing.error.code, -32004);
+  assert.match(missing.error.message, /available siblings/);
+  assert.match(missing.error.message, /Opacity/);
+  assert.strictEqual(dispatch(ae, "lp_bad_depth", "layer", "listProperties", [201, 21, [], { maxDepth: 99 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_nodes", "layer", "listProperties", [201, 21, [], { maxNodes: 0 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_bool", "layer", "listProperties", [201, 21, [], { onlyAnimated: "yes" }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_opt", "layer", "listProperties", [201, 21, [], { extra: 1 }]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_comp", "layer", "listProperties", ["Discovery Comp", 21, []]).error.code, -32004);
+  assert.strictEqual(dispatch(ae, "lp_bad_layer", "layer", "listProperties", [201, 1, []]).error.code, -32004);
+
+  // --- P2-1: cross-collision between display name and another effect's matchName ---
+  const crossParamA = makeProp("Slider", "A-0001", types.OneD, { value: 42, valueAtTime() { return 42; } });
+  const crossParamB = makeProp("Slider", "B-0001", types.OneD, { value: 99, valueAtTime() { return 99; } });
+  const crossA = makeGroup("Blur", "ADBE Gaussian Blur 2", propertyTypes.NAMED_GROUP, [crossParamA]);
+  const crossB = makeGroup("ADBE Gaussian Blur 2", "ADBE Glo2", propertyTypes.NAMED_GROUP, [crossParamB]);
+  const crossEffects = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [crossA, crossB]);
+  const crossLayer = {
+    id: 31, name: "Cross Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Effect Parade" || key === "Effects") ? crossEffects : null; },
+  };
+  const crossComp = { id: 301, name: "Cross Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return crossLayer; } };
+  const aeCross = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return crossComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const crossTree = dispatch(aeCross, "p2_1_tree", "layer", "listProperties", [301, 31, ["ADBE Effect Parade"], { maxDepth: 3 }]).result;
+  assert.deepStrictEqual(crossTree.properties[0].path, ["ADBE Effect Parade", 1]);
+  assert.deepStrictEqual(crossTree.properties[0].children[0].path, ["ADBE Effect Parade", 1, "A-0001"]);
+  assert.deepStrictEqual(crossTree.properties[1].path, ["ADBE Effect Parade", 2].map((v, i) => i === 0 ? v : "ADBE Glo2"));
+  const roundtripGet = dispatch(aeCross, "p2_1_get", "layer", "getProperty", [301, 31, crossTree.properties[0].children[0].path]);
+  assert.ok(!roundtripGet.error, JSON.stringify(roundtripGet.error));
+  assert.strictEqual(roundtripGet.result.value, 42);
+  const roundtripList = dispatch(aeCross, "p2_1_list", "layer", "listProperties", [301, 31, crossTree.properties[0].children[0].path, {}]);
+  assert.ok(!roundtripList.error, JSON.stringify(roundtripList.error));
+  assert.strictEqual(roundtripList.result.properties[0].matchName, "A-0001");
+  assert.match(dispatch(aeCross, "p2_1_ambig_list", "layer", "listProperties", [301, 31, ["ADBE Effect Parade", "ADBE Gaussian Blur 2"]]).error.message, /Ambiguous/);
+  assert.match(dispatch(aeCross, "p2_1_ambig_get", "layer", "getProperty", [301, 31, ["ADBE Effect Parade", "ADBE Gaussian Blur 2", "A-0001"]]).error.message, /Ambiguous/);
+
+  // --- P2-2: bounded property() work under wide groups and many depth boundaries ---
+  let wideCalls = 0;
+  const wideGroup = {
+    name: "Wide", matchName: "ADBE Wide Group", propertyType: propertyTypes.INDEXED_GROUP, propertyIndex: 1,
+    elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: 10000,
+    property(key) {
+      if (typeof key === "number") {
+        wideCalls += 1;
+        return makeProp("Item " + key, "ADBE Item " + key, types.OneD, { propertyIndex: key });
+      }
+      return null;
+    },
+  };
+  const wideLayer = {
+    id: 41, name: "Wide Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Wide Group") ? wideGroup : null; },
+  };
+  const wideComp = { id: 401, name: "Wide Comp", typeName: "Composition", numLayers: 1, layer() { return wideLayer; } };
+  const aeWide = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return wideComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  wideCalls = 0;
+  const wideRes = dispatch(aeWide, "p2_2_wide", "layer", "listProperties", [401, 41, [1], { maxDepth: 2, maxNodes: 1 }]).result;
+  assert.strictEqual(wideRes.visitedCount, 1);
+  assert.strictEqual(wideRes.returnedCount, 1);
+  assert.strictEqual(wideRes.truncated, true);
+  assert.strictEqual(wideRes.truncatedReason, "maxNodes");
+  assert.deepStrictEqual(wideRes.properties[0].path, [1, 1], "partial enumeration must emit index path");
+  assert.ok(wideCalls <= 2, "wide group must not scan 10000 slots, got " + wideCalls);
+
+  wideCalls = 0;
+  const wideIndexRes = dispatch(aeWide, "p2_2_idx", "layer", "listProperties", [401, 41, [1, 9999], {}]).result;
+  assert.strictEqual(wideIndexRes.properties[0].matchName, "ADBE Item 9999");
+  assert.ok(wideCalls <= 2, "explicit index lookup must be O(1), got " + wideCalls);
+
+  wideCalls = 0;
+  const wideStrErr = dispatch(aeWide, "p2_2_str_cap", "layer", "listProperties", [401, 41, [1, "ADBE Item 9999"], {}]);
+  assert.strictEqual(wideStrErr.error.code, -32004);
+  assert.match(wideStrErr.error.message, /bounded string lookup limit/);
+  assert.strictEqual(wideCalls, 0, "oversized string lookup must fail closed without scanning");
+
+  let depthProbeCalls = 0;
+  const manySubgroups = [];
+  for (let gi = 1; gi <= 30; gi += 1) {
+    manySubgroups.push({
+      name: "Sub " + gi, matchName: "ADBE Sub " + gi, propertyType: propertyTypes.NAMED_GROUP, propertyIndex: gi,
+      elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: 1000,
+      property(key) {
+        if (typeof key === "number") {
+          depthProbeCalls += 1;
+          return makeProp("Hidden " + key, "ADBE Hidden " + key, types.NO_VALUE, { propertyIndex: key });
+        }
+        return null;
+      },
+    });
+  }
+  const deepParent = makeGroup("DeepParent", "ADBE Deep Parent", propertyTypes.INDEXED_GROUP, manySubgroups);
+  const deepLayer = {
+    id: 42, name: "Deep Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Deep Parent") ? deepParent : null; },
+  };
+  const deepComp = { id: 402, name: "Deep Comp", typeName: "Composition", numLayers: 1, layer() { return deepLayer; } };
+  const aeDeep = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return deepComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  depthProbeCalls = 0;
+  const deepProbeRes = dispatch(aeDeep, "p2_2_probe_budget", "layer", "listProperties", [402, 42, [1], { maxDepth: 1, maxNodes: 40 }]).result;
+  assert.strictEqual(deepProbeRes.truncated, true);
+  assert.match(deepProbeRes.truncatedReason, /maxNodes/);
+  assert.ok(depthProbeCalls + deepProbeRes.visitedCount <= 40,
+    "enumeration and depth-limit probing must share maxNodes budget, got " + (depthProbeCalls + deepProbeRes.visitedCount));
+
+  // --- P2-3: declared enumerated slot failure must surface readError and not claim complete ---
+  const slotA = makeProp("Alpha", "ADBE Alpha", types.OneD, { propertyIndex: 1 });
+  const slotC = makeProp("Gamma", "ADBE Gamma", types.OneD, { propertyIndex: 3 });
+  const flakyGroup = {
+    name: "Flaky", matchName: "ADBE Flaky", propertyType: propertyTypes.INDEXED_GROUP, propertyIndex: 1,
+    elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: 3,
+    property(key) {
+      if (key === 1) return slotA;
+      if (key === 2) throw new Error("Host property inaccessible");
+      if (key === 3) return slotC;
+      return null;
+    },
+  };
+  const flakyLayer = {
+    id: 51, name: "Flaky Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Flaky") ? flakyGroup : null; },
+  };
+  const flakyComp = { id: 501, name: "Flaky Comp", typeName: "Composition", numLayers: 1, layer() { return flakyLayer; } };
+  const aeFlaky = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return flakyComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const flakyRes = dispatch(aeFlaky, "p2_3_flaky", "layer", "listProperties", [501, 51, [1], { maxDepth: 2, maxNodes: 20 }]).result;
+  assert.deepStrictEqual(flakyRes.properties.map((n) => n.matchName), ["ADBE Alpha", "ADBE Gamma"]);
+  assert.deepStrictEqual(flakyRes.properties.map((n) => n.path), [[1, 1], [1, 3]]);
+  assert.strictEqual(flakyRes.truncated, true);
+  assert.strictEqual(flakyRes.truncatedReason, "readError");
+  assert.strictEqual(flakyRes.root.childrenTruncated, true);
+  assert.match(flakyRes.root.metadataErrors["slot:2"], /Host property inaccessible/);
+  const flakyLookup = dispatch(aeFlaky, "p2_3_lookup", "layer", "listProperties", [501, 51, [1, "ADBE Alpha"], {}]);
+  assert.strictEqual(flakyLookup.error.code, -32004);
+  assert.match(flakyLookup.error.message, /child unavailable: 2/);
+
+  // --- G1: huge error.source must be omitted from JSON-RPC error responses ---
+  const hugeErrApp = {
+    get effects() {
+      const e = new Error("boom with huge source");
+      e.line = 77;
+      e.fileName = "C:/ext/host/dispatcher.jsx";
+      e.source = "x".repeat(200000);
+      throw e;
+    },
+    project: { numItems: 0 },
+  };
+  const aeHugeErr = loadDispatcher(afterEffectsDispatcherPath, { app: hugeErrApp, PropertyType: propertyTypes, PropertyValueType: types });
+  const hugeRaw = aeHugeErr.adobepyDispatch(JSON.stringify({ jsonrpc: "2.0", id: "g1_huge", namespace: "app", method: "getEffects", args: [] }));
+  assert.ok(hugeRaw.length < 1024, "error response must drop huge source, got " + hugeRaw.length + " bytes");
+  const hugeParsed = JSON.parse(hugeRaw);
+  assert.strictEqual(hugeParsed.error.code, -32004);
+  assert.strictEqual(hugeParsed.error.message, "After Effects app.effects unavailable");
+  // Trigger an uncaught throw inside dispatch directly to verify catch path too.
+  const hugeDirectApp = {
+    get version() {
+      const e = new Error("direct huge source error");
+      e.line = 42;
+      e.fileName = "C:/ext/host/dispatcher.jsx";
+      e.source = "s".repeat(200000);
+      throw e;
+    },
+  };
+  const aeHugeDirect = loadDispatcher(afterEffectsDispatcherPath, { app: hugeDirectApp, PropertyType: propertyTypes, PropertyValueType: types });
+  const hugeDirectRaw = aeHugeDirect.adobepyDispatch(JSON.stringify({ jsonrpc: "2.0", id: "g1_direct", namespace: "app", method: "getVersion", args: [] }));
+  assert.ok(hugeDirectRaw.length < 1024, "direct catch must drop huge source, got " + hugeDirectRaw.length + " bytes");
+  const hugeDirectParsed = JSON.parse(hugeDirectRaw);
+  assert.strictEqual(hugeDirectParsed.error.code, -32004);
+  assert.strictEqual(hugeDirectParsed.error.message, "direct huge source error");
+  assert.strictEqual(hugeDirectParsed.error.data.line, 42);
+  assert.strictEqual(hugeDirectParsed.error.data.fileName, "dispatcher.jsx");
+  assert.strictEqual(hugeDirectParsed.error.data.source, undefined);
+
+  // --- P2-1a: named-only root probe propertyIndex must never collide with verified numeric slot 1 ---
+  const fxOnlyGroup = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [
+    makeProp("Slider", "ADBE Slider", types.OneD),
+  ]);
+  const txNamedOnly = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [
+    makeProp("Opacity", "ADBE Opacity", types.OneD),
+  ], { propertyIndex: 1 }); // Native AE can report propertyIndex=1 on named-only Transform!
+  const probeLayer = {
+    id: 61, name: "Probe Layer", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return fxOnlyGroup;
+      if (key === "ADBE Transform Group" || key === "Transform") return txNamedOnly;
+      return null;
+    },
+  };
+  const probeComp = { id: 601, name: "Probe Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return probeLayer; } };
+  const aeProbe = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return probeComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  for (const budget of [2, 3, 4]) {
+    const res = dispatch(aeProbe, "p2_1a_b" + budget, "layer", "listProperties", [601, 61, [], { maxDepth: 1, maxNodes: budget }]).result;
+    const seenPaths = new Set();
+    for (const node of res.properties) {
+      const pathKey = JSON.stringify(node.path);
+      assert.ok(!seenPaths.has(pathKey), "duplicate path emitted at maxNodes=" + budget + ": " + pathKey);
+      seenPaths.add(pathKey);
+      const rt = dispatch(aeProbe, "p2_1a_rt_" + budget, "layer", "listProperties", [601, 61, node.path, { maxDepth: 0 }]);
+      assert.ok(!rt.error, "roundtrip failed for " + pathKey + ": " + JSON.stringify(rt.error));
+      assert.strictEqual(rt.result.root.matchName, node.matchName, "roundtrip mismatch for " + pathKey);
+    }
+  }
+  // When a declared root slot fails to read, named-only root probes must NOT emit unresolvable string paths.
+  const brokenRootLayer = {
+    id: 62, name: "Broken Root", index: 1, locked: false, numProperties: 2,
+    property(key) {
+      if (key === 1) return fxOnlyGroup;
+      if (key === 2) throw new Error("root slot 2 boom");
+      if (key === "ADBE Transform Group") return txNamedOnly;
+      return null;
+    },
+  };
+  const brokenRootComp = { id: 602, name: "Broken Root Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return brokenRootLayer; } };
+  const aeBrokenRoot = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return brokenRootComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const brokenRootRes = dispatch(aeBrokenRoot, "p2_1a_broken_root", "layer", "listProperties", [602, 62, [], { maxDepth: 1, maxNodes: 10 }]).result;
+  assert.strictEqual(brokenRootRes.truncated, true);
+  assert.match(brokenRootRes.truncatedReason, /readError/);
+  assert.ok(!brokenRootRes.properties.some((n) => n.matchName === "ADBE Transform Group"), "unverified named-only root must be omitted when declared root slot failed");
+
+  // --- P2-1b: strict dual-string sibling identity (null/undefined/non-string/throw -> index path) ---
+  for (const [label, badName] of [["null", null], ["undefined", undefined], ["number", 123]]) {
+    const goodParam = makeProp("GoodVal", "ADBE Good-0001", types.OneD, { value: 7, valueAtTime() { return 7; } });
+    const goodFx = makeGroup("Good", "ADBE Good", propertyTypes.NAMED_GROUP, [goodParam]);
+    const badSibling = makeGroup("Bad", "ADBE Bad", propertyTypes.NAMED_GROUP, []);
+    badSibling.name = badName;
+    const mixedFx = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [goodFx, badSibling]);
+    const mixedLayer = {
+      id: 63, name: "Mixed", index: 1, locked: false, numProperties: 1,
+      property(key) { return (key === 1 || key === "ADBE Effect Parade") ? mixedFx : null; },
+    };
+    const mixedComp = { id: 603, name: "Mixed Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return mixedLayer; } };
+    const aeMixed = loadDispatcher(afterEffectsDispatcherPath, {
+      app: { project: { numItems: 1, item() { return mixedComp; } }, effects: effectsCatalog },
+      PropertyType: propertyTypes, PropertyValueType: types,
+    });
+    const mixedTree = dispatch(aeMixed, "p2_1b_" + label, "layer", "listProperties", [603, 63, ["ADBE Effect Parade"], { maxDepth: 3 }]).result;
+    assert.deepStrictEqual(mixedTree.properties[0].path, ["ADBE Effect Parade", 1], "bad sibling name=" + label + " must force index path");
+    const gp = dispatch(aeMixed, "p2_1b_gp_" + label, "layer", "getProperty", [603, 63, mixedTree.properties[0].children[0].path]);
+    assert.ok(!gp.error, "getProperty failed for bad sibling name=" + label + ": " + JSON.stringify(gp.error));
+    assert.strictEqual(gp.result.value, 7);
+  }
+
+  // --- P2-2: nested wide groups must NOT double-spend property(index) reads across recursion ---
+  function makeNestedWide(maxLevels, width) {
+    let calls = 0;
+    function levelGroup(lvl) {
+      return {
+        name: "L" + lvl, matchName: "ADBE L" + lvl, propertyType: propertyTypes.INDEXED_GROUP, propertyIndex: 1,
+        elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: width,
+        property(key) {
+          if (typeof key === "number") {
+            calls += 1;
+            if (key === 1 && lvl < maxLevels) return levelGroup(lvl + 1);
+            return makeProp("Leaf " + lvl + "_" + key, "ADBE Leaf " + lvl + "_" + key, types.OneD, { propertyIndex: key });
+          }
+          return null;
+        },
+      };
+    }
+    const rootG = levelGroup(1);
+    const lyr = {
+      id: 71, name: "Nested", index: 1, locked: false, numProperties: 1,
+      property(key) { return key === 1 ? rootG : null; },
+    };
+    const cmp = { id: 701, name: "Nested Comp", typeName: "Composition", numLayers: 1, layer() { return lyr; } };
+    const ctx = loadDispatcher(afterEffectsDispatcherPath, {
+      app: { project: { numItems: 1, item() { return cmp; } }, effects: effectsCatalog },
+      PropertyType: propertyTypes, PropertyValueType: types,
+    });
+    return { ctx, getCalls: () => calls, resetCalls: () => { calls = 0; } };
+  }
+  const nested3 = makeNestedWide(3, 10000);
+  const n3Res = dispatch(nested3.ctx, "p2_2_n3", "layer", "listProperties", [701, 71, [1], { maxDepth: 3, maxNodes: 40 }]).result;
+  assert.strictEqual(n3Res.truncated, true);
+  assert.ok(nested3.getCalls() <= 40, "3x10000 maxNodes=40 must stay <= 40 reads, got " + nested3.getCalls());
+
+  const nested16 = makeNestedWide(16, 10000);
+  const n16Res = dispatch(nested16.ctx, "p2_2_n16", "layer", "listProperties", [701, 71, [1], { maxDepth: 16, maxNodes: 2000 }]).result;
+  assert.strictEqual(n16Res.truncated, true);
+  assert.ok(nested16.getCalls() <= 2000, "16x10000 maxNodes=2000 must stay <= 2000 reads, got " + nested16.getCalls());
+
+  const nestedMid = makeNestedWide(3, 20);
+  const nmRes = dispatch(nestedMid.ctx, "p2_2_mid", "layer", "listProperties", [701, 71, [1], { maxDepth: 3, maxNodes: 40 }]).result;
+  assert.strictEqual(nmRes.truncated, true);
+  assert.ok(nestedMid.getCalls() <= 40, "3x20 maxNodes=40 must stay <= 40 reads, got " + nestedMid.getCalls());
+
+  // --- P2-3: throwing/unreadable numProperties at zero remaining budget and at root ---
+  const badCountChild = {
+    name: "BadCount", matchName: "ADBE Bad Count", propertyType: propertyTypes.NAMED_GROUP, propertyIndex: 1,
+    elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false,
+    get numProperties() { throw new Error("numProperties boom"); },
+    property() { return null; },
+  };
+  const badCountParent = makeGroup("Parent", "ADBE Parent", propertyTypes.INDEXED_GROUP, [badCountChild]);
+  const badCountLayer = {
+    id: 81, name: "BadCount Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Parent") ? badCountParent : null; },
+  };
+  const badCountComp = { id: 801, name: "BadCount Comp", typeName: "Composition", numLayers: 1, layer() { return badCountLayer; } };
+  const aeBadCount = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return badCountComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const bcRes = dispatch(aeBadCount, "p2_3_zero_budget", "layer", "listProperties", [801, 81, [1], { maxDepth: 2, maxNodes: 1 }]).result;
+  assert.strictEqual(bcRes.properties[0].numProperties, null);
+  assert.strictEqual(bcRes.properties[0].childrenTruncated, true);
+  assert.match(bcRes.properties[0].metadataErrors.numProperties, /numProperties boom/);
+  assert.strictEqual(bcRes.truncated, true);
+  assert.match(bcRes.truncatedReason, /readError/);
+
+  const badRootCountLayer = {
+    id: 82, name: "BadRootCount", index: 1, locked: false,
+    get numProperties() { throw new Error("root numProperties boom"); },
+    property(key) { return key === "ADBE Transform Group" ? txNamedOnly : null; },
+  };
+  const badRootCountComp = { id: 802, name: "BadRootCount Comp", typeName: "Composition", numLayers: 1, layer() { return badRootCountLayer; } };
+  const aeBadRootCount = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return badRootCountComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const brcRes = dispatch(aeBadRootCount, "p2_3_bad_root_count", "layer", "listProperties", [802, 82, [], { maxDepth: 2, maxNodes: 10 }]).result;
+  assert.strictEqual(brcRes.truncated, true);
+  assert.match(brcRes.truncatedReason, /readError/);
+  assert.strictEqual(brcRes.root.childrenTruncated, true);
+  assert.match(brcRes.root.metadataErrors.numProperties, /root numProperties boom/);
+
+  // --- P2-1a R4: two-phase root named-group validation, bidirectional collision, honest omission & no slotIndex crash ---
+  function makeMultiRootFixture(mutate) {
+    const fx = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [
+      makeProp("Slider", "ADBE Slider", types.OneD),
+    ]);
+    const tx = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [
+      makeProp("Opacity", "ADBE Opacity", types.OneD),
+    ], { propertyIndex: 1 });
+    const txt = makeGroup("Text", "ADBE Text Properties", propertyTypes.NAMED_GROUP, [
+      makeProp("Source Text", "ADBE Text Document", types.TEXT_DOCUMENT),
+    ], { propertyIndex: 2 });
+    const lyr = {
+      id: 91, name: "MultiRoot", index: 1, locked: false, numProperties: 1,
+      property(key) {
+        if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return fx;
+        if (key === "ADBE Transform Group" || key === "Transform") return tx;
+        if (key === "ADBE Text Properties" || key === "Text") return txt;
+        return null;
+      },
+    };
+    if (mutate) mutate({ fx, tx, txt, lyr });
+    const cmp = { id: 901, name: "MultiRoot Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return lyr; } };
+    return loadDispatcher(afterEffectsDispatcherPath, {
+      app: { project: { numItems: 1, item() { return cmp; } }, effects: effectsCatalog },
+      PropertyType: propertyTypes, PropertyValueType: types,
+    });
+  }
+  function assertEveryEmittedRootRoundtrips(ctx, res, label) {
+    for (const node of res.properties) {
+      const rt = dispatch(ctx, label + "_rt", "layer", "listProperties", [901, 91, node.path, { maxDepth: 0 }]);
+      assert.ok(!rt.error, label + " roundtrip failed for " + JSON.stringify(node.path) + ": " + JSON.stringify(rt.error));
+      assert.strictEqual(rt.result.root.matchName, node.matchName, label + " roundtrip mismatch for " + JSON.stringify(node.path));
+    }
+  }
+
+  // Case 1: later named-only textGroup.name = null
+  const aeTextNull = makeMultiRootFixture(({ txt }) => { txt.name = null; });
+  const textNullRes = dispatch(aeTextNull, "r4_text_null", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(textNullRes.truncated, true);
+  assert.strictEqual(textNullRes.truncatedReason, "readError");
+  assert.ok(!textNullRes.properties.some((n) => n.matchName === "ADBE Transform Group"), "must omit unverified named-only roots when another root lacks identity");
+  assert.ok(textNullRes.root.metadataErrors["namedGroup:ADBE Text Properties"]);
+  assertEveryEmittedRootRoundtrips(aeTextNull, textNullRes, "r4_text_null");
+  const textNullLookup = dispatch(aeTextNull, "r4_text_null_tx", "layer", "listProperties", [901, 91, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.strictEqual(textNullLookup.error.code, -32004);
+  assert.match(textNullLookup.error.message, /identity unavailable/);
+  assert.ok(!/slotIndex/.test(textNullLookup.error.message));
+
+  // Case 2: later named-only textGroup.name collides with Transform matchName
+  const aeCrossRoot = makeMultiRootFixture(({ txt }) => { txt.name = "ADBE Transform Group"; });
+  const crossRootRes = dispatch(aeCrossRoot, "r4_cross_root", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(crossRootRes.truncated, true);
+  assert.strictEqual(crossRootRes.truncatedReason, "readError");
+  assert.ok(!crossRootRes.properties.some((n) => n.matchName === "ADBE Transform Group"), "colliding named-only Transform must be omitted");
+  assert.match(crossRootRes.root.metadataErrors["namedGroup:ADBE Transform Group"], /Ambiguous/);
+  assertEveryEmittedRootRoundtrips(aeCrossRoot, crossRootRes, "r4_cross_root");
+  const crossRootLookup = dispatch(aeCrossRoot, "r4_cross_root_tx", "layer", "listProperties", [901, 91, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.strictEqual(crossRootLookup.error.code, -32004);
+  assert.match(crossRootLookup.error.message, /Ambiguous/);
+
+  // Case 3: declared Effects.name = null must NOT silently omit Transform/Text and claim complete
+  const aeFxNull = makeMultiRootFixture(({ fx }) => { fx.name = null; });
+  const fxNullRes = dispatch(aeFxNull, "r4_fx_null", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(fxNullRes.truncated, true);
+  assert.strictEqual(fxNullRes.truncatedReason, "readError");
+  assert.strictEqual(fxNullRes.root.childrenTruncated, true);
+  assert.match(fxNullRes.root.metadataErrors.rootNamedGroups, /Skipped named-only root groups/);
+  assert.deepStrictEqual(fxNullRes.properties.map((n) => n.path), [[1]]);
+  assertEveryEmittedRootRoundtrips(aeFxNull, fxNullRes, "r4_fx_null");
+
+  // Case 4: later named-only reference lookup mismatch (returns fresh object every time) — no failedSlots[0] crash
+  const aeFreshRef = makeMultiRootFixture(({ lyr, fx, tx }) => {
+    lyr.property = (key) => {
+      if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return fx;
+      if (key === "ADBE Transform Group" || key === "Transform") return tx;
+      if (key === "ADBE Text Properties" || key === "Text") {
+        return makeGroup("Text", "ADBE Text Properties", propertyTypes.NAMED_GROUP, []);
+      }
+      return null;
+    };
+  });
+  const freshRefRes = dispatch(aeFreshRef, "r4_fresh_ref", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(freshRefRes.truncated, true);
+  assert.strictEqual(freshRefRes.truncatedReason, "readError");
+  assert.ok(!freshRefRes.properties.some((n) => n.matchName === "ADBE Transform Group"));
+  assert.match(freshRefRes.root.metadataErrors["namedGroup:ADBE Text Properties"], /lookup mismatch/);
+  assertEveryEmittedRootRoundtrips(aeFreshRef, freshRefRes, "r4_fresh_ref");
+  const freshRefLookup = dispatch(aeFreshRef, "r4_fresh_ref_tx", "layer", "listProperties", [901, 91, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.strictEqual(freshRefLookup.error.code, -32004);
+  assert.match(freshRefLookup.error.message, /validation failed/);
+  assert.ok(!/reading 'slotIndex'/.test(freshRefLookup.error.message));
+  assert.ok(!/TypeError/.test(freshRefLookup.error.message));
+
+  // Ensure R3 small-budget checks still stay consistent on multi-root fixture
+  for (const budget of [2, 3, 4]) {
+    const aeSmall = makeMultiRootFixture();
+    const smallRes = dispatch(aeSmall, "r4_small_" + budget, "layer", "listProperties", [901, 91, [], { maxDepth: 1, maxNodes: budget }]).result;
+    assertEveryEmittedRootRoundtrips(aeSmall, smallRes, "r4_small_" + budget);
+  }
+
+  // --- P2-1a R5: display-name entry into colliding named-only root groups must reject with -32004 ---
+  function assertNodeTreeRoundtrips(ctx, res, label) {
+    assert.deepStrictEqual(res.rootPath, res.root.path, label + " rootPath must equal root.path");
+    const checks = [
+      { path: res.rootPath, matchName: res.root.matchName, name: res.root.name },
+      { path: res.root.path, matchName: res.root.matchName, name: res.root.name },
+    ];
+    function collect(nodes) {
+      for (const node of nodes || []) {
+        checks.push({ path: node.path, matchName: node.matchName, name: node.name });
+        collect(node.children);
+      }
+    }
+    collect(res.properties);
+    for (const item of checks) {
+      const rt = dispatch(ctx, label + "_rt", "layer", "listProperties", [901, 91, item.path, { maxDepth: 0 }]);
+      assert.ok(!rt.error, label + " roundtrip failed for " + JSON.stringify(item.path) + ": " + JSON.stringify(rt.error));
+      assert.strictEqual(rt.result.root.matchName, item.matchName, label + " roundtrip matchName mismatch for " + JSON.stringify(item.path));
+      assert.strictEqual(rt.result.root.name, item.name, label + " roundtrip name mismatch for " + JSON.stringify(item.path));
+    }
+  }
+
+  for (const budget of [2, 3, 4, 50]) {
+    // Collision 1: tx.name = txt.matchName, enter from ["Text"]
+    const aeColText = makeMultiRootFixture(({ tx, txt }) => { tx.name = txt.matchName; });
+    const colTextRes = dispatch(aeColText, "r5_col_text_" + budget, "layer", "listProperties", [901, 91, ["Text"], { maxDepth: 2, maxNodes: budget }]);
+    assert.strictEqual(colTextRes.result, undefined, "r5_col_text_" + budget + " must not emit a result");
+    assert.strictEqual(colTextRes.error.code, -32004, "r5_col_text_" + budget + " must return -32004");
+    assert.match(colTextRes.error.message, /Ambiguous/);
+    assert.match(colTextRes.error.message, /canonical path/);
+    assert.match(colTextRes.error.message, /ADBE Text Properties/);
+    assert.ok(!/slotIndex/.test(colTextRes.error.message));
+    assert.ok(!/TypeError/.test(colTextRes.error.message));
+
+    // Collision 2: fx.name = tx.matchName, enter from ["Transform"]
+    const aeColTx = makeMultiRootFixture(({ fx, tx }) => { fx.name = tx.matchName; });
+    const colTxRes = dispatch(aeColTx, "r5_col_tx_" + budget, "layer", "listProperties", [901, 91, ["Transform"], { maxDepth: 2, maxNodes: budget }]);
+    assert.strictEqual(colTxRes.result, undefined, "r5_col_tx_" + budget + " must not emit a result");
+    assert.strictEqual(colTxRes.error.code, -32004, "r5_col_tx_" + budget + " must return -32004");
+    assert.match(colTxRes.error.message, /Ambiguous/);
+    assert.match(colTxRes.error.message, /canonical path/);
+    assert.match(colTxRes.error.message, /ADBE Transform Group/);
+    assert.ok(!/slotIndex/.test(colTxRes.error.message));
+    assert.ok(!/TypeError/.test(colTxRes.error.message));
+
+    // Normal control: non-colliding display-name entry into Text and Transform
+    for (const [entry, expectedRootMatch, expectedChildMatch] of [
+      ["Text", "ADBE Text Properties", "ADBE Text Document"],
+      ["Transform", "ADBE Transform Group", "ADBE Opacity"],
+    ]) {
+      const aeCtrl = makeMultiRootFixture();
+      const ctrlRes = dispatch(aeCtrl, "r5_ctrl_" + entry + "_" + budget, "layer", "listProperties", [901, 91, [entry], { maxDepth: 2, maxNodes: budget }]);
+      assert.ok(!ctrlRes.error, "r5_ctrl_" + entry + "_" + budget + " unexpected error: " + JSON.stringify(ctrlRes.error));
+      assert.deepStrictEqual(ctrlRes.result.rootPath, [expectedRootMatch]);
+      assert.deepStrictEqual(ctrlRes.result.root.path, [expectedRootMatch]);
+      assert.strictEqual(ctrlRes.result.truncated, false);
+      assert.strictEqual(ctrlRes.result.properties.length, 1);
+      assert.strictEqual(ctrlRes.result.properties[0].matchName, expectedChildMatch);
+      assertNodeTreeRoundtrips(aeCtrl, ctrlRes.result, "r5_ctrl_" + entry + "_" + budget);
+    }
+  }
+
+  // --- P2-1c: native extrusion Geometry Options named-only root must be discoverable ---
+  const extrudeBevel = makeProp("Bevel Depth", "ADBE Extrsn Bevel Depth", types.OneD, { value: 5, valueAtTime() { return 5; } });
+  const extrudeGroup = makeGroup("Geometry Options", "ADBE Extrsn Options Group", propertyTypes.NAMED_GROUP, [extrudeBevel]);
+  const extrudeLayer = {
+    id: 64, name: "Extruded Text", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1) return makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+      if (key === "ADBE Extrsn Options Group" || key === "Geometry Options") return extrudeGroup;
+      return null;
+    },
+  };
+  const extrudeComp = { id: 604, name: "Extrude Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return extrudeLayer; } };
+  const aeExtrude = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return extrudeComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const extrudeRes = dispatch(aeExtrude, "p2_1c_extrude", "layer", "listProperties", [604, 64, [], { maxDepth: 3, maxNodes: 50 }]).result;
+  assert.strictEqual(extrudeRes.truncated, false);
+  const extrudeNode = extrudeRes.properties.find((node) => node.matchName === "ADBE Extrsn Options Group");
+  assert.ok(extrudeNode, "extrusion Geometry Options root must be discovered");
+  assert.deepStrictEqual(extrudeNode.path, ["ADBE Extrsn Options Group"]);
+  assert.strictEqual(extrudeNode.children[0].matchName, "ADBE Extrsn Bevel Depth");
+  const extrudeRt = dispatch(aeExtrude, "p2_1c_extrude_rt", "layer", "getProperty", [604, 64, extrudeNode.children[0].path]);
+  assert.ok(!extrudeRt.error, "extrusion property roundtrip failed: " + JSON.stringify(extrudeRt.error));
+  assert.strictEqual(extrudeRt.result.value, 5);
+  assert.strictEqual(
+    dispatch(aeExtrude, "p2_1c_geom_only", "layer", "listProperties", [604, 64, ["ADBE Geometry Options Group"], { maxDepth: 0 }]).error.code,
+    -32004,
+    "ADBE Geometry Options Group must not resolve the extrusion subtree"
+  );
+
+  // --- P2-1d: throwing named-root lookup must surface readError, never a complete tree ---
+  const throwingRootLayer = {
+    id: 65, name: "Throwing Root", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1) return makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+      if (key === "ADBE Transform Group" || key === "Transform") throw new Error("Transform group lookup boom");
+      return null;
+    },
+  };
+  const throwingRootComp = { id: 605, name: "Throwing Root Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return throwingRootLayer; } };
+  const aeThrowingRoot = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return throwingRootComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  for (const [label, options] of [["normal", { maxDepth: 2, maxNodes: 20 }], ["depth_zero", { maxDepth: 0, maxNodes: 20 }], ["tight_budget", { maxDepth: 2, maxNodes: 1 }]]) {
+    const throwingRes = dispatch(aeThrowingRoot, "p2_1d_" + label, "layer", "listProperties", [605, 65, [], options]).result;
+    assert.strictEqual(throwingRes.truncated, true, label + " must be truncated");
+    assert.match(throwingRes.truncatedReason, /readError/, label + " must report readError");
+    assert.ok(throwingRes.root.metadataErrors, label + " must expose root metadataErrors");
+    assert.ok(
+      Object.values(throwingRes.root.metadataErrors).some((msg) => String(msg).includes("Transform group lookup boom")),
+      label + " must preserve the throwing probe error: " + JSON.stringify(throwingRes.root.metadataErrors)
+    );
+    assert.ok(!throwingRes.properties.some((node) => node.matchName === "ADBE Transform Group"), label + " must not emit unverified Transform");
+  }
+  const throwingLookup = dispatch(aeThrowingRoot, "p2_1d_lookup", "layer", "listProperties", [605, 65, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.match(throwingLookup.error.message, /Transform group lookup boom/, "lookup must not mask the throwing probe");
+  assert.strictEqual(throwingLookup.error.code, -32004);
+
+  // Optional includeValues / time sampling without mutating composition time.
+  const sampledOpacity = makeProp("Opacity", "ADBE Opacity", types.OneD, { value: 42 });
+  sampledOpacity.valueAtTime = (t, preExpression) => {
+    assert.strictEqual(preExpression, false);
+    return t === 0.5 ? 75 : 42;
+  };
+  const unsupportedValue = makeProp("Shape", "ADBE Vector Shape", types.SHAPE, { value: { native: true } });
+  const sampledLayer = { id: 66, name: "Sampled Layer", index: 1, locked: false, numProperties: 2,
+    property(key) { return key === 1 ? sampledOpacity : key === 2 ? unsupportedValue : null; } };
+  const sampledComp = { id: 606, name: "Sampled Comp", typeName: "Composition", numLayers: 1, time: 2,
+    layer() { return sampledLayer; } };
+  const aeSampled = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return sampledComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const metaOnly = dispatch(aeSampled, "lp_values_meta", "layer", "listProperties", [606, 66, [], { maxDepth: 1 }]).result;
+  assert.ok(!Object.prototype.hasOwnProperty.call(metaOnly.properties[0], "value"));
+  const currentValues = dispatch(aeSampled, "lp_values_now", "layer", "listProperties", [606, 66, [], { maxDepth: 1, includeValues: true }]).result;
+  assert.strictEqual(currentValues.properties[0].value, 42);
+  assert.strictEqual(currentValues.properties[0].valueAtTime, null);
+  assert.strictEqual(currentValues.properties[1].metadataErrors.value, "Unsupported After Effects property value type");
+  const timedValues = dispatch(aeSampled, "lp_values_time", "layer", "listProperties", [606, 66, [], { maxDepth: 1, includeValues: true, time: 0.5 }]).result;
+  assert.strictEqual(timedValues.properties[0].value, 75);
+  assert.strictEqual(timedValues.properties[0].valueAtTime, 0.5);
+  assert.strictEqual(sampledComp.time, 2, "time sampling must not assign composition time");
+  assert.strictEqual(dispatch(aeSampled, "lp_values_bad_time", "layer", "listProperties", [606, 66, [], { time: -1 }]).error.code, -32004);
+  assert.strictEqual(dispatch(aeSampled, "lp_values_bad_flag", "layer", "listProperties", [606, 66, [], { includeValues: "yes" }]).error.code, -32004);
+
+  // onlyAnimated must preserve diagnostics when animation reads fail.
+  const brokenAnim = makeProp("Broken Anim", "ADBE Broken Anim", types.OneD, { value: 1 });
+  Object.defineProperty(brokenAnim, "numKeys", { get() { throw new Error("numKeys unavailable"); } });
+  Object.defineProperty(brokenAnim, "isTimeVarying", { get() { throw new Error("isTimeVarying unavailable"); } });
+  const staticProp = makeProp("Static", "ADBE Static", types.OneD, { value: 2 });
+  const brokenAnimGroup = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [brokenAnim, staticProp]);
+  const brokenAnimLayer = { id: 67, name: "Broken Anim Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return key === 1 ? brokenAnimGroup : null; } };
+  const brokenAnimComp = { id: 607, name: "Broken Anim Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return brokenAnimLayer; } };
+  const aeBrokenAnim = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return brokenAnimComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const animRes = dispatch(aeBrokenAnim, "lp_anim_errors", "layer", "listProperties", [607, 67, ["ADBE Transform Group"], { maxDepth: 1, onlyAnimated: true }]).result;
+  assert.strictEqual(animRes.properties.length, 1, "uncertain leaf must be retained");
+  assert.strictEqual(animRes.properties[0].matchName, "ADBE Broken Anim");
+  assert.strictEqual(animRes.properties[0].metadataErrors.numKeys, "numKeys unavailable");
+  assert.strictEqual(animRes.properties[0].metadataErrors.isTimeVarying, "isTimeVarying unavailable");
+  assert.strictEqual(animRes.truncatedReason, "readError");
+
+  // maxDepth=0 with includeHidden must finish named-root probes before returning.
+  const hiddenVisible = makeProp("Marker", "ADBE Marker", types.NO_VALUE, { propertyIndex: 1 });
+  hiddenVisible.canSetEnabled = true;
+  const depthZeroLayer = {
+    id: 68, name: "Depth Zero Layer", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1) return hiddenVisible;
+      if (key === "ADBE Transform Group" || key === "Transform") throw new Error("Deferred Transform boom");
+      return null;
+    },
+  };
+  const depthZeroComp = { id: 608, name: "Depth Zero Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return depthZeroLayer; } };
+  const aeDepthZero = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return depthZeroComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const depthZeroRes = dispatch(aeDepthZero, "lp_depth_zero_root", "layer", "listProperties", [608, 68, [], { maxDepth: 0, includeHidden: true }]).result;
+  assert.strictEqual(depthZeroRes.truncated, true);
+  assert.match(depthZeroRes.truncatedReason, /readError/);
+  assert.ok(Object.values(depthZeroRes.root.metadataErrors).some((msg) => String(msg).includes("Deferred Transform boom")));
+
+  // A failure in a later named-root candidate must also survive the early return
+  // after an already-visible declared slot.
+  const effectParade = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+  const deferredLayer = {
+    id: 69, name: "Deferred Layer", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1) return effectParade;
+      if (key === "ADBE Transform Group" || key === "Transform") throw new Error("Later Transform boom");
+      return null;
+    },
+  };
+  const deferredComp = { id: 609, name: "Deferred Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return deferredLayer; } };
+  const aeDeferred = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return deferredComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  for (const [label, options] of [["depth_zero", { maxDepth: 0 }], ["nested", { maxDepth: 1 }]]) {
+    const deferredRes = dispatch(aeDeferred, "lp_later_root_" + label, "layer", "listProperties", [609, 69, [], options]).result;
+    assert.strictEqual(deferredRes.truncated, true, label + " must be truncated");
+    assert.match(deferredRes.truncatedReason, /readError/, label + " must report readError");
+    assert.match(String(deferredRes.root.metadataErrors["namedGroup:ADBE Transform Group"]), /Later Transform boom/);
+  }
+
+  // Depth-limit probes must validate each named root at most once and must not
+  // scan remaining nested slots after a visible descendant is already proven.
+  const source = fs.readFileSync(afterEffectsDispatcherPath, "utf8");
+  const namedGroups = source.match(/var ADOBEPY_AE_ROOT_NAMED_GROUPS = \[([\s\S]*?)\];/);
+  assert.ok(namedGroups, "root named-group list must be present");
+  const namedGroupNames = [...namedGroups[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(namedGroupNames.length > 2, "root named-group list must contain multiple entries");
+
+  let rootProbeCalls = 0;
+  const nestedSlotReads = [];
+  const depthLimitEffect = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+  const depthLimitTransform = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, []);
+  const depthLimitLayer = {
+    id: 70, name: "Depth Limit Layer", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (typeof key === "number") {
+        nestedSlotReads.push(key);
+        if (key === 1) return depthLimitEffect;
+        return makeGroup("Extra " + key, "ADBE Extra " + key, propertyTypes.NAMED_GROUP, []);
+      }
+      rootProbeCalls += 1;
+      assert.ok(namedGroupNames.includes(key), "unexpected named root probe: " + key);
+      if (key === "ADBE Transform Group" || key === "Transform") return depthLimitTransform;
+      return null;
+    },
+  };
+  const depthLimitComp = { id: 610, name: "Depth Limit Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return depthLimitLayer; } };
+  const aeDepthLimit = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return depthLimitComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  rootProbeCalls = 0;
+  nestedSlotReads.length = 0;
+  // One declared slot plus one probe per named root must suffice; the old double
+  // probe pass needed an extra namedGroupNames.length reads and hit maxNodes.
+  const tightBudget = 1 + namedGroupNames.length;
+  const depthLimitRes = dispatch(aeDepthLimit, "lp_depth_limit_budget", "layer", "listProperties", [610, 70, [], { maxDepth: 0, maxNodes: tightBudget }]).result;
+  assert.strictEqual(depthLimitRes.truncatedReason, "maxDepth", "tight budget must finish visibility probing without maxNodes");
+  // ADBE Effect Parade was already read as declared slot 1, so it needs no named probe;
+  // the remaining named roots are each probed at most once.
+  assert.strictEqual(rootProbeCalls, namedGroupNames.length - 1, "each undeclared named root must be probed exactly once");
+  assert.strictEqual(nestedSlotReads.filter((k) => k > 1).length, 0, "non-root visibility probe must stop at the first visible slot");
+
+  // Non-root depth-limit probe with includeHidden must not read nested slots.
+  const wideHiddenGroup = {
+    name: "Wide", matchName: "ADBE Wide", propertyType: propertyTypes.NAMED_GROUP,
+    propertyIndex: 1, elided: false, active: true, enabled: true, canSetEnabled: false,
+    isModified: false, numProperties: 20,
+    property(key) {
+      if (typeof key !== "number") return null;
+      nestedSlotReads.push("nested:" + key);
+      return makeGroup("Child " + key, "ADBE Child " + key, propertyTypes.NAMED_GROUP, []);
+    },
+  };
+  const hiddenGroupLayer = {
+    id: 71, name: "Hidden Group Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return key === 1 ? wideHiddenGroup : null; },
+  };
+  const hiddenGroupComp = { id: 611, name: "Hidden Group Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return hiddenGroupLayer; } };
+  const aeHiddenGroup = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return hiddenGroupComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  nestedSlotReads.length = 0;
+  const hiddenGroupRes = dispatch(aeHiddenGroup, "lp_hidden_depth_limit", "layer", "listProperties", [611, 71, [], { maxDepth: 1, includeHidden: true, maxNodes: 20 }]).result;
+  assert.strictEqual(hiddenGroupRes.truncatedReason, "maxDepth");
+  assert.strictEqual(nestedSlotReads.length, 0,
+    "includeHidden must return before reading nested slots inside the depth-limit probe");
+
+  // Nested non-root visible-descendant probe must stop at the first visible child.
+  const visibleNestedGroup = {
+    name: "Wide Visible", matchName: "ADBE Wide Visible", propertyType: propertyTypes.NAMED_GROUP,
+    propertyIndex: 1, elided: false, active: true, enabled: true, canSetEnabled: false,
+    isModified: false, numProperties: 20,
+    property(key) {
+      if (typeof key !== "number") return null;
+      nestedSlotReads.push("visible:" + key);
+      return makeGroup("Child " + key, "ADBE Child " + key, propertyTypes.NAMED_GROUP, []);
+    },
+  };
+  const visibleGroupLayer = {
+    id: 72, name: "Visible Group Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return key === 1 ? visibleNestedGroup : null; },
+  };
+  const visibleGroupComp = { id: 612, name: "Visible Group Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return visibleGroupLayer; } };
+  const aeVisibleGroup = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return visibleGroupComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  nestedSlotReads.length = 0;
+  const visibleGroupRes = dispatch(aeVisibleGroup, "lp_visible_depth_limit", "layer", "listProperties", [612, 72, [], { maxDepth: 1, maxNodes: 20 }]).result;
+  assert.strictEqual(visibleGroupRes.truncatedReason, "maxDepth");
+  assert.strictEqual(nestedSlotReads.filter((k) => typeof k === "string" && k.startsWith("visible:")).length, 1,
+    "non-root depth-limit probe must return after the first visible slot");
 }
 
 function testAfterEffectsFontsAndTextStyles() {

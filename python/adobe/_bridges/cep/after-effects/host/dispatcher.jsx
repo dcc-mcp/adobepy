@@ -7,6 +7,9 @@ function adobepyDispatch(payload) {
     if (request.namespace === "app" && request.method === "getFonts") {
       return adobepyResult(request.id, adobepyAfterEffectsFonts());
     }
+    if (request.namespace === "app" && request.method === "getEffects") {
+      return adobepyResult(request.id, adobepyAfterEffectsAvailableEffects((request.args || [])[0]));
+    }
     if (request.namespace === "app" && request.method === "openProject") {
       var projectPath = String((request.args || [])[0] || "");
       if (!projectPath) throw new Error("After Effects project path required");
@@ -93,6 +96,9 @@ function adobepyDispatch(payload) {
     }
     if (request.namespace === "layer" && request.method === "remove") {
       return adobepyResult(request.id, adobepyAfterEffectsRemoveLayer(app.project, (request.args || [])[0], (request.args || [])[1]));
+    }
+    if (request.namespace === "layer" && request.method === "listProperties") {
+      return adobepyResult(request.id, adobepyAfterEffectsListProperties(app.project, request.args || []));
     }
     if (request.namespace === "layer" &&
         (request.method === "getProperty" || request.method === "setProperty" ||
@@ -270,11 +276,34 @@ function adobepyDispatch(payload) {
     }
     return adobepyError(request.id, -32601, "unsupported method " + request.namespace + "." + request.method);
   } catch (error) {
-    return adobepyError(request.id, -32004, error && error.message ? error.message : String(error), {
-      line: error && error.line,
-      source: error && error.source
-    });
+    return adobepyError(
+      request.id,
+      -32004,
+      error && error.message ? error.message : String(error),
+      adobepyErrorData(error)
+    );
   }
+}
+
+var ADOBEPY_MAX_ERROR_SOURCE_LENGTH = 256;
+
+function adobepyErrorData(error) {
+  if (!error || typeof error !== "object") return undefined;
+  var data = {};
+  var hasField = false;
+  if (typeof error.line !== "undefined" && error.line !== null) {
+    data.line = error.line;
+    hasField = true;
+  }
+  if (typeof error.fileName === "string" && error.fileName.length > 0) {
+    data.fileName = adobepyBasename(error.fileName);
+    hasField = true;
+  }
+  if (typeof error.source === "string" && error.source.length > 0 && error.source.length <= ADOBEPY_MAX_ERROR_SOURCE_LENGTH) {
+    data.source = error.source;
+    hasField = true;
+  }
+  return hasField ? data : undefined;
 }
 
 function adobepyEvalExtendScript(source, args) {
@@ -1530,6 +1559,1352 @@ function adobepyAfterEffectsEffect(effect, index) {
     selected: adobepyBooleanOrNull(adobepySafeValue(effect, "selected")),
     propertyCount: adobepyNumberOrNull(adobepySafeValue(effect, "numProperties")),
     typename: "EffectPropertyGroup"
+  };
+}
+
+var ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_DEPTH = 3;
+var ADOBEPY_AE_LIST_PROPS_MAX_DEPTH_LIMIT = 16;
+var ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_NODES = 200;
+var ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT = 2000;
+var ADOBEPY_AE_MAX_SIBLING_HINTS = 20;
+var ADOBEPY_AE_ROOT_NAMED_GROUPS = [
+  "ADBE Marker",
+  "ADBE Time Remapping",
+  "ADBE MTrackers",
+  "ADBE Mask Parade",
+  "ADBE Effect Parade",
+  "ADBE Transform Group",
+  "ADBE Layer Styles",
+  "ADBE Geometry Options Group",
+  "ADBE Extrsn Options Group",
+  "ADBE Material Options Group",
+  "ADBE Audio Group",
+  "ADBE Text Properties",
+  "ADBE Root Vectors Group",
+  "ADBE Camera Options Group",
+  "ADBE Light Options Group",
+  "ADBE Plane Options Group",
+  "ADBE Data Group"
+];
+var ADOBEPY_AE_PROPERTY_VALUE_TYPES = [
+  "NO_VALUE",
+  "ThreeD_SPATIAL",
+  "ThreeD",
+  "TwoD_SPATIAL",
+  "TwoD",
+  "OneD",
+  "COLOR",
+  "CUSTOM_VALUE",
+  "MARKER",
+  "LAYER_INDEX",
+  "MASK_INDEX",
+  "SHAPE",
+  "TEXT_DOCUMENT"
+];
+
+function adobepyAfterEffectsIsPlainObject(value) {
+  return value !== null && typeof value === "object" && !adobepyAfterEffectsIsArray(value);
+}
+
+function adobepyAfterEffectsAvailableEffects(filter) {
+  var queryFilter = null;
+  var categoryFilter = null;
+  var limitFilter = null;
+  if (filter !== null && typeof filter !== "undefined") {
+    if (!adobepyAfterEffectsIsPlainObject(filter)) {
+      throw new Error("After Effects effects filter must be an object");
+    }
+    for (var key in filter) {
+      if (!Object.prototype.hasOwnProperty.call(filter, key)) continue;
+      if (key !== "query" && key !== "category" && key !== "limit") {
+        throw new Error("Unsupported After Effects effects filter key: " + key);
+      }
+      var val = filter[key];
+      if (val !== null && typeof val !== "undefined") {
+        if (key === "limit") {
+          if (typeof val !== "number" || !isFinite(val) || val < 0 || Math.floor(val) !== val) {
+            throw new Error("After Effects effects filter limit must be a non-negative integer");
+          }
+          limitFilter = val;
+        } else {
+          if (typeof val !== "string") {
+            throw new Error("After Effects effects filter " + key + " must be a string");
+          }
+          if (key === "query") queryFilter = val.toLowerCase();
+          if (key === "category") categoryFilter = val.toLowerCase();
+        }
+      }
+    }
+  }
+  var catalog = adobepySafeValue(app, "effects");
+  if (!catalog || typeof catalog !== "object") {
+    throw new Error("After Effects app.effects unavailable");
+  }
+  var total = adobepySafeValue(catalog, "length");
+  if (typeof total !== "number" || !isFinite(total) || total < 0 || Math.floor(total) !== total) {
+    throw new Error("After Effects app.effects unavailable");
+  }
+  var matched = [];
+  var categorySeen = {};
+  var categories = [];
+  for (var index = 0; index < total; index += 1) {
+    if (limitFilter !== null && matched.length >= limitFilter) break;
+    var item = catalog[index];
+    if (!item || typeof item !== "object") continue;
+    var displayNameRaw = adobepySafeValue(item, "displayName");
+    var matchNameRaw = adobepySafeValue(item, "matchName");
+    var categoryRaw = adobepySafeValue(item, "category");
+    var versionRaw = adobepySafeValue(item, "version");
+    var displayName = typeof displayNameRaw === "string" ? displayNameRaw : (displayNameRaw !== null && typeof displayNameRaw !== "undefined" ? String(displayNameRaw) : "");
+    var matchName = typeof matchNameRaw === "string" ? matchNameRaw : (matchNameRaw !== null && typeof matchNameRaw !== "undefined" ? String(matchNameRaw) : "");
+    var category = typeof categoryRaw === "string" ? categoryRaw : (categoryRaw !== null && typeof categoryRaw !== "undefined" ? String(categoryRaw) : "");
+    var version = null;
+    if (typeof versionRaw === "string" && versionRaw.length > 0) {
+      version = versionRaw;
+    } else if (typeof versionRaw === "number" && isFinite(versionRaw)) {
+      version = String(versionRaw);
+    }
+    if (categoryFilter !== null && category.toLowerCase() !== categoryFilter) continue;
+    if (queryFilter !== null && queryFilter.length > 0) {
+      if (displayName.toLowerCase().indexOf(queryFilter) < 0 &&
+          matchName.toLowerCase().indexOf(queryFilter) < 0 &&
+          category.toLowerCase().indexOf(queryFilter) < 0) {
+        continue;
+      }
+    }
+    matched.push({
+      displayName: displayName,
+      matchName: matchName,
+      category: category,
+      version: version
+    });
+    if (!Object.prototype.hasOwnProperty.call(categorySeen, category)) {
+      categorySeen[category] = true;
+      categories.push(category);
+    }
+  }
+  categories.sort();
+  return {
+    totalCount: total,
+    matchedCount: matched.length,
+    categories: categories,
+    effects: matched
+  };
+}
+
+function adobepyAfterEffectsParseListPropertiesOptions(rawOptions) {
+  var options = {
+    maxDepth: ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_DEPTH,
+    maxNodes: ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_NODES,
+    onlyAnimated: false,
+    includeExpressions: true,
+    includeHidden: false,
+    includeValues: false,
+    time: null
+  };
+  if (rawOptions === null || typeof rawOptions === "undefined") return options;
+  if (!adobepyAfterEffectsIsPlainObject(rawOptions)) {
+    throw new Error("After Effects listProperties options must be an object");
+  }
+  for (var key in rawOptions) {
+    if (!Object.prototype.hasOwnProperty.call(rawOptions, key)) continue;
+    var val = rawOptions[key];
+    if (typeof val === "undefined") continue;
+    if (key === "maxDepth") {
+      if (typeof val !== "number" || !isFinite(val) || Math.floor(val) !== val ||
+          val < 0 || val > ADOBEPY_AE_LIST_PROPS_MAX_DEPTH_LIMIT) {
+        throw new Error("After Effects listProperties maxDepth must be an integer within [0, " + ADOBEPY_AE_LIST_PROPS_MAX_DEPTH_LIMIT + "]");
+      }
+      options.maxDepth = val;
+    } else if (key === "maxNodes") {
+      if (typeof val !== "number" || !isFinite(val) || Math.floor(val) !== val ||
+          val < 1 || val > ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT) {
+        throw new Error("After Effects listProperties maxNodes must be an integer within [1, " + ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT + "]");
+      }
+      options.maxNodes = val;
+    } else if (key === "onlyAnimated" || key === "includeExpressions" || key === "includeHidden" || key === "includeValues") {
+      if (typeof val !== "boolean") {
+        throw new Error("After Effects listProperties " + key + " must be a boolean");
+      }
+      options[key] = val;
+    } else if (key === "time") {
+      if (typeof val !== "number" || !isFinite(val) || val < 0) {
+        throw new Error("After Effects listProperties time must be a non-negative finite number");
+      }
+      options.time = val;
+    } else {
+      throw new Error("Unsupported After Effects listProperties option: " + key);
+    }
+  }
+  return options;
+}
+
+function adobepyAfterEffectsReadField(object, key, errors) {
+  try {
+    return object ? object[key] : undefined;
+  } catch (error) {
+    if (errors) {
+      errors[key] = error && error.message ? String(error.message) : String(error);
+    }
+    return undefined;
+  }
+}
+
+function adobepyAfterEffectsHasOwnKeys(object) {
+  for (var key in object) {
+    if (Object.prototype.hasOwnProperty.call(object, key)) return true;
+  }
+  return false;
+}
+
+function adobepyAfterEffectsPropertyTypeName(node, errors) {
+  var rawType = adobepyAfterEffectsReadField(node, "propertyType", errors);
+  if (typeof PropertyType !== "undefined") {
+    if (typeof PropertyType.PROPERTY !== "undefined" && rawType === PropertyType.PROPERTY) return "PROPERTY";
+    if (typeof PropertyType.INDEXED_GROUP !== "undefined" && rawType === PropertyType.INDEXED_GROUP) return "INDEXED_GROUP";
+    if (typeof PropertyType.NAMED_GROUP !== "undefined" && rawType === PropertyType.NAMED_GROUP) return "NAMED_GROUP";
+  }
+  var count = adobepySafeValue(node, "numProperties");
+  if (typeof count === "number" && isFinite(count) && count >= 0) return "NAMED_GROUP";
+  return "PROPERTY";
+}
+
+function adobepyAfterEffectsAllPropertyValueType(property, errors) {
+  var rawValueType = adobepyAfterEffectsReadField(property, "propertyValueType", errors);
+  if (typeof PropertyValueType !== "undefined") {
+    for (var index = 0; index < ADOBEPY_AE_PROPERTY_VALUE_TYPES.length; index += 1) {
+      var name = ADOBEPY_AE_PROPERTY_VALUE_TYPES[index];
+      if (typeof PropertyValueType[name] !== "undefined" && rawValueType === PropertyValueType[name]) {
+        return name;
+      }
+    }
+  }
+  return "UNKNOWN";
+}
+
+var ADOBEPY_AE_MAX_PATH_SCAN = ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT;
+
+function adobepyAfterEffectsReadSlot(group, index) {
+  if (!group || typeof group.property !== "function") {
+    return { ok: false, child: null, error: "After Effects property group unavailable" };
+  }
+  var child = null;
+  try {
+    child = group.property(index);
+  } catch (error) {
+    return {
+      ok: false,
+      child: null,
+      error: error && error.message ? String(error.message) : String(error)
+    };
+  }
+  if (!child) {
+    return {
+      ok: false,
+      child: null,
+      error: "Declared property slot " + index + " unavailable"
+    };
+  }
+  return { ok: true, child: child, error: null };
+}
+
+function adobepyAfterEffectsReadNumProperties(group) {
+  if (!group) {
+    return { ok: false, count: 0, error: "After Effects property group unavailable" };
+  }
+  var rawCount;
+  try {
+    rawCount = group.numProperties;
+  } catch (error) {
+    return {
+      ok: false,
+      count: 0,
+      error: error && error.message ? String(error.message) : String(error)
+    };
+  }
+  if (typeof rawCount === "number" && isFinite(rawCount) && rawCount >= 0 && Math.floor(rawCount) === rawCount) {
+    return { ok: true, count: rawCount, error: null };
+  }
+  return { ok: false, count: 0, error: "After Effects property group numProperties unavailable" };
+}
+
+function adobepyAfterEffectsReadIdentityField(node, key) {
+  var value;
+  try {
+    value = node ? node[key] : undefined;
+  } catch (error) {
+    return { ok: false, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, value: null };
+  }
+  return { ok: true, value: value };
+}
+
+function adobepyAfterEffectsHasRootNamedGroup(group, seenRefs, seenMatchNames) {
+  if (!group || typeof group.property !== "function") return false;
+  for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
+    var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
+    if (seenMatchNames && Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
+    var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
+    if (!probeRes.ok) return true;
+    var probed = probeRes.group;
+    if (!probed) continue;
+    var duplicate = false;
+    if (seenRefs) {
+      for (var refIndex = 0; refIndex < seenRefs.length; refIndex += 1) {
+        if (seenRefs[refIndex] === probed) {
+          duplicate = true;
+          break;
+        }
+      }
+    }
+    if (duplicate) continue;
+    var pMnRes = adobepyAfterEffectsReadIdentityField(probed, "matchName");
+    var probedMatchName = pMnRes.ok && pMnRes.value ? pMnRes.value : probeName;
+    if (seenMatchNames && Object.prototype.hasOwnProperty.call(seenMatchNames, probedMatchName)) continue;
+    return true;
+  }
+  return false;
+}
+
+function adobepyAfterEffectsSummarizeProbeErrors(probeErrors) {
+  var parts = [];
+  for (var key in probeErrors) {
+    if (!Object.prototype.hasOwnProperty.call(probeErrors, key)) continue;
+    parts.push(key + ": " + probeErrors[key]);
+    if (parts.length >= 4) break;
+  }
+  return parts.join("; ");
+}
+
+function adobepyAfterEffectsProbeNamedRoot(group, probeName) {
+  if (!group || typeof group.property !== "function") {
+    return { ok: true, group: null, error: null };
+  }
+  var child = null;
+  try {
+    child = group.property(probeName);
+  } catch (error) {
+    return {
+      ok: false,
+      group: null,
+      error: error && error.message ? String(error.message) : String(error)
+    };
+  }
+  return { ok: true, group: child || null, error: null };
+}
+
+function adobepyAfterEffectsCollectNamedRootProbes(group, enumItems, seenRefs, seenMatchNames, remainingSlots) {
+  var allCandidates = [];
+  var emitted = [];
+  var probeErrors = {};
+  var localRefs = seenRefs.slice(0);
+  var localMatchNames = {};
+  for (var mk in seenMatchNames) {
+    if (Object.prototype.hasOwnProperty.call(seenMatchNames, mk)) localMatchNames[mk] = true;
+  }
+  var hasReadError = false;
+  var hasIdentityError = false;
+  var hasCollision = false;
+  var budgetTruncated = false;
+
+  if (typeof group.property !== "function") {
+    return {
+      emitted: emitted,
+      allCandidates: allCandidates,
+      budgetTruncated: false,
+      hasReadError: false,
+      hasIdentityError: false,
+      hasCollision: false,
+      probeErrors: probeErrors,
+      allSelectorCounts: adobepyAfterEffectsSelectorCounts(enumItems)
+    };
+  }
+
+  // Phase 1: scan all fixed root named-group candidates for identity & lookup integrity.
+  for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
+    var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
+    if (Object.prototype.hasOwnProperty.call(localMatchNames, probeName)) continue;
+    var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
+    if (!probeRes.ok) {
+      hasReadError = true;
+      probeErrors[probeName] = probeRes.error;
+      continue;
+    }
+    var probed = probeRes.group;
+    if (!probed) continue;
+    var duplicate = false;
+    for (var refIndex = 0; refIndex < localRefs.length; refIndex += 1) {
+      if (localRefs[refIndex] === probed) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
+    var pMnRes = adobepyAfterEffectsReadIdentityField(probed, "matchName");
+    var pNmRes = adobepyAfterEffectsReadIdentityField(probed, "name");
+    var probedMatchName = (pMnRes.ok && pMnRes.value) ? pMnRes.value : probeName;
+    if (Object.prototype.hasOwnProperty.call(localMatchNames, probedMatchName)) continue;
+    localRefs.push(probed);
+    localMatchNames[probedMatchName] = true;
+    var cand = {
+      child: probed,
+      slotIndex: null,
+      fromNamedProbe: true,
+      verifiedNamedSegment: null,
+      matchName: pMnRes.ok ? pMnRes.value : null,
+      name: pNmRes.ok ? pNmRes.value : null
+    };
+    if (!pMnRes.ok || !pNmRes.ok || !pMnRes.value) {
+      hasIdentityError = true;
+      probeErrors[probeName] = "Named root group identity unavailable";
+      allCandidates.push(cand);
+      continue;
+    }
+    var verifyRes = adobepyAfterEffectsProbeNamedRoot(group, pMnRes.value);
+    if (!verifyRes.ok || verifyRes.group !== probed) {
+      hasReadError = true;
+      probeErrors[pMnRes.value] = verifyRes.ok ? "Named root group lookup mismatch" : verifyRes.error;
+      allCandidates.push(cand);
+      continue;
+    }
+    allCandidates.push(cand);
+  }
+
+  // Phase 2: if any candidate failed identity or lookup verification, omit ALL
+  // named-only root groups because resolver lookup cannot guarantee integrity.
+  if (hasReadError || hasIdentityError) {
+    return {
+      emitted: emitted,
+      allCandidates: allCandidates,
+      budgetTruncated: false,
+      hasReadError: hasReadError,
+      hasIdentityError: hasIdentityError,
+      hasCollision: false,
+      probeErrors: probeErrors,
+      allSelectorCounts: null
+    };
+  }
+
+  // Compute bidirectional selector counts across ALL enumerated slots + ALL root candidates.
+  var combined = enumItems.concat(allCandidates);
+  var allSelectorCounts = adobepyAfterEffectsSelectorCounts(combined);
+  var validUncollided = [];
+  for (var cIdx = 0; cIdx < allCandidates.length; cIdx += 1) {
+    var candidate = allCandidates[cIdx];
+    if (allSelectorCounts[candidate.matchName] !== 1) {
+      hasCollision = true;
+      probeErrors[candidate.matchName] = "Ambiguous named root group selector";
+      continue;
+    }
+    candidate.verifiedNamedSegment = candidate.matchName;
+    validUncollided.push(candidate);
+  }
+
+  var remaining = remainingSlots < 0 ? 0 : remainingSlots;
+  for (var vIdx = 0; vIdx < validUncollided.length; vIdx += 1) {
+    if (remaining <= 0) {
+      budgetTruncated = true;
+      break;
+    }
+    emitted.push(validUncollided[vIdx]);
+    remaining -= 1;
+  }
+
+  return {
+    emitted: emitted,
+    allCandidates: allCandidates,
+    budgetTruncated: budgetTruncated,
+    hasReadError: hasReadError,
+    hasIdentityError: hasIdentityError,
+    hasCollision: hasCollision,
+    probeErrors: probeErrors,
+    allSelectorCounts: allSelectorCounts
+  };
+}
+
+function adobepyAfterEffectsCollectChildrenBounded(group, isRootLayer, maxSlots) {
+  var items = [];
+  var allLookupItems = [];
+  var failedSlots = [];
+  var seenRefs = [];
+  var seenMatchNames = {};
+  var probeErrors = {};
+  var hasReadError = false;
+  var hasProbeReadError = false;
+  var hasProbeIdentityError = false;
+  var hasCollision = false;
+  var identitiesIncomplete = false;
+  var enumeratedAll = true;
+  var allSelectorCounts = null;
+  var countRes = adobepyAfterEffectsReadNumProperties(group);
+  if (!countRes.ok) {
+    return {
+      items: items,
+      allLookupItems: allLookupItems,
+      failedSlots: failedSlots,
+      enumeratedAll: false,
+      hasReadError: true,
+      hasProbeReadError: false,
+      hasProbeIdentityError: false,
+      hasCollision: false,
+      identitiesIncomplete: true,
+      declaredCount: 0,
+      countError: countRes.error,
+      probeErrors: probeErrors,
+      probeErrorSummary: "",
+      allSelectorCounts: null
+    };
+  }
+  var count = countRes.count;
+  var budget = maxSlots < 0 ? 0 : maxSlots;
+  var enumLimit = count < budget ? count : budget;
+  if (count > enumLimit) enumeratedAll = false;
+  for (var index = 1; index <= enumLimit; index += 1) {
+    var slot = adobepyAfterEffectsReadSlot(group, index);
+    if (!slot.ok) {
+      failedSlots.push({ slotIndex: index, error: slot.error });
+      hasReadError = true;
+      continue;
+    }
+    var mnRes = adobepyAfterEffectsReadIdentityField(slot.child, "matchName");
+    var nmRes = adobepyAfterEffectsReadIdentityField(slot.child, "name");
+    if (!mnRes.ok || !nmRes.ok) identitiesIncomplete = true;
+    var enumItem = {
+      child: slot.child,
+      slotIndex: index,
+      fromNamedProbe: false,
+      verifiedNamedSegment: null,
+      matchName: mnRes.value,
+      name: nmRes.value
+    };
+    items.push(enumItem);
+    allLookupItems.push(enumItem);
+    seenRefs.push(slot.child);
+    if (mnRes.value) seenMatchNames[mnRes.value] = true;
+  }
+  // Named-only root groups can only be verified and emitted when all declared
+  // enumerated slots were read completely with strict string identities.
+  if (isRootLayer && enumeratedAll && !hasReadError && !identitiesIncomplete) {
+    var probeRes = adobepyAfterEffectsCollectNamedRootProbes(
+      group,
+      items,
+      seenRefs,
+      seenMatchNames,
+      budget - (items.length + failedSlots.length)
+    );
+    items = items.concat(probeRes.emitted);
+    allLookupItems = allLookupItems.concat(probeRes.allCandidates);
+    probeErrors = probeRes.probeErrors;
+    allSelectorCounts = probeRes.allSelectorCounts;
+    if (probeRes.budgetTruncated) enumeratedAll = false;
+    if (probeRes.hasReadError) hasProbeReadError = true;
+    if (probeRes.hasIdentityError) hasProbeIdentityError = true;
+    if (probeRes.hasCollision) hasCollision = true;
+  } else if (isRootLayer && enumeratedAll && (hasReadError || identitiesIncomplete)) {
+    if (adobepyAfterEffectsHasRootNamedGroup(group, seenRefs, seenMatchNames)) {
+      probeErrors.rootNamedGroups = "Skipped named-only root groups because declared root slot identities are incomplete";
+    }
+  }
+  return {
+    items: items,
+    allLookupItems: allLookupItems,
+    failedSlots: failedSlots,
+    enumeratedAll: enumeratedAll,
+    hasReadError: hasReadError,
+    hasProbeReadError: hasProbeReadError,
+    hasProbeIdentityError: hasProbeIdentityError,
+    hasCollision: hasCollision,
+    identitiesIncomplete: identitiesIncomplete,
+    declaredCount: count,
+    countError: null,
+    probeErrors: probeErrors,
+    probeErrorSummary: adobepyAfterEffectsSummarizeProbeErrors(probeErrors),
+    allSelectorCounts: allSelectorCounts
+  };
+}
+
+function adobepyAfterEffectsSelectorCounts(items) {
+  var counts = {};
+  for (var index = 0; index < items.length; index += 1) {
+    var mn = items[index].matchName;
+    var nm = items[index].name;
+    if (mn) {
+      counts[mn] = Object.prototype.hasOwnProperty.call(counts, mn) ? counts[mn] + 1 : 1;
+    }
+    if (nm && nm !== mn) {
+      counts[nm] = Object.prototype.hasOwnProperty.call(counts, nm) ? counts[nm] + 1 : 1;
+    }
+  }
+  return counts;
+}
+
+function adobepyAfterEffectsChildSegment(childInfo, selectorCounts, canProveUnique) {
+  if (childInfo.fromNamedProbe === true) {
+    return childInfo.verifiedNamedSegment;
+  }
+  var mn = childInfo.matchName;
+  if (canProveUnique && selectorCounts && mn && selectorCounts[mn] === 1) {
+    return mn;
+  }
+  return childInfo.slotIndex;
+}
+
+function adobepyAfterEffectsFormatSiblingHint(mn, nm, slotIndex) {
+  if (mn && nm && mn !== nm) return nm + " (" + mn + ")";
+  if (mn) return mn;
+  if (nm) return nm;
+  if (slotIndex !== null && typeof slotIndex !== "undefined") return "#" + slotIndex;
+  return "";
+}
+
+function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
+  if (path === null || typeof path === "undefined") {
+    return { target: layer, isRoot: true, path: [] };
+  }
+  if (!adobepyAfterEffectsIsArray(path)) {
+    throw new Error("After Effects property path must be an array");
+  }
+  var current = layer;
+  var isRoot = true;
+  var resolvedPath = [];
+  for (var index = 0; index < path.length; index += 1) {
+    var segment = path[index];
+    if (!current || typeof current.property !== "function") {
+      throw new Error("After Effects property group unavailable");
+    }
+    var nextNode = null;
+    var nextSeg = null;
+    if (typeof segment === "number" && isFinite(segment) && segment >= 1 && Math.floor(segment) === segment) {
+      var indexedSlot = adobepyAfterEffectsReadSlot(current, segment);
+      if (!indexedSlot.ok) {
+        var idxHints = [];
+        var idxCountRaw = adobepySafeValue(current, "numProperties");
+        var idxCount = (typeof idxCountRaw === "number" && isFinite(idxCountRaw) && idxCountRaw >= 0) ? Math.floor(idxCountRaw) : 0;
+        var hintLimit = idxCount < ADOBEPY_AE_MAX_SIBLING_HINTS ? idxCount : ADOBEPY_AE_MAX_SIBLING_HINTS;
+        for (var hi = 1; hi <= hintLimit; hi += 1) {
+          var hs = adobepyAfterEffectsReadSlot(current, hi);
+          if (!hs.ok) continue;
+          var hMn = adobepyStringOrNull(adobepySafeValue(hs.child, "matchName"));
+          var hNm = adobepyStringOrNull(adobepySafeValue(hs.child, "name"));
+          var hText = adobepyAfterEffectsFormatSiblingHint(hMn, hNm, hi);
+          if (hText) idxHints.push(hText);
+        }
+        if (idxCount > hintLimit) idxHints.push("... (" + (idxCount - hintLimit) + " more)");
+        throw new Error(
+          "After Effects property unavailable: " + String(segment) +
+          (idxHints.length > 0 ? "; available siblings: " + idxHints.join(", ") : "")
+        );
+      }
+      nextNode = indexedSlot.child;
+      // Preserve explicit 1-based index for O(1) lookup and guaranteed uniqueness.
+      nextSeg = segment;
+    } else if (typeof segment === "string" && segment.length > 0) {
+      var indexedGroup = typeof PropertyType !== "undefined" &&
+        typeof PropertyType.INDEXED_GROUP !== "undefined" &&
+        adobepySafeValue(current, "propertyType") === PropertyType.INDEXED_GROUP;
+      var countRes = adobepyAfterEffectsReadNumProperties(current);
+      if (!countRes.ok) {
+        throw new Error(countRes.error);
+      }
+      var count = countRes.count;
+      if (count > ADOBEPY_AE_MAX_PATH_SCAN) {
+        throw new Error(
+          "After Effects property group exceeds bounded string lookup limit (" +
+          ADOBEPY_AE_MAX_PATH_SCAN + "); use an explicit 1-based index"
+        );
+      }
+      var collected = adobepyAfterEffectsCollectChildrenBounded(current, isRoot, ADOBEPY_AE_MAX_PATH_SCAN + ADOBEPY_AE_ROOT_NAMED_GROUPS.length);
+      if (collected.countError) {
+        throw new Error(collected.countError);
+      }
+      var lookupItems = collected.allLookupItems;
+      var foundInfo = null;
+      var hints = [];
+      for (var sIndex = 0; sIndex < lookupItems.length; sIndex += 1) {
+        var info = lookupItems[sIndex];
+        if (hints.length < ADOBEPY_AE_MAX_SIBLING_HINTS) {
+          var hint = adobepyAfterEffectsFormatSiblingHint(info.matchName, info.name, info.slotIndex);
+          if (hint) hints.push(hint);
+        }
+        if (info.matchName === segment || info.name === segment) {
+          if (foundInfo) {
+            throw new Error("Ambiguous After Effects property: " + segment + "; use an explicit index");
+          }
+          foundInfo = info;
+        }
+      }
+      if (foundInfo) {
+        if (collected.failedSlots.length > 0) {
+          throw new Error(
+            "After Effects property group child unavailable: " +
+            collected.failedSlots[0].slotIndex + "; use an explicit index"
+          );
+        }
+        if (collected.identitiesIncomplete || collected.hasProbeIdentityError) {
+          throw new Error(
+            "After Effects property identity unavailable during lookup: " +
+            segment + (collected.probeErrorSummary ? " (" + collected.probeErrorSummary + ")" : "") +
+            "; use an explicit index"
+          );
+        }
+        if (collected.hasProbeReadError) {
+          throw new Error(
+            "After Effects named root group validation failed (" +
+            (collected.probeErrorSummary || "lookup mismatch") +
+            "); use an explicit index"
+          );
+        }
+        var selectorCounts = collected.allSelectorCounts || adobepyAfterEffectsSelectorCounts(lookupItems);
+        var canProveUnique = collected.enumeratedAll && !collected.hasReadError &&
+          !collected.identitiesIncomplete && !collected.hasProbeReadError && !collected.hasProbeIdentityError;
+        if (foundInfo.fromNamedProbe) {
+          if (!foundInfo.verifiedNamedSegment) {
+            throw new Error(
+              "Ambiguous After Effects named root group canonical path: " +
+              String(foundInfo.matchName || segment) +
+              (collected.probeErrorSummary ? " (" + collected.probeErrorSummary + ")" : "")
+            );
+          }
+          nextNode = foundInfo.child;
+          nextSeg = foundInfo.verifiedNamedSegment;
+        } else {
+          nextNode = foundInfo.child;
+          nextSeg = adobepyAfterEffectsChildSegment(foundInfo, selectorCounts, canProveUnique);
+        }
+      } else if (!indexedGroup && !collected.hasReadError && !collected.hasProbeReadError &&
+                 !collected.identitiesIncomplete && !collected.hasProbeIdentityError && collected.enumeratedAll) {
+        var fallbackProbe = adobepyAfterEffectsProbeNamedRoot(current, segment);
+        if (!fallbackProbe.ok) {
+          throw new Error(
+            "After Effects named root group validation failed (" + fallbackProbe.error +
+            "); use an explicit index"
+          );
+        }
+        var named = fallbackProbe.group;
+        if (named) {
+          var namedMn = adobepyAfterEffectsReadIdentityField(named, "matchName");
+          var namedNm = adobepyAfterEffectsReadIdentityField(named, "name");
+          if (namedMn.ok && namedNm.ok && (namedMn.value === segment || namedNm.value === segment)) {
+            nextNode = named;
+            nextSeg = namedMn.value || segment;
+          }
+        }
+      }
+      if (!nextNode) {
+        if (lookupItems.length > ADOBEPY_AE_MAX_SIBLING_HINTS) {
+          hints.push("... (" + (lookupItems.length - ADOBEPY_AE_MAX_SIBLING_HINTS) + " more)");
+        }
+        var failureNote = "";
+        if (collected.failedSlots.length > 0) {
+          failureNote = "; slot " + collected.failedSlots[0].slotIndex + " unreadable";
+        } else if (collected.probeErrorSummary) {
+          failureNote = "; " + collected.probeErrorSummary;
+        }
+        throw new Error(
+          "After Effects property unavailable: " + String(segment) +
+          failureNote +
+          (hints.length > 0 ? "; available siblings: " + hints.join(", ") : "")
+        );
+      }
+    } else {
+      throw new Error("Invalid After Effects property path segment");
+    }
+    resolvedPath.push(nextSeg);
+    current = nextNode;
+    isRoot = false;
+  }
+  return { target: current, isRoot: isRoot, path: resolvedPath };
+}
+
+function adobepyAfterEffectsBuildNodeMetadata(node, nodePath, fallbackIndex, options, errors) {
+  var nameRaw = adobepyAfterEffectsReadField(node, "name", errors);
+  var matchNameRaw = adobepyAfterEffectsReadField(node, "matchName", errors);
+  var propIndexRaw = adobepyAfterEffectsReadField(node, "propertyIndex", errors);
+  var propertyType = adobepyAfterEffectsPropertyTypeName(node, errors);
+  var elidedRaw = adobepyAfterEffectsReadField(node, "elided", errors);
+  var activeRaw = adobepyAfterEffectsReadField(node, "active", errors);
+  var enabledRaw = adobepyAfterEffectsReadField(node, "enabled", errors);
+  var canSetEnabledRaw = adobepyAfterEffectsReadField(node, "canSetEnabled", errors);
+  var isModifiedRaw = adobepyAfterEffectsReadField(node, "isModified", errors);
+  var propIndex = adobepyNumberOrNull(propIndexRaw);
+  if (propIndex === null && fallbackIndex !== null && fallbackIndex >= 1) propIndex = fallbackIndex;
+  return {
+    name: typeof nameRaw === "string" ? nameRaw : (nameRaw !== null && typeof nameRaw !== "undefined" ? String(nameRaw) : ""),
+    matchName: typeof matchNameRaw === "string" ? matchNameRaw : (matchNameRaw !== null && typeof matchNameRaw !== "undefined" ? String(matchNameRaw) : ""),
+    propertyIndex: propIndex,
+    propertyType: propertyType,
+    path: nodePath,
+    elided: adobepyBooleanOrNull(elidedRaw),
+    active: adobepyBooleanOrNull(activeRaw),
+    enabled: adobepyBooleanOrNull(enabledRaw),
+    canSetEnabled: adobepyBooleanOrNull(canSetEnabledRaw),
+    isModified: adobepyBooleanOrNull(isModifiedRaw)
+  };
+}
+
+function adobepyAfterEffectsIsHiddenNode(base, valueType) {
+  if (base.elided === true) return false;
+  if (base.propertyType === "PROPERTY" && valueType === "NO_VALUE") return true;
+  if (base.active === false && base.canSetEnabled !== true) return true;
+  return false;
+}
+
+function adobepyAfterEffectsLeafValue(node, valueType, options, errors) {
+  if (!options.includeValues || valueType === "NO_VALUE" || valueType === "UNKNOWN") {
+    return { hasValue: false, value: null, valueAtTime: null };
+  }
+  var sampleTime = options.time;
+  var read = null;
+  try {
+    if (sampleTime !== null) {
+      if (typeof node.valueAtTime !== "function") {
+        throw new Error("Property does not support time-based value reads");
+      }
+      read = node.valueAtTime(sampleTime, false);
+    } else {
+      read = node.value;
+    }
+  } catch (error) {
+    errors.value = error && error.message ? String(error.message) : String(error);
+    return { hasValue: true, value: null, valueAtTime: sampleTime };
+  }
+  if (typeof read === "number") {
+    if (!isFinite(read)) {
+      errors.value = "Property value is not a finite number";
+      return { hasValue: true, value: null, valueAtTime: sampleTime };
+    }
+    return { hasValue: true, value: read, valueAtTime: sampleTime };
+  }
+  if (typeof read === "boolean" || typeof read === "string" || read === null || typeof read === "undefined") {
+    return { hasValue: true, value: read === undefined ? null : read, valueAtTime: sampleTime };
+  }
+  if (adobepyAfterEffectsIsArray(read)) {
+    var values = [];
+    for (var index = 0; index < read.length; index += 1) {
+      var item = read[index];
+      if (typeof item === "number") {
+        if (!isFinite(item)) {
+          errors.value = "Property value is not a finite number";
+          return { hasValue: true, value: null, valueAtTime: sampleTime };
+        }
+        values.push(item);
+      } else if (typeof item === "boolean" || typeof item === "string" || item === null || typeof item === "undefined") {
+        values.push(item === undefined ? null : item);
+      } else {
+        values.push(null);
+        errors.value = "Unsupported After Effects property value element";
+        return { hasValue: true, value: values, valueAtTime: sampleTime };
+      }
+    }
+    return { hasValue: true, value: values, valueAtTime: sampleTime };
+  }
+  errors.value = "Unsupported After Effects property value type";
+  return { hasValue: true, value: null, valueAtTime: sampleTime };
+}
+
+function adobepyAfterEffectsSerializeLeaf(node, base, options, errors, state) {
+  var valueType = adobepyAfterEffectsAllPropertyValueType(node, errors);
+  var valueInfo = adobepyAfterEffectsLeafValue(node, valueType, options, errors);
+  var numKeysRaw = adobepyAfterEffectsReadField(node, "numKeys", errors);
+  var canVaryRaw = adobepyAfterEffectsReadField(node, "canVaryOverTime", errors);
+  var isVaryingRaw = adobepyAfterEffectsReadField(node, "isTimeVarying", errors);
+  var unitsRaw = adobepyAfterEffectsReadField(node, "unitsText", errors);
+  var hasMinRaw = adobepyAfterEffectsReadField(node, "hasMin", errors);
+  var hasMaxRaw = adobepyAfterEffectsReadField(node, "hasMax", errors);
+  var hasMin = adobepyBooleanOrNull(hasMinRaw);
+  var hasMax = adobepyBooleanOrNull(hasMaxRaw);
+  var minValue = null;
+  var maxValue = null;
+  if (hasMin === true) {
+    minValue = adobepyNumberOrNull(adobepyAfterEffectsReadField(node, "minValue", errors));
+  }
+  if (hasMax === true) {
+    maxValue = adobepyNumberOrNull(adobepyAfterEffectsReadField(node, "maxValue", errors));
+  }
+  var isDropdownRaw = adobepyAfterEffectsReadField(node, "isDropdownEffect", errors);
+  var isSepLeaderRaw = adobepyAfterEffectsReadField(node, "isSeparationLeader", errors);
+  var isSepFollowerRaw = adobepyAfterEffectsReadField(node, "isSeparationFollower", errors);
+  var isSepLeader = adobepyBooleanOrNull(isSepLeaderRaw);
+  var isSepFollower = adobepyBooleanOrNull(isSepFollowerRaw);
+  var dimensionsSeparated = null;
+  if (isSepLeader === true) {
+    dimensionsSeparated = adobepyBooleanOrNull(adobepyAfterEffectsReadField(node, "dimensionsSeparated", errors));
+  }
+  var separationDimension = null;
+  if (isSepFollower === true) {
+    separationDimension = adobepyNumberOrNull(adobepyAfterEffectsReadField(node, "separationDimension", errors));
+  }
+  var exprEnabledForFilter = false;
+  var canSetExpr = null;
+  var exprEnabled = false;
+  var exprText = "";
+  var exprError = "";
+  if (options.includeExpressions || options.onlyAnimated) {
+    var canSetExprRaw = adobepyAfterEffectsReadField(node, "canSetExpression", errors);
+    canSetExpr = adobepyBooleanOrNull(canSetExprRaw);
+    if (canSetExpr === true) {
+      var exprEnabledRaw = adobepyAfterEffectsReadField(node, "expressionEnabled", errors);
+      exprEnabled = exprEnabledRaw === true;
+      exprEnabledForFilter = exprEnabled;
+      if (options.includeExpressions) {
+        var exprRaw = adobepyAfterEffectsReadField(node, "expression", errors);
+        var exprErrRaw = adobepyAfterEffectsReadField(node, "expressionError", errors);
+        exprText = typeof exprRaw === "string" ? exprRaw : (exprRaw !== null && typeof exprRaw !== "undefined" ? String(exprRaw) : "");
+        exprError = typeof exprErrRaw === "string" ? exprErrRaw : (exprErrRaw !== null && typeof exprErrRaw !== "undefined" ? String(exprErrRaw) : "");
+      }
+    }
+  }
+  var out = {
+    name: base.name,
+    matchName: base.matchName,
+    propertyIndex: base.propertyIndex,
+    propertyType: base.propertyType,
+    path: base.path,
+    elided: base.elided,
+    active: base.active,
+    enabled: base.enabled,
+    canSetEnabled: base.canSetEnabled,
+    isModified: base.isModified,
+    valueType: valueType,
+    numKeys: adobepyNumberOrNull(numKeysRaw),
+    canVaryOverTime: adobepyBooleanOrNull(canVaryRaw),
+    isTimeVarying: adobepyBooleanOrNull(isVaryingRaw),
+    unitsText: adobepyStringOrNull(unitsRaw),
+    hasMin: hasMin,
+    minValue: minValue,
+    hasMax: hasMax,
+    maxValue: maxValue,
+    isDropdownEffect: adobepyBooleanOrNull(isDropdownRaw),
+    isSeparationLeader: isSepLeader,
+    isSeparationFollower: isSepFollower,
+    dimensionsSeparated: dimensionsSeparated,
+    separationDimension: separationDimension
+  };
+  if (options.includeExpressions) {
+    out.canSetExpression = canSetExpr;
+    out.expressionEnabled = exprEnabled;
+    out.expression = exprText;
+    out.expressionError = exprError;
+  }
+  if (valueInfo.hasValue) {
+    out.value = valueInfo.value;
+    out.valueAtTime = valueInfo.valueAtTime;
+  }
+  // Animation state is uncertain when numKeys or isTimeVarying could not be read;
+  // never let onlyAnimated silently drop the leaf and its diagnostics.
+  var animationUnknown = Object.prototype.hasOwnProperty.call(errors, "numKeys") ||
+    Object.prototype.hasOwnProperty.call(errors, "isTimeVarying");
+  if (adobepyAfterEffectsHasOwnKeys(errors)) {
+    out.metadataErrors = errors;
+  }
+  if (animationUnknown) state.hitReadError = true;
+  return {
+    node: out,
+    valueType: valueType,
+    isAnimated: (out.numKeys !== null && out.numKeys > 0) || out.isTimeVarying === true || exprEnabledForFilter,
+    animationUnknown: animationUnknown
+  };
+}
+
+function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer, options, state, parentErrors) {
+  var hasVisible = false;
+  var countRes = adobepyAfterEffectsReadNumProperties(group);
+  if (!countRes.ok) {
+    if (parentErrors && !Object.prototype.hasOwnProperty.call(parentErrors, "numProperties")) {
+      parentErrors.numProperties = countRes.error;
+    }
+    state.hitReadError = true;
+    return true;
+  }
+  var count = countRes.count;
+  if (options.includeHidden && count > 0) {
+    if (!isRootLayer) return true;
+    // Root layers must still validate named-only root probes below.
+    hasVisible = true;
+  }
+  if (count === 0 && !isRootLayer) {
+    return false;
+  }
+  var seenRefs = [];
+  var seenMatchNames = {};
+  for (var index = 1; index <= count; index += 1) {
+    if (state.probeCount >= state.probeLimit) {
+      state.hitMaxNodes = true;
+      return hasVisible;
+    }
+    state.probeCount += 1;
+    var slot = adobepyAfterEffectsReadSlot(group, index);
+    if (!slot.ok) {
+      if (parentErrors) {
+        parentErrors["slot:" + index] = slot.error;
+      }
+      state.hitReadError = true;
+      return true;
+    }
+    if (hasVisible) {
+      seenRefs.push(slot.child);
+      continue;
+    }
+    var tmpErrors = {};
+    var tmpBase = adobepyAfterEffectsBuildNodeMetadata(slot.child, [], index, options, tmpErrors);
+    var valueType = tmpBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(slot.child, tmpErrors) : null;
+    if (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(tmpBase, valueType)) {
+      hasVisible = true;
+      if (!isRootLayer) return true;
+    }
+    seenRefs.push(slot.child);
+    if (tmpBase.matchName) seenMatchNames[tmpBase.matchName] = true;
+  }
+  if (isRootLayer && typeof group.property === "function") {
+    // Named-only root probes are validated once here, including when a declared
+    // slot already proved visibility, so throwing lookups are never mistaken for
+    // a normal maxDepth truncation and maxNodes is never double-charged.
+    for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
+      var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
+      if (Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
+      if (state.probeCount >= state.probeLimit) {
+        state.hitMaxNodes = true;
+        return hasVisible;
+      }
+      state.probeCount += 1;
+      var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
+      if (!probeRes.ok) {
+        state.hitReadError = true;
+        if (parentErrors) parentErrors["namedGroup:" + probeName] = probeRes.error;
+        return true;
+      }
+      var probed = probeRes.group;
+      if (!probed) continue;
+      var duplicate = false;
+      for (var refIndex = 0; refIndex < seenRefs.length; refIndex += 1) {
+        if (seenRefs[refIndex] === probed) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) continue;
+      seenRefs.push(probed);
+      if (hasVisible) continue;
+      var pErrors = {};
+      var pBase = adobepyAfterEffectsBuildNodeMetadata(probed, [], null, options, pErrors);
+      var pMatchName = pBase.matchName || probeName;
+      if (Object.prototype.hasOwnProperty.call(seenMatchNames, pMatchName)) continue;
+      var pValueType = pBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(probed, pErrors) : null;
+      if (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(pBase, pValueType)) {
+        hasVisible = true;
+      }
+      seenMatchNames[pMatchName] = true;
+    }
+  }
+  return hasVisible;
+}
+
+function adobepyAfterEffectsVisitChild(child, childPath, slotIndex, depth, options, state, result) {
+  var errors = {};
+  var base = adobepyAfterEffectsBuildNodeMetadata(child, childPath, slotIndex, options, errors);
+  if (base.propertyType === "PROPERTY") {
+    var leaf = adobepyAfterEffectsSerializeLeaf(child, base, options, errors, state);
+    if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, leaf.valueType)) {
+      return;
+    }
+    if (options.onlyAnimated && !leaf.isAnimated && !leaf.animationUnknown) {
+      return;
+    }
+    state.returnedCount += 1;
+    result.children.push(leaf.node);
+    return;
+  }
+  if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, null)) {
+    return;
+  }
+  var numPropsRes = adobepyAfterEffectsReadNumProperties(child);
+  var numProps = numPropsRes.ok ? numPropsRes.count : null;
+  if (!numPropsRes.ok) {
+    errors.numProperties = numPropsRes.error;
+  }
+  var groupNode = {
+    name: base.name,
+    matchName: base.matchName,
+    propertyIndex: base.propertyIndex,
+    propertyType: base.propertyType,
+    path: base.path,
+    elided: base.elided,
+    active: base.active,
+    enabled: base.enabled,
+    canSetEnabled: base.canSetEnabled,
+    isModified: base.isModified,
+    numProperties: numProps,
+    children: [],
+    childrenTruncated: false
+  };
+  if (!numPropsRes.ok) {
+    groupNode.childrenTruncated = true;
+    state.hitReadError = true;
+  } else if (depth >= options.maxDepth) {
+    state.probeLimit = state.slotReadLimit - state.slotReads;
+    if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(child, false, options, state, errors)) {
+      groupNode.childrenTruncated = true;
+      if (!state.hitReadError) state.hitMaxDepth = true;
+    }
+  } else {
+    var sub = adobepyAfterEffectsWalkChildren(child, false, childPath, depth + 1, options, state, errors);
+    groupNode.children = sub.children;
+    groupNode.childrenTruncated = sub.truncated;
+  }
+  if (adobepyAfterEffectsHasOwnKeys(errors)) {
+    groupNode.metadataErrors = errors;
+  }
+  if (options.onlyAnimated && groupNode.children.length === 0 && !groupNode.childrenTruncated) {
+    return;
+  }
+  state.returnedCount += 1;
+  result.children.push(groupNode);
+}
+
+// Budget accounting:
+// - state.slotReads <= options.maxNodes across the entire tree (reserved BEFORE reading slots so recursion cannot double-spend).
+// - state.probeCount shares the same tree-wide allowance with state.slotReads for depth-limit visibility checks.
+// - Fixed root named-group probes check at most ADOBEPY_AE_ROOT_NAMED_GROUPS.length constants.
+// - Start path resolution uses O(1) indexed lookup or a single scan bounded by ADOBEPY_AE_MAX_PATH_SCAN (2000).
+function adobepyAfterEffectsWalkChildren(group, isRootLayer, basePath, depth, options, state, parentErrors) {
+  var result = { children: [], truncated: false };
+  var countRes = adobepyAfterEffectsReadNumProperties(group);
+  if (!countRes.ok) {
+    if (parentErrors && !Object.prototype.hasOwnProperty.call(parentErrors, "numProperties")) {
+      parentErrors.numProperties = countRes.error;
+    }
+    state.hitReadError = true;
+    result.truncated = true;
+    return result;
+  }
+  var count = countRes.count;
+  var remainingNodes = options.maxNodes - state.visitedCount;
+  var remainingReads = state.slotReadLimit - state.slotReads;
+  if (remainingNodes <= 0 || remainingReads <= 0) {
+    if (count > 0 || (isRootLayer && adobepyAfterEffectsHasRootNamedGroup(group, null, null))) {
+      state.hitMaxNodes = true;
+      result.truncated = true;
+    }
+    return result;
+  }
+  // Mode 1: all declared slots fit within remaining tree budgets — reserve them up front
+  // so uniqueness can be proven without any child recursion double-spending those reads.
+  if (count <= remainingNodes && count <= remainingReads) {
+    state.slotReads += count;
+    var items = [];
+    var failedSlots = [];
+    var seenRefs = [];
+    var seenMatchNames = {};
+    var hasReadError = false;
+    var hasProbeReadError = false;
+    var hasProbeIdentityError = false;
+    var identitiesIncomplete = false;
+    var budgetTruncated = false;
+    var selectorCounts = null;
+    for (var sIdx = 1; sIdx <= count; sIdx += 1) {
+      var slot = adobepyAfterEffectsReadSlot(group, sIdx);
+      if (!slot.ok) {
+        failedSlots.push({ slotIndex: sIdx, error: slot.error });
+        hasReadError = true;
+        continue;
+      }
+      var mnRes = adobepyAfterEffectsReadIdentityField(slot.child, "matchName");
+      var nmRes = adobepyAfterEffectsReadIdentityField(slot.child, "name");
+      if (!mnRes.ok || !nmRes.ok) identitiesIncomplete = true;
+      items.push({
+        child: slot.child,
+        slotIndex: sIdx,
+        fromNamedProbe: false,
+        verifiedNamedSegment: null,
+        matchName: mnRes.value,
+        name: nmRes.value
+      });
+      seenRefs.push(slot.child);
+      if (mnRes.value) seenMatchNames[mnRes.value] = true;
+    }
+    if (isRootLayer && !hasReadError && !identitiesIncomplete) {
+      var probeRes = adobepyAfterEffectsCollectNamedRootProbes(
+        group,
+        items,
+        seenRefs,
+        seenMatchNames,
+        remainingNodes - count
+      );
+      items = items.concat(probeRes.emitted);
+      selectorCounts = probeRes.allSelectorCounts;
+      if (probeRes.budgetTruncated) budgetTruncated = true;
+      if (probeRes.hasReadError) hasProbeReadError = true;
+      if (probeRes.hasIdentityError) hasProbeIdentityError = true;
+      if (probeRes.hasReadError || probeRes.hasIdentityError || probeRes.hasCollision) {
+        state.hitReadError = true;
+        result.truncated = true;
+        if (parentErrors) {
+          for (var pKey in probeRes.probeErrors) {
+            if (Object.prototype.hasOwnProperty.call(probeRes.probeErrors, pKey)) {
+              parentErrors["namedGroup:" + pKey] = probeRes.probeErrors[pKey];
+            }
+          }
+        }
+      }
+    } else if (isRootLayer && (hasReadError || identitiesIncomplete)) {
+      if (adobepyAfterEffectsHasRootNamedGroup(group, seenRefs, seenMatchNames)) {
+        state.hitReadError = true;
+        result.truncated = true;
+        if (parentErrors) {
+          parentErrors.rootNamedGroups = "Skipped named-only root groups because declared root slot identities are incomplete";
+        }
+      }
+    }
+    if (failedSlots.length > 0) {
+      state.hitReadError = true;
+      result.truncated = true;
+      for (var fIndex = 0; fIndex < failedSlots.length; fIndex += 1) {
+        var fail = failedSlots[fIndex];
+        state.visitedCount += 1;
+        if (parentErrors) {
+          parentErrors["slot:" + fail.slotIndex] = fail.error;
+        }
+      }
+    }
+    if (budgetTruncated) {
+      state.hitMaxNodes = true;
+      result.truncated = true;
+    }
+    var canProveUnique = !budgetTruncated && !hasReadError && !identitiesIncomplete &&
+      !hasProbeReadError && !hasProbeIdentityError;
+    if (canProveUnique && !selectorCounts) {
+      selectorCounts = adobepyAfterEffectsSelectorCounts(items);
+    }
+    for (var index = 0; index < items.length; index += 1) {
+      if (state.visitedCount >= options.maxNodes) {
+        state.hitMaxNodes = true;
+        result.truncated = true;
+        break;
+      }
+      state.visitedCount += 1;
+      var childInfo = items[index];
+      var childSeg = adobepyAfterEffectsChildSegment(childInfo, selectorCounts, canProveUnique);
+      var childPath = basePath.slice(0);
+      childPath.push(childSeg);
+      adobepyAfterEffectsVisitChild(childInfo.child, childPath, childInfo.slotIndex, depth, options, state, result);
+    }
+    return result;
+  }
+  // Mode 2: wide group exceeds remaining budget — stream slots on demand with verified
+  // 1-based integer indices so total property(index) reads never exceed options.maxNodes.
+  for (var wIndex = 1; wIndex <= count; wIndex += 1) {
+    if (state.visitedCount >= options.maxNodes || state.slotReads >= state.slotReadLimit) {
+      state.hitMaxNodes = true;
+      result.truncated = true;
+      break;
+    }
+    state.slotReads += 1;
+    state.visitedCount += 1;
+    var wSlot = adobepyAfterEffectsReadSlot(group, wIndex);
+    if (!wSlot.ok) {
+      state.hitReadError = true;
+      result.truncated = true;
+      if (parentErrors) {
+        parentErrors["slot:" + wIndex] = wSlot.error;
+      }
+      continue;
+    }
+    var wPath = basePath.slice(0);
+    wPath.push(wIndex);
+    adobepyAfterEffectsVisitChild(wSlot.child, wPath, wIndex, depth, options, state, result);
+  }
+  return result;
+}
+
+function adobepyAfterEffectsTruncatedReason(state) {
+  var reasons = [];
+  if (state.hitMaxDepth) reasons.push("maxDepth");
+  if (state.hitMaxNodes) reasons.push("maxNodes");
+  if (state.hitReadError) reasons.push("readError");
+  return reasons.length > 0 ? reasons.join(",") : null;
+}
+
+function adobepyAfterEffectsListProperties(project, args) {
+  var target = adobepyAfterEffectsPropertyTarget(project, args[0], args[1], false);
+  var options = adobepyAfterEffectsParseListPropertiesOptions(args[3]);
+  var resolved = adobepyAfterEffectsResolveDiscoveryPath(target.layer, args[2]);
+  var state = {
+    visitedCount: 0,
+    returnedCount: 0,
+    slotReads: 0,
+    slotReadLimit: options.maxNodes,
+    probeCount: 0,
+    probeLimit: 0,
+    hitMaxNodes: false,
+    hitMaxDepth: false,
+    hitReadError: false
+  };
+  var rootErrors = {};
+  var rootBase = adobepyAfterEffectsBuildNodeMetadata(resolved.target, resolved.path, null, options, rootErrors);
+  var properties = [];
+  var rootSummary = null;
+  if (!resolved.isRoot && rootBase.propertyType === "PROPERTY") {
+    state.visitedCount = 1;
+    var rootLeaf = adobepyAfterEffectsSerializeLeaf(resolved.target, rootBase, options, rootErrors);
+    rootSummary = rootLeaf.node;
+    var includeRoot = (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(rootBase, rootLeaf.valueType)) &&
+      (!options.onlyAnimated || rootLeaf.isAnimated);
+    if (includeRoot) {
+      state.returnedCount = 1;
+      properties = [rootLeaf.node];
+    }
+  } else {
+    var rootCountRes = adobepyAfterEffectsReadNumProperties(resolved.target);
+    var rootNumProps = rootCountRes.ok ? rootCountRes.count : null;
+    if (!rootCountRes.ok) {
+      rootErrors.numProperties = rootCountRes.error;
+    }
+    rootSummary = {
+      name: rootBase.name,
+      matchName: rootBase.matchName,
+      propertyIndex: rootBase.propertyIndex,
+      propertyType: resolved.isRoot ? "LAYER" : rootBase.propertyType,
+      path: resolved.path,
+      elided: rootBase.elided,
+      active: rootBase.active,
+      enabled: rootBase.enabled,
+      canSetEnabled: rootBase.canSetEnabled,
+      isModified: rootBase.isModified,
+      numProperties: rootNumProps,
+      childrenTruncated: false
+    };
+    if (!rootCountRes.ok) {
+      rootSummary.childrenTruncated = true;
+      state.hitReadError = true;
+    } else if (options.maxDepth === 0) {
+      state.probeLimit = state.slotReadLimit - state.slotReads;
+      if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(resolved.target, resolved.isRoot, options, state, rootErrors)) {
+        rootSummary.childrenTruncated = true;
+        if (!state.hitReadError) state.hitMaxDepth = true;
+      }
+    } else {
+      var walked = adobepyAfterEffectsWalkChildren(resolved.target, resolved.isRoot, resolved.path, 1, options, state, rootErrors);
+      properties = walked.children;
+      rootSummary.childrenTruncated = walked.truncated;
+    }
+    if (adobepyAfterEffectsHasOwnKeys(rootErrors)) {
+      rootSummary.metadataErrors = rootErrors;
+    }
+  }
+  return {
+    compId: adobepySafeValue(target.comp, "id"),
+    layerId: adobepySafeValue(target.layer, "id"),
+    rootPath: resolved.path,
+    root: rootSummary,
+    properties: properties,
+    maxDepth: options.maxDepth,
+    maxNodes: options.maxNodes,
+    visitedCount: state.visitedCount,
+    returnedCount: state.returnedCount,
+    truncated: state.hitMaxNodes || state.hitMaxDepth || state.hitReadError,
+    truncatedReason: adobepyAfterEffectsTruncatedReason(state)
   };
 }
 

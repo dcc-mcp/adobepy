@@ -300,6 +300,10 @@
           "url": "https://ae-scripting.docsforadobe.dev/layer/textlayer/"
         },
         {
+          "name": "After Effects PropertyBase object",
+          "url": "https://ae-scripting.docsforadobe.dev/property/propertybase/"
+        },
+        {
           "name": "After Effects Property object",
           "url": "https://ae-scripting.docsforadobe.dev/property/property/"
         },
@@ -374,7 +378,7 @@
           "name": "Layers, masks, effects, and text",
           "level": "mvp",
           "trackedBy": 19,
-          "docRefs": ["After Effects Layer object", "After Effects AVLayer object", "After Effects TextLayer object", "After Effects Property object", "After Effects PropertyGroup object", "After Effects TextDocument object"],
+          "docRefs": ["After Effects Layer object", "After Effects AVLayer object", "After Effects TextLayer object", "After Effects PropertyBase object", "After Effects Property object", "After Effects PropertyGroup object", "After Effects TextDocument object"],
           "irNamespaces": ["layer", "mask", "effect", "text"],
           "facadeObjects": ["LayerProxy", "MaskProxy", "EffectProxy", "SourceTextProxy"]
         },

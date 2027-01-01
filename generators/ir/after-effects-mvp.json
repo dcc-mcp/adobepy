@@ -6,7 +6,8 @@
       "name": "app",
       "methods": [
         {"name": "getVersion", "returns": "str"},
-          {"name": "getFonts", "returns": "dict[str, Any]"},
+        {"name": "getFonts", "returns": "dict[str, Any]"},
+        {"name": "getEffects", "returns": "dict[str, Any]"},
         {"name": "openProject", "returns": "Project", "mutates": true}
       ],
       "properties": [
@@ -55,6 +56,7 @@
         {"name": "updateLayer", "returns": "Layer", "mutatesState": true},
         {"name": "duplicate", "returns": "Layer", "mutatesState": true},
         {"name": "remove", "returns": "bool", "mutatesState": true},
+        {"name": "listProperties", "returns": "dict[str, Any]"},
         {"name": "getProperty", "returns": "dict[str, Any]"},
         {"name": "setProperty", "returns": "dict[str, Any]", "mutatesState": true},
         {"name": "getExpression", "returns": "dict[str, Any]"},
@@ -307,6 +309,7 @@
       ],
       "methods": [
         {"name": "getEffect", "returns": "Effect | None"},
+        {"name": "listProperties", "returns": "dict[str, Any]", "source": "layer.listProperties"},
         {"name": "getProperty", "returns": "dict[str, Any]", "source": "layer.getProperty"},
         {"name": "setProperty", "returns": "dict[str, Any]", "source": "layer.setProperty"},
         {"name": "getExpression", "returns": "dict[str, Any]", "source": "layer.getExpression"},

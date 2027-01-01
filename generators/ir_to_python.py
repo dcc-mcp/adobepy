@@ -387,6 +387,11 @@ def facade_manifest_from_ir(contract: HostIr) -> dict[str, Any]:
         for prop in app.properties:
             add_property(class_name, prop.name, prop.type, source=prop.source)
             add_property(app_class_name, prop.name, prop.type, source=prop.source)
+        for method in app.methods:
+            if method.name == "getEffects":
+                app_method = FacadeMethodIr(name=method.name, returns=method.returns, source=f"app.{method.name}")
+                add_method(class_name, app_method)
+                add_method(app_class_name, app_method)
     if contract.method("action", "batchPlay"):
         action_method = FacadeMethodIr(name="batchPlay", returns="Any", source="action.batchPlay")
         add_method(class_name, action_method)
@@ -445,6 +450,9 @@ def render_pyi(contract: HostIr) -> str:
     if app:
         for prop in app.properties:
             lines.extend(render_property_with_aliases(prop.name, prop.type, indent="    "))
+        for method in app.methods:
+            if method.name == "getEffects":
+                lines.extend(render_method_with_aliases(method.name, method.returns, indent="    "))
     if contract.method("action", "batchPlay"):
         lines.append("    def batch_play(self, descriptors: list[dict[str, Any]], options: dict[str, Any] | None = ..., **kwargs: Any) -> Any: ...")
         lines.append("    def batchPlay(self, descriptors: list[dict[str, Any]], options: dict[str, Any] | None = ..., **kwargs: Any) -> Any: ...")
