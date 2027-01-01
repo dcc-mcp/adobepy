@@ -1771,7 +1771,9 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
   }
   var beforeCount = 0;
   var existingTimes = [];
+  var existingRoving = [];
   var plannedTimes = [];
+  var plannedSlots = [];
   var hasRovingKey = false;
   if (isProtected) {
     if (typeof property.keyTime !== "function") {
@@ -1783,21 +1785,33 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
     beforeCount = adobepyAfterEffectsRequireKeyCount(property);
     for (index = 1; index <= beforeCount; index += 1) {
       existingTimes.push(adobepyAfterEffectsRequireKeyTime(property, index));
+      var slotIsRoving = Boolean(
+        property.isSpatial &&
+        typeof property.keyRoving === "function" &&
+        property.keyRoving(index)
+      );
+      existingRoving.push(slotIsRoving);
+      if (slotIsRoving) hasRovingKey = true;
     }
-    plannedTimes = existingTimes.slice(0);
+    for (index = 0; index < existingTimes.length; index += 1) {
+      plannedSlots.push({ time: existingTimes[index], isRoving: existingRoving[index] });
+    }
     for (index = 0; index < plans.length; index += 1) {
       if (!plans[index].hasValue) continue;
       var pt = plans[index].time;
       var alreadyPlanned = false;
-      for (var pti = 0; pti < plannedTimes.length; pti += 1) {
-        if (Math.abs(plannedTimes[pti] - pt) <= 1e-9) {
+      for (var pti = 0; pti < plannedSlots.length; pti += 1) {
+        if (Math.abs(plannedSlots[pti].time - pt) <= 1e-9) {
           alreadyPlanned = true;
           break;
         }
       }
-      if (!alreadyPlanned) plannedTimes.push(pt);
+      if (!alreadyPlanned) plannedSlots.push({ time: pt, isRoving: false });
     }
-    plannedTimes.sort(function (a, b) { return a - b; });
+    plannedSlots.sort(function (a, b) { return a.time - b.time; });
+    for (index = 0; index < plannedSlots.length; index += 1) {
+      plannedTimes.push(plannedSlots[index].time);
+    }
     if (firstValue >= 0 && typeof property.setValueAtTime !== "function") {
       throw new Error("After Effects Property.setValueAtTime unavailable");
     }
@@ -1825,10 +1839,12 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
   // Value writes can retime roving keys onto later target times. Preflight the whole batch
   // before any write so an unsafe batch cannot leave a partially modified animation.
   if (firstValue >= 0 && property.isSpatial) {
-    for (index = 1; index <= Number(property.numKeys || 0); index += 1) {
-      if (typeof property.keyRoving === "function" && property.keyRoving(index)) {
-        hasRovingKey = true;
-        break;
+    if (!isProtected) {
+      for (index = 1; index <= Number(property.numKeys || 0); index += 1) {
+        if (typeof property.keyRoving === "function" && property.keyRoving(index)) {
+          hasRovingKey = true;
+          break;
+        }
       }
     }
     if (hasRovingKey) {
@@ -1841,8 +1857,21 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
         // Curves may run after a value write retimes a roving key. The first value
         // write runs before any retiming, so single or leading value-only writes
         // (including creating a new key or updating a roving key) remain safe.
-        if (plansValue && index !== firstValue && (!targetIdx || property.keyRoving(targetIdx))) {
-          throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+        if (plansValue && index !== firstValue) {
+          if (isProtected) {
+            var exactFixedMatch = false;
+            for (var exi = 0; exi < existingTimes.length; exi += 1) {
+              if (Math.abs(existingTimes[exi] - planned.time) <= 1e-9) {
+                exactFixedMatch = !existingRoving[exi];
+                break;
+              }
+            }
+            if (!exactFixedMatch) {
+              throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+            }
+          } else if (!targetIdx || property.keyRoving(targetIdx)) {
+            throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+          }
         }
         if (plansCurve && (index !== firstValue || (targetIdx && property.keyRoving(targetIdx)))) {
           throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
@@ -1853,9 +1882,11 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
   for (index = 0; index < plans.length; index += 1) {
     var pending = plans[index];
     if (isProtected && pending.hasValue) {
-      for (var pvi = 0; pvi < plannedTimes.length; pvi += 1) {
-        if (Math.abs(plannedTimes[pvi] - pending.time) <= 1e-9) {
-          pending.canonicalTime = plannedTimes[pvi];
+      for (var pvi = 0; pvi < plannedSlots.length; pvi += 1) {
+        if (Math.abs(plannedSlots[pvi].time - pending.time) <= 1e-9) {
+          pending.canonicalTime = plannedSlots[pvi].time;
+          pending.boundIndex = pvi + 1;
+          pending.isRoving = plannedSlots[pvi].isRoving;
           break;
         }
       }
@@ -1867,10 +1898,14 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
     if (isProtected) {
       var plannedMatches = 0;
       var matchedPlannedTime = null;
-      for (var pmi = 0; pmi < plannedTimes.length; pmi += 1) {
-        if (Math.abs(plannedTimes[pmi] - pending.time) <= 1e-4) {
+      var matchedBoundIndex = 0;
+      var matchedIsRoving = false;
+      for (var pmi = 0; pmi < plannedSlots.length; pmi += 1) {
+        if (Math.abs(plannedSlots[pmi].time - pending.time) <= 1e-4) {
           plannedMatches += 1;
-          matchedPlannedTime = plannedTimes[pmi];
+          matchedPlannedTime = plannedSlots[pmi].time;
+          matchedBoundIndex = pmi + 1;
+          matchedIsRoving = plannedSlots[pmi].isRoving;
         }
       }
       if (plannedMatches === 0) {
@@ -1880,6 +1915,8 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
         throw new Error("Ambiguous keyframe time " + pending.time + " matched multiple planned keys");
       }
       pending.canonicalTime = matchedPlannedTime;
+      pending.boundIndex = matchedBoundIndex;
+      pending.isRoving = matchedIsRoving;
       if (pending.keyIndex > 0) {
         if (!pending.hasValue) {
           adobepyAfterEffectsRequireReadableKeyValue(
@@ -1914,22 +1951,32 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
     }
   }
   var expectedByTime = [];
-  var minSetGap = isProtected ? adobepyAfterEffectsMinPositiveGap(plannedTimes) : 0;
-  var setTimeTol = isProtected && !hasRovingKey && minSetGap > 0 ? Math.min(1e-4, minSetGap / 4) : 1e-4;
+  var fixedPlannedTimes = [];
+  if (isProtected) {
+    for (index = 0; index < plannedSlots.length; index += 1) {
+      if (!plannedSlots[index].isRoving) fixedPlannedTimes.push(plannedSlots[index].time);
+    }
+  }
+  var minSetGap = isProtected ? adobepyAfterEffectsMinPositiveGap(fixedPlannedTimes) : 0;
+  var setTimeTol = isProtected && minSetGap > 0 ? Math.min(1e-4, minSetGap / 4) : 1e-4;
   if (isProtected) {
     for (index = 0; index < plans.length; index += 1) {
       var pItem = plans[index];
+      var expBoundIndex = pItem.boundIndex;
       var expTime = typeof pItem.canonicalTime === "number" ? pItem.canonicalTime : pItem.time;
+      var expIsRoving = Boolean(pItem.isRoving);
       var existingExp = null;
       for (var eIdx = 0; eIdx < expectedByTime.length; eIdx += 1) {
-        if (Math.abs(expectedByTime[eIdx].time - expTime) <= 1e-9) {
+        if (expectedByTime[eIdx].boundIndex === expBoundIndex) {
           existingExp = expectedByTime[eIdx];
           break;
         }
       }
       if (!existingExp) {
         existingExp = {
+          boundIndex: expBoundIndex,
           time: expTime,
+          isRoving: expIsRoving,
           hasValue: false,
           value: undefined,
           inInterp: undefined,
@@ -1976,9 +2023,23 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
       var targetTime = isProtected && typeof plan.canonicalTime === "number" ? plan.canonicalTime : plan.time;
       failedTarget = "time=" + targetTime;
       // Easing can retime roving keys. Only value writes can insert keys and shift indices.
-      var keyIndex = firstValue < 0
-        ? plan.keyIndex
-        : (isProtected ? adobepyAfterEffectsFindUniqueKeyIndex(property, targetTime, setTimeTol) : adobepyAfterEffectsFindKeyIndex(property, plan.time));
+      var keyIndex;
+      if (firstValue < 0) {
+        keyIndex = plan.keyIndex;
+      } else if (isProtected && hasRovingKey) {
+        keyIndex = plan.boundIndex;
+        if (!plan.isRoving) {
+          var curveActualTime = adobepyAfterEffectsRequireKeyTime(property, keyIndex);
+          if (Math.abs(curveActualTime - targetTime) > setTimeTol) {
+            throw new Error("After Effects keyframe time mismatch at index " + keyIndex +
+              ": expected " + targetTime + ", got " + curveActualTime);
+          }
+        }
+      } else if (isProtected) {
+        keyIndex = adobepyAfterEffectsFindUniqueKeyIndex(property, targetTime, setTimeTol);
+      } else {
+        keyIndex = adobepyAfterEffectsFindKeyIndex(property, plan.time);
+      }
       if (!keyIndex) throw new Error("Unable to locate keyframe at time " + targetTime);
       // Capture both sides first: setting temporal ease may reset interpolation on the side the caller omitted.
       var resolvedInInterp = typeof plan.inInterp !== "undefined" ? plan.inInterp : property.keyInInterpolationType(keyIndex);
@@ -2000,55 +2061,66 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
       if (finalCount < 1) {
         throw new Error("After Effects keyframe readback returned empty key set");
       }
-      if (!hasRovingKey) {
-        if (finalCount !== plannedTimes.length) {
-          throw new Error("After Effects keyframe count mismatch after set: expected " + plannedTimes.length + ", got " + finalCount);
+      if (finalCount !== plannedSlots.length) {
+        throw new Error("After Effects keyframe count mismatch after set: expected " + plannedSlots.length + ", got " + finalCount);
+      }
+      var prevActualSetTime = null;
+      for (index = 0; index < finalCount; index += 1) {
+        failedTarget = "index=" + (index + 1);
+        var actualSetTime = adobepyAfterEffectsRequireKeyTime(property, index + 1);
+        if (prevActualSetTime !== null && actualSetTime <= prevActualSetTime) {
+          throw new Error("After Effects keyframe times are not strictly increasing at index " + (index + 1) +
+            ": previous " + prevActualSetTime + ", got " + actualSetTime);
         }
-        for (index = 0; index < finalCount; index += 1) {
-          failedTarget = "index=" + (index + 1);
-          var actualSetTime = adobepyAfterEffectsRequireKeyTime(property, index + 1);
-          if (Math.abs(actualSetTime - plannedTimes[index]) > setTimeTol) {
-            throw new Error("After Effects keyframe time mismatch at index " + (index + 1) +
-              ": expected " + plannedTimes[index] + ", got " + actualSetTime);
-          }
+        prevActualSetTime = actualSetTime;
+        if (!plannedSlots[index].isRoving && Math.abs(actualSetTime - plannedSlots[index].time) > setTimeTol) {
+          throw new Error("After Effects keyframe time mismatch at index " + (index + 1) +
+            ": expected " + plannedSlots[index].time + ", got " + actualSetTime);
         }
       }
-      var verifyTol = hasRovingKey ? 1e-4 : setTimeTol;
+      var verifyTol = setTimeTol;
       for (index = 0; index < expectedByTime.length; index += 1) {
         var exp = expectedByTime[index];
-        failedTarget = "time=" + exp.time;
-        var verifyIdx = adobepyAfterEffectsFindUniqueKeyIndex(property, exp.time, verifyTol);
-        if (!verifyIdx) {
-          throw new Error("After Effects keyframe readback missing key at time " + exp.time);
+        var verifyIdx = exp.boundIndex;
+        failedTarget = exp.isRoving ? ("index=" + verifyIdx) : ("time=" + exp.time);
+        if (!verifyIdx || verifyIdx < 1 || verifyIdx > finalCount) {
+          throw new Error("After Effects keyframe readback missing bound key at index " + verifyIdx);
+        }
+        if (!exp.isRoving) {
+          var verifiedTime = adobepyAfterEffectsRequireKeyTime(property, verifyIdx);
+          if (Math.abs(verifiedTime - exp.time) > verifyTol) {
+            throw new Error("After Effects keyframe time mismatch at index " + verifyIdx +
+              ": expected " + exp.time + ", got " + verifiedTime);
+          }
         }
         var actualVal = adobepyAfterEffectsRequireReadableKeyValue(property.keyValue(verifyIdx), valueType, property, layer, verifyIdx);
         if (exp.hasValue && !adobepyAfterEffectsValuesMatch(actualVal, exp.value, valueType)) {
-          throw new Error("After Effects keyframe value readback mismatch at time " + exp.time);
+          throw new Error("After Effects keyframe value readback mismatch at " + failedTarget);
         }
         if (typeof exp.inInterp !== "undefined" && typeof property.keyInInterpolationType === "function") {
           var actualIn = adobepyAfterEffectsInterpName(property.keyInInterpolationType(verifyIdx));
           var wantIn = adobepyAfterEffectsInterpName(exp.inInterp);
           if (actualIn !== wantIn) {
-            throw new Error("After Effects keyframe inInterpolation readback mismatch at time " + exp.time + ": expected " + wantIn + ", got " + actualIn);
+            throw new Error("After Effects keyframe inInterpolation readback mismatch at " + failedTarget + ": expected " + wantIn + ", got " + actualIn);
           }
         }
         if (typeof exp.outInterp !== "undefined" && typeof property.keyOutInterpolationType === "function") {
           var actualOut = adobepyAfterEffectsInterpName(property.keyOutInterpolationType(verifyIdx));
           var wantOut = adobepyAfterEffectsInterpName(exp.outInterp);
           if (actualOut !== wantOut) {
-            throw new Error("After Effects keyframe outInterpolation readback mismatch at time " + exp.time + ": expected " + wantOut + ", got " + actualOut);
+            throw new Error("After Effects keyframe outInterpolation readback mismatch at " + failedTarget + ": expected " + wantOut + ", got " + actualOut);
           }
         }
         if (typeof exp.inEase !== "undefined") {
           var actualInEase = adobepyAfterEffectsTrySerializeEase(property, "keyInTemporalEase", verifyIdx, true, easeDims);
           if (!adobepyAfterEffectsEaseMatches(actualInEase, exp.inEase)) {
-            throw new Error("After Effects keyframe inEase readback mismatch at time " + exp.time);
+            throw new Error("After Effects keyframe inEase readback mismatch at " + failedTarget);
           }
         }
         if (typeof exp.outEase !== "undefined") {
           var actualOutEase = adobepyAfterEffectsTrySerializeEase(property, "keyOutTemporalEase", verifyIdx, true, easeDims);
           if (!adobepyAfterEffectsEaseMatches(actualOutEase, exp.outEase)) {
-            throw new Error("After Effects keyframe outEase readback mismatch at time " + exp.time);
+            throw new Error("After Effects keyframe outEase readback mismatch at " + failedTarget);
           }
         }
         verifiedCount += 1;
@@ -2188,9 +2260,17 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
   }
   var beforeCount = adobepyAfterEffectsRequireKeyCount(property);
   var keyTimes = [];
+  var keyRoving = [];
   var i;
   for (i = 1; i <= beforeCount; i += 1) {
     keyTimes.push(adobepyAfterEffectsRequireKeyTime(property, i));
+    keyRoving.push(Boolean(
+      property.isSpatial &&
+      i > 1 &&
+      i < beforeCount &&
+      typeof property.keyRoving === "function" &&
+      property.keyRoving(i)
+    ));
   }
   var targetIndices = [];
   var seen = {};
@@ -2263,10 +2343,12 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
   }
   var expectedRemainingTimes = [];
   var expectedRemainingIndices = [];
+  var expectedRemainingRoving = [];
   for (i = 0; i < keyTimes.length; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(seen, String(i + 1))) {
       expectedRemainingTimes.push(keyTimes[i]);
       expectedRemainingIndices.push(i + 1);
+      expectedRemainingRoving.push(keyRoving[i]);
     }
   }
   var expectedRemainingValues = [];
@@ -2343,6 +2425,7 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
   }
   var remainingCount;
   var remainingKeyframes;
+  var retimedRemainingKeys = [];
   try {
     remainingCount = adobepyAfterEffectsRequireKeyCount(property);
     var expectedRemaining = beforeCount - descIndices.length;
@@ -2357,7 +2440,20 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
     var rmTimeTol = minRmGap > 0 ? Math.min(1e-6, minRmGap / 4) : 1e-6;
     for (i = 0; i < expectedRemainingTimes.length; i += 1) {
       rmFailedTarget = "index=" + (i + 1);
-      if (Math.abs(remainingKeyframes[i].time - expectedRemainingTimes[i]) > rmTimeTol) {
+      if (i > 0 && remainingKeyframes[i].time <= remainingKeyframes[i - 1].time) {
+        throw new Error("After Effects remaining keyframe times are not strictly increasing at index " + (i + 1) +
+          ": previous " + remainingKeyframes[i - 1].time + ", got " + remainingKeyframes[i].time);
+      }
+      var timeDelta = Math.abs(remainingKeyframes[i].time - expectedRemainingTimes[i]);
+      if (descIndices.length > 0 && expectedRemainingRoving[i]) {
+        if (remainingKeyframes[i].time !== expectedRemainingTimes[i]) {
+          retimedRemainingKeys.push({
+            index: i + 1,
+            previousTime: expectedRemainingTimes[i],
+            time: remainingKeyframes[i].time
+          });
+        }
+      } else if (timeDelta > rmTimeTol) {
         throw new Error("After Effects remaining keyframe time mismatch: expected " + expectedRemainingTimes[i] + ", got " + remainingKeyframes[i].time);
       }
       if (!adobepyAfterEffectsValuesMatch(remainingKeyframes[i].value, expectedRemainingValues[i], valueType)) {
@@ -2376,7 +2472,7 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
       "removed=" + rmCompleted + "/" + descIndices.length
     ));
   }
-  return {
+  var removeReceipt = {
     compId: adobepySafeValue(comp, "id"),
     layerId: adobepySafeValue(layer, "id"),
     path: canonicalPath,
@@ -2389,6 +2485,10 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
     remainingCount: remainingCount,
     remainingKeyframes: remainingKeyframes
   };
+  if (retimedRemainingKeys.length > 0) {
+    removeReceipt.retimedRemainingKeys = retimedRemainingKeys;
+  }
+  return removeReceipt;
 }
 
 function adobepyAfterEffectsMoveLayer(project, compKey, layerKey, method, targetKey) {

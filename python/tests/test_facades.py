@@ -1839,6 +1839,325 @@ class FacadeTests(unittest.TestCase):
             layer.remove_keyframes(["ADBE Effect Parade", 1, 1], remove_all=True, expected_project_path=project_path)["removedCount"],
             0,
         )
+        # PR #191 Codex P2-2: retimedRemainingKeys validation for surviving roving spatial keyframes.
+        pos_path = ["ADBE Transform Group", "ADBE Position"]
+        for rm_kwargs, receipt in (
+            # indices=[3] survivor retimes past removedTime 2.0 to 2.1.
+            (
+                {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.1, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
+                },
+            ),
+            # times=[2.0] survivor lands exactly on deleted time 2.0.
+            (
+                {"times": [2.0]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.0}],
+                },
+            ),
+            # range=[1.8, 2.2] survivor started at 1.0 (outside) and retimes to 1.9 (inside).
+            (
+                {"start_time": 1.8, "end_time": 2.2},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.9, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.9}],
+                },
+            ),
+            # 3-key tail delete where interior key (pre_slot=2) retimes.
+            (
+                {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.1, "value": [100.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.1}],
+                },
+            ),
+            # Fixed non-roving receipt without retimedRemainingKeys remains valid.
+            (
+                {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+        ):
+            client.call = lambda *a, _r=receipt, **kw: _r
+            self.assertEqual(
+                layer.remove_keyframes(pos_path, expected_project_path=project_path, **rm_kwargs)["removedCount"],
+                1,
+            )
+
+        for target_path, rm_kwargs, bad_receipt in (
+            # Missing retimedRemainingKeys when survivor crossed removedTime / entered range / collided with times.
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.1, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"start_time": 1.8, "end_time": 2.2},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.9, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"times": [2.0]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+            # Non-empty retimedRemainingKeys with removedCount == 0.
+            (
+                pos_path, {"start_time": 5.0, "end_time": 6.0},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 0, "removedIndices": [], "removedTimes": [],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.2, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 2.0, "value": [200.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.2}],
+                },
+            ),
+            # Boundary key marked retimed (pre_slot == 1 and pre_slot == total_before).
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.2, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 1, "previousTime": 0.0, "time": 0.2}],
+                },
+            ),
+            (
+                pos_path, {"indices": [1]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.2, "value": [200.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 2.0, "time": 2.2}],
+                },
+            ),
+            # Non-spatial scalar (OneD) value claimed as retimed.
+            (
+                blur_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": blur_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": 0.0},
+                        {"index": 2, "time": 1.2, "value": 10.0},
+                        {"index": 3, "time": 3.0, "value": 30.0},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.2}],
+                },
+            ),
+            # Mismatched time / unchanged previousTime / extra field / unsorted / duplicate / out-of-range.
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.6}],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.0}],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.5, "extra": True}],
+                },
+            ),
+            (
+                pos_path, {"indices": [4]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [4], "removedTimes": [3.0],
+                    "remainingCount": 4,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.1, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 2.1, "value": [200.0, 0.0, 0.0]},
+                        {"index": 4, "time": 4.0, "value": [400.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [
+                        {"index": 3, "previousTime": 2.0, "time": 2.1},
+                        {"index": 2, "previousTime": 1.0, "time": 1.1},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [
+                        {"index": 2, "previousTime": 1.0, "time": 1.5},
+                        {"index": 2, "previousTime": 1.0, "time": 1.5},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 5, "previousTime": 1.0, "time": 1.5}],
+                },
+            ),
+            # Reconstructed pre-removal timeline not strictly increasing / previousTime inside range / times ambiguity.
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 2.5, "time": 1.5}],
+                },
+            ),
+            (
+                pos_path, {"start_time": 1.8, "end_time": 2.2},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.2, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.9, "time": 1.2}],
+                },
+            ),
+            (
+                pos_path, {"times": [2.0], "time_tolerance": 0.1},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.95, "time": 1.0}],
+                },
+            ),
+        ):
+            client.call = lambda *a, _r=bad_receipt, **kw: _r
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.remove_keyframes(target_path, expected_project_path=project_path, **rm_kwargs)
         client.call = orig_call
 
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.

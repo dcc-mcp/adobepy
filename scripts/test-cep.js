@@ -4688,6 +4688,275 @@ async function testAfterEffectsPropertyPathKeyframes() {
     assert.strictEqual(rmFill.result.resolvedSegments[1].name, "ADBE red");
     assert.strictEqual(rmFill.result.resolvedSegments[1].matchName, "ADBE Fill");
   }
+
+  // PR #191 Codex P2 regressions: roving spatial keyframes on protected writes and removals.
+  function makeRovingPosEnv(initialKeys, hooks = {}) {
+    const e = makeEnv({ threeDLayer: true, separated: false });
+    const pos = e.props.posLeader;
+    const keys = pos._keys;
+    keys.length = 0;
+    for (const k of initialKeys) {
+      keys.push({
+        time: k.time,
+        value: k.value.slice(),
+        roving: Boolean(k.roving),
+        inInterpolation: k.inInterpolation || "LINEAR",
+        outInterpolation: k.outInterpolation || "LINEAR",
+        inEase: (k.inEase || [{ speed: 0, influence: 33.333 }]).map((item) => ({ ...item })),
+        outEase: (k.outEase || [{ speed: 0, influence: 33.333 }]).map((item) => ({ ...item })),
+      });
+    }
+    pos.keyRoving = (index) => Boolean(keys[index - 1] && keys[index - 1].roving);
+    const baseSet = pos.setValueAtTime;
+    const baseEase = pos.setTemporalEaseAtKey;
+    const baseRemove = pos.removeKey;
+    pos.setValueAtTime = function (time, value) {
+      if (hooks.onSet) return hooks.onSet.call(this, baseSet, keys, time, value);
+      return baseSet.call(this, time, value);
+    };
+    pos.setTemporalEaseAtKey = function (index, inEase, outEase) {
+      if (hooks.onEase) return hooks.onEase.call(this, baseEase, keys, index, inEase, outEase);
+      return baseEase.call(this, index, inEase, outEase);
+    };
+    pos.removeKey = function (index) {
+      if (hooks.onRemove) return hooks.onRemove.call(this, baseRemove, keys, index);
+      return baseRemove.call(this, index);
+    };
+    return { ctx: e.ctx, undoLog: e.undoLog, pos, keys };
+  }
+
+  const posPath = ["ADBE Transform Group", "ADBE Position"];
+  // P2-1a: single protected write updating an existing roving key retimed 1.0 -> 1.25.
+  {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+      ],
+      {
+        onSet(baseSet, keys, time, value) {
+          baseSet.call(this, time, value);
+          keys[1].time = 1.25;
+        },
+      },
+    );
+    const res = dispatch(e.ctx, "p2_1_roving_single", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: posPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 1, value: [150, 0, 0] }],
+    }]);
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.strictEqual(e.keys.length, 3);
+    assert.deepStrictEqual(e.keys.map((k) => k.time), [0, 1.25, 2]);
+    assert.deepStrictEqual(normalizeVmValue(e.keys[1].value), [150, 0, 0]);
+  }
+  // P2-1b: two fixed-key value writes causing interior roving key to retime.
+  {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+      ],
+      {
+        onSet(baseSet, keys, time, value) {
+          baseSet.call(this, time, value);
+          if (time === 0) keys[1].time = 0.8;
+          if (time === 2) keys[1].time = 1.3;
+        },
+      },
+    );
+    const res = dispatch(e.ctx, "p2_1_roving_two_fixed", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: posPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [
+        { time: 0, value: [10, 0, 0] },
+        { time: 2, value: [300, 0, 0] },
+      ],
+    }]);
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.deepStrictEqual(e.keys.map((k) => k.time), [0, 1.3, 2]);
+    assert.deepStrictEqual(normalizeVmValue(e.keys[0].value), [10, 0, 0]);
+    assert.deepStrictEqual(normalizeVmValue(e.keys[2].value), [300, 0, 0]);
+  }
+  // P2-1c: protected curve-only batch (firstValue < 0) modifying key 1 ease retimes roving key 2 to 1.5s.
+  {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+      ],
+      {
+        onEase(baseEase, keys, index, inEase, outEase) {
+          baseEase.call(this, index, inEase, outEase);
+          if (index === 1 && keys[1].roving) keys[1].time = 1.5;
+        },
+      },
+    );
+    const res = dispatch(e.ctx, "p2_1_roving_curve_only", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: posPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [
+        { time: 0, outEase: { speed: 0, influence: 70 } },
+        { time: 1, outEase: { speed: 42, influence: 55 } },
+      ],
+    }]);
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.deepStrictEqual(e.keys.map((k) => k.time), [0, 1.5, 2]);
+    assert.strictEqual(e.keys[0].outEase[0].influence, 70);
+    assert.strictEqual(e.keys[1].outEase[0].speed, 42);
+    assert.strictEqual(e.keys[1].outEase[0].influence, 55);
+  }
+  // P2-1 negative zero-write checks: write followed by roving/new key or approximate fixed key.
+  {
+    const e = makeRovingPosEnv([
+      { time: 0, value: [0, 0, 0], roving: false },
+      { time: 1, value: [100, 0, 0], roving: true },
+      { time: 2, value: [200, 0, 0], roving: false },
+    ]);
+    const snapshot = JSON.stringify(e.keys);
+    for (const [label, batch] of [
+      ["after_val_roving", [{ time: 2, value: [300, 0, 0] }, { time: 1, value: [150, 0, 0] }]],
+      ["after_val_new", [{ time: 2, value: [300, 0, 0] }, { time: 1.5, value: [150, 0, 0] }]],
+      ["after_val_approx_fixed", [{ time: 0, value: [10, 0, 0] }, { time: 2.00005, value: [300, 0, 0] }]],
+    ]) {
+      assert.match(dispatch(e.ctx, `p2_1_reject_${label}`, "layer", "setKeyframesWithOptions", [501, 101, {
+        path: posPath, expectedProjectPath: expectedPath, keyframes: batch,
+      }]).error.message, /roving/i, label);
+      assert.strictEqual(JSON.stringify(e.keys), snapshot, label);
+      assert.strictEqual(e.pos._getWriteCount(), 0, label);
+    }
+  }
+  // P2-1 negative readback checks: no-op value write on roving key, dropped key, illegal fixed-key drift.
+  for (const [label, onSet, pattern] of [
+    ["noop_roving", function () {}, /value readback mismatch/i],
+    ["drop_key", function (baseSet, keys, time, value) { baseSet.call(this, time, value); keys.splice(2, 1); }, /count mismatch/i],
+    ["fixed_drift", function (baseSet, keys, time, value) { baseSet.call(this, time, value); keys[2].time = 2.25; }, /time mismatch/i],
+  ]) {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+      ],
+      { onSet },
+    );
+    const res = dispatch(e.ctx, `p2_1_rb_${label}`, "layer", "setKeyframesWithOptions", [501, 101, {
+      path: posPath, expectedProjectPath: expectedPath, keyframes: [{ time: 1, value: [150, 0, 0] }],
+    }]);
+    assert.strictEqual(res.error && res.error.code, -32004, label);
+    assert.match(res.error.message, pattern, label);
+  }
+  // P2-2: removing a fixed key beside a surviving roving key (crossing removed time & entering range).
+  for (const [label, selector, newRovingTime] of [
+    ["indices_cross", { indices: [3] }, 2.1],
+    ["times_collide", { times: [2.0] }, 2.0],
+    ["range_enter", { startTime: 1.8, endTime: 2.2 }, 1.9],
+  ]) {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+        { time: 3, value: [300, 0, 0], roving: false },
+      ],
+      {
+        onRemove(baseRemove, keys, index) {
+          baseRemove.call(this, index);
+          keys[1].time = newRovingTime;
+        },
+      },
+    );
+    const res = dispatch(e.ctx, `p2_2_${label}`, "layer", "removeKeyframes", [501, 101, {
+      path: posPath, expectedProjectPath: expectedPath, ...selector,
+    }]);
+    assert.ok(!res.error, `${label}: ${res.error && res.error.message}`);
+    assert.strictEqual(res.result.removedCount, 1, label);
+    assert.strictEqual(res.result.remainingCount, 3, label);
+    assert.deepStrictEqual(normalizeVmValue(res.result.retimedRemainingKeys), [
+      { index: 2, previousTime: 1, time: newRovingTime },
+    ], label);
+    assert.deepStrictEqual(res.result.remainingKeyframes.map((k) => k.time), [0, newRovingTime, 3], label);
+    assert.deepStrictEqual(normalizeVmValue(res.result.remainingKeyframes[1].value), [100, 0, 0], label);
+  }
+  // P2-2: 3-key remove tail key, interior roving key retimes cleanly.
+  {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+      ],
+      {
+        onRemove(baseRemove, keys, index) {
+          baseRemove.call(this, index);
+          keys[1].time = 1.1;
+        },
+      },
+    );
+    const res = dispatch(e.ctx, "p2_2_tail_remove", "layer", "removeKeyframes", [501, 101, {
+      path: posPath, indices: [3], expectedProjectPath: expectedPath,
+    }]);
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.deepStrictEqual(normalizeVmValue(res.result.retimedRemainingKeys), [
+      { index: 2, previousTime: 1, time: 1.1 },
+    ]);
+  }
+  // P2-2 negative/control: fixed-key drift fails; roving surviving value corruption fails; empty range stays 0 undo.
+  {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: false },
+        { time: 2, value: [200, 0, 0], roving: false },
+      ],
+      {
+        onRemove(baseRemove, keys, index) {
+          baseRemove.call(this, index);
+          keys[1].time = 1.1;
+        },
+      },
+    );
+    assert.match(dispatch(e.ctx, "p2_2_fixed_drift", "layer", "removeKeyframes", [501, 101, {
+      path: posPath, indices: [3], expectedProjectPath: expectedPath,
+    }]).error.message, /remaining keyframe time mismatch/i);
+  }
+  {
+    const e = makeRovingPosEnv(
+      [
+        { time: 0, value: [0, 0, 0], roving: false },
+        { time: 1, value: [100, 0, 0], roving: true },
+        { time: 2, value: [200, 0, 0], roving: false },
+        { time: 3, value: [300, 0, 0], roving: false },
+      ],
+      {
+        onRemove(baseRemove, keys, index) {
+          baseRemove.call(this, index);
+          keys[1].time = 2.1;
+          keys[1].value = [999, 0, 0];
+        },
+      },
+    );
+    assert.match(dispatch(e.ctx, "p2_2_roving_bad_val", "layer", "removeKeyframes", [501, 101, {
+      path: posPath, indices: [3], expectedProjectPath: expectedPath,
+    }]).error.message, /remaining keyframe value mismatch/i);
+  }
+  {
+    const e = makeRovingPosEnv([
+      { time: 0, value: [0, 0, 0], roving: false },
+      { time: 1, value: [100, 0, 0], roving: true },
+      { time: 2, value: [200, 0, 0], roving: false },
+    ]);
+    e.undoLog.length = 0;
+    const emptyRes = dispatch(e.ctx, "p2_2_roving_empty_range", "layer", "removeKeyframes", [501, 101, {
+      path: posPath, startTime: 5, endTime: 6, expectedProjectPath: expectedPath,
+    }]).result;
+    assert.strictEqual(emptyRes.removedCount, 0);
+    assert.strictEqual(emptyRes.retimedRemainingKeys, undefined);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
 }
 
 function runCepPanel(bundle, context) {

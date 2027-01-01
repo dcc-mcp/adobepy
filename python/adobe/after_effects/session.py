@@ -3219,17 +3219,55 @@ def _validate_remove_keyframes_receipt(
         raise RuntimeError(f"After Effects remove_keyframes receipt remainingKeyframes invalid ({exc}); {hint}") from exc
     if len(validated_remaining) != remaining_count:
         raise RuntimeError(f"After Effects remove_keyframes receipt remainingKeyframes length mismatch; {hint}")
+    retimed_prev_by_remaining_idx: dict[int, float] = {}
+    if "retimedRemainingKeys" in payload and payload.get("retimedRemainingKeys") is not None:
+        retimed_raw = payload.get("retimedRemainingKeys")
+        if not isinstance(retimed_raw, list):
+            raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimedRemainingKeys; {hint}")
+        if retimed_raw and removed_count == 0:
+            raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys with zero removals; {hint}")
+        prev_retimed_idx = 0
+        for entry in retimed_raw:
+            if not isinstance(entry, dict) or set(entry.keys()) != {"index", "previousTime", "time"}:
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimedRemainingKeys entry; {hint}")
+            rem_idx = entry["index"]
+            prev_t = entry["previousTime"]
+            new_t = entry["time"]
+            if isinstance(rem_idx, bool) or not isinstance(rem_idx, int) or rem_idx < 1 or rem_idx > remaining_count or rem_idx <= prev_retimed_idx:
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid, duplicate, or unsorted retimed index; {hint}")
+            if isinstance(prev_t, bool) or not isinstance(prev_t, (int, float)) or not math.isfinite(float(prev_t)):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimed previousTime; {hint}")
+            if isinstance(new_t, bool) or not isinstance(new_t, (int, float)) or not math.isfinite(float(new_t)):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimed time; {hint}")
+            prev_t_f = float(prev_t)
+            new_t_f = float(new_t)
+            rem_item = validated_remaining[rem_idx - 1]
+            if new_t_f != float(rem_item["time"]) or prev_t_f == new_t_f:
+                raise RuntimeError(f"After Effects remove_keyframes receipt retimedRemainingKeys conflicts with remainingKeyframes; {hint}")
+            rem_val = rem_item["value"]
+            if not isinstance(rem_val, list) or len(rem_val) not in (2, 3):
+                raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed non-spatial keyframe; {hint}")
+            prev_retimed_idx = rem_idx
+            retimed_prev_by_remaining_idx[rem_idx] = prev_t_f
     # Verify reconstructed pre-removal timeline is strictly increasing.
     rm_pos = 0
     rem_pos = 0
     prev_slot_time: float | None = None
     slot_times: list[float] = []
+    pre_removal_remaining_times: list[float] = []
     for slot in range(1, total_before + 1):
         if rm_pos < removed_count and removed_indices[rm_pos] == slot:
             slot_time = removed_times_f[rm_pos]
             rm_pos += 1
         elif rem_pos < remaining_count:
-            slot_time = float(validated_remaining[rem_pos]["time"])
+            rem_index_1based = rem_pos + 1
+            if rem_index_1based in retimed_prev_by_remaining_idx:
+                if slot <= 1 or slot >= total_before:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed boundary keyframe; {hint}")
+                slot_time = retimed_prev_by_remaining_idx[rem_index_1based]
+            else:
+                slot_time = float(validated_remaining[rem_pos]["time"])
+            pre_removal_remaining_times.append(slot_time)
             rem_pos += 1
         else:
             raise RuntimeError(f"After Effects remove_keyframes receipt timeline reconstruction mismatch; {hint}")
@@ -3265,8 +3303,7 @@ def _validate_remove_keyframes_receipt(
         for rt in removed_times_f:
             if rt < start_time or rt > end_time:
                 raise RuntimeError(f"After Effects remove_keyframes receipt removedTime lies outside requested range; {hint}")
-        for rk in validated_remaining:
-            rkt = float(rk["time"])
+        for rkt in pre_removal_remaining_times:
             if start_time <= rkt <= end_time:
                 raise RuntimeError(f"After Effects remove_keyframes receipt remaining key lies inside requested range; {hint}")
     elif selector_kind == "all":
