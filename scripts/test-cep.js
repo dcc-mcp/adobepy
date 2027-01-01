@@ -2934,6 +2934,66 @@ function testAfterEffectsDiscovery() {
       assertNodeTreeRoundtrips(aeCtrl, ctrlRes.result, "r5_ctrl_" + entry + "_" + budget);
     }
   }
+
+  // --- P2-1c: native extrusion Geometry Options named-only root must be discoverable ---
+  const extrudeBevel = makeProp("Bevel Depth", "ADBE Extrsn Bevel Depth", types.OneD, { value: 5, valueAtTime() { return 5; } });
+  const extrudeGroup = makeGroup("Geometry Options", "ADBE Extrsn Options Group", propertyTypes.NAMED_GROUP, [extrudeBevel]);
+  const extrudeLayer = {
+    id: 64, name: "Extruded Text", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1) return makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+      if (key === "ADBE Extrsn Options Group" || key === "Geometry Options") return extrudeGroup;
+      return null;
+    },
+  };
+  const extrudeComp = { id: 604, name: "Extrude Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return extrudeLayer; } };
+  const aeExtrude = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return extrudeComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const extrudeRes = dispatch(aeExtrude, "p2_1c_extrude", "layer", "listProperties", [604, 64, [], { maxDepth: 3, maxNodes: 50 }]).result;
+  assert.strictEqual(extrudeRes.truncated, false);
+  const extrudeNode = extrudeRes.properties.find((node) => node.matchName === "ADBE Extrsn Options Group");
+  assert.ok(extrudeNode, "extrusion Geometry Options root must be discovered");
+  assert.deepStrictEqual(extrudeNode.path, ["ADBE Extrsn Options Group"]);
+  assert.strictEqual(extrudeNode.children[0].matchName, "ADBE Extrsn Bevel Depth");
+  const extrudeRt = dispatch(aeExtrude, "p2_1c_extrude_rt", "layer", "getProperty", [604, 64, extrudeNode.children[0].path]);
+  assert.ok(!extrudeRt.error, "extrusion property roundtrip failed: " + JSON.stringify(extrudeRt.error));
+  assert.strictEqual(extrudeRt.result.value, 5);
+  assert.strictEqual(
+    dispatch(aeExtrude, "p2_1c_geom_only", "layer", "listProperties", [604, 64, ["ADBE Geometry Options Group"], { maxDepth: 0 }]).error.code,
+    -32004,
+    "ADBE Geometry Options Group must not resolve the extrusion subtree"
+  );
+
+  // --- P2-1d: throwing named-root lookup must surface readError, never a complete tree ---
+  const throwingRootLayer = {
+    id: 65, name: "Throwing Root", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1) return makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+      if (key === "ADBE Transform Group" || key === "Transform") throw new Error("Transform group lookup boom");
+      return null;
+    },
+  };
+  const throwingRootComp = { id: 605, name: "Throwing Root Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return throwingRootLayer; } };
+  const aeThrowingRoot = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return throwingRootComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  for (const [label, options] of [["normal", { maxDepth: 2, maxNodes: 20 }], ["depth_zero", { maxDepth: 0, maxNodes: 20 }], ["tight_budget", { maxDepth: 2, maxNodes: 1 }]]) {
+    const throwingRes = dispatch(aeThrowingRoot, "p2_1d_" + label, "layer", "listProperties", [605, 65, [], options]).result;
+    assert.strictEqual(throwingRes.truncated, true, label + " must be truncated");
+    assert.match(throwingRes.truncatedReason, /readError/, label + " must report readError");
+    assert.ok(throwingRes.root.metadataErrors, label + " must expose root metadataErrors");
+    assert.ok(
+      Object.values(throwingRes.root.metadataErrors).some((msg) => String(msg).includes("Transform group lookup boom")),
+      label + " must preserve the throwing probe error: " + JSON.stringify(throwingRes.root.metadataErrors)
+    );
+    assert.ok(!throwingRes.properties.some((node) => node.matchName === "ADBE Transform Group"), label + " must not emit unverified Transform");
+  }
+  const throwingLookup = dispatch(aeThrowingRoot, "p2_1d_lookup", "layer", "listProperties", [605, 65, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.match(throwingLookup.error.message, /Transform group lookup boom/, "lookup must not mask the throwing probe");
+  assert.strictEqual(throwingLookup.error.code, -32004);
 }
 
 function testAfterEffectsFontsAndTextStyles() {
