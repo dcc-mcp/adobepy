@@ -1576,6 +1576,7 @@ var ADOBEPY_AE_ROOT_NAMED_GROUPS = [
   "ADBE Transform Group",
   "ADBE Layer Styles",
   "ADBE Geometry Options Group",
+  "ADBE Extrsn Options Group",
   "ADBE Material Options Group",
   "ADBE Audio Group",
   "ADBE Text Properties",
@@ -1829,7 +1830,9 @@ function adobepyAfterEffectsHasRootNamedGroup(group, seenRefs, seenMatchNames) {
   for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
     var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
     if (seenMatchNames && Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
-    var probed = adobepyPropertyGroup(group, probeName);
+    var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
+    if (!probeRes.ok) return true;
+    var probed = probeRes.group;
     if (!probed) continue;
     var duplicate = false;
     if (seenRefs) {
@@ -1857,6 +1860,23 @@ function adobepyAfterEffectsSummarizeProbeErrors(probeErrors) {
     if (parts.length >= 4) break;
   }
   return parts.join("; ");
+}
+
+function adobepyAfterEffectsProbeNamedRoot(group, probeName) {
+  if (!group || typeof group.property !== "function") {
+    return { ok: true, group: null, error: null };
+  }
+  var child = null;
+  try {
+    child = group.property(probeName);
+  } catch (error) {
+    return {
+      ok: false,
+      group: null,
+      error: error && error.message ? String(error.message) : String(error)
+    };
+  }
+  return { ok: true, group: child || null, error: null };
 }
 
 function adobepyAfterEffectsCollectNamedRootProbes(group, enumItems, seenRefs, seenMatchNames, remainingSlots) {
@@ -1890,7 +1910,13 @@ function adobepyAfterEffectsCollectNamedRootProbes(group, enumItems, seenRefs, s
   for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
     var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
     if (Object.prototype.hasOwnProperty.call(localMatchNames, probeName)) continue;
-    var probed = adobepyPropertyGroup(group, probeName);
+    var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
+    if (!probeRes.ok) {
+      hasReadError = true;
+      probeErrors[probeName] = probeRes.error;
+      continue;
+    }
+    var probed = probeRes.group;
     if (!probed) continue;
     var duplicate = false;
     for (var refIndex = 0; refIndex < localRefs.length; refIndex += 1) {
@@ -1920,9 +1946,10 @@ function adobepyAfterEffectsCollectNamedRootProbes(group, enumItems, seenRefs, s
       allCandidates.push(cand);
       continue;
     }
-    if (adobepyPropertyGroup(group, pMnRes.value) !== probed) {
+    var verifyRes = adobepyAfterEffectsProbeNamedRoot(group, pMnRes.value);
+    if (!verifyRes.ok || verifyRes.group !== probed) {
       hasReadError = true;
-      probeErrors[pMnRes.value] = "Named root group lookup mismatch";
+      probeErrors[pMnRes.value] = verifyRes.ok ? "Named root group lookup mismatch" : verifyRes.error;
       allCandidates.push(cand);
       continue;
     }
@@ -2232,7 +2259,14 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
         }
       } else if (!indexedGroup && !collected.hasReadError && !collected.hasProbeReadError &&
                  !collected.identitiesIncomplete && !collected.hasProbeIdentityError && collected.enumeratedAll) {
-        var named = adobepyPropertyGroup(current, segment);
+        var fallbackProbe = adobepyAfterEffectsProbeNamedRoot(current, segment);
+        if (!fallbackProbe.ok) {
+          throw new Error(
+            "After Effects named root group validation failed (" + fallbackProbe.error +
+            "); use an explicit index"
+          );
+        }
+        var named = fallbackProbe.group;
         if (named) {
           var namedMn = adobepyAfterEffectsReadIdentityField(named, "matchName");
           var namedNm = adobepyAfterEffectsReadIdentityField(named, "name");
@@ -2430,6 +2464,25 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
     var tmpBase = adobepyAfterEffectsBuildNodeMetadata(slot.child, [], index, options, tmpErrors);
     var valueType = tmpBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(slot.child, tmpErrors) : null;
     if (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(tmpBase, valueType)) {
+      if (isRootLayer) {
+        // Validate named-only root probes before declaring a visible descendant,
+        // so a throwing lookup cannot be mistaken for a normal maxDepth truncation.
+        for (var validateIndex = 0; validateIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; validateIndex += 1) {
+          var validateName = ADOBEPY_AE_ROOT_NAMED_GROUPS[validateIndex];
+          if (Object.prototype.hasOwnProperty.call(seenMatchNames, validateName)) continue;
+          if (state.probeCount >= state.probeLimit) {
+            state.hitMaxNodes = true;
+            return true;
+          }
+          state.probeCount += 1;
+          var validateRes = adobepyAfterEffectsProbeNamedRoot(group, validateName);
+          if (!validateRes.ok) {
+            state.hitReadError = true;
+            if (parentErrors) parentErrors["namedGroup:" + validateName] = validateRes.error;
+            return true;
+          }
+        }
+      }
       return true;
     }
     seenRefs.push(slot.child);
@@ -2444,7 +2497,13 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
         return true;
       }
       state.probeCount += 1;
-      var probed = adobepyPropertyGroup(group, probeName);
+      var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
+      if (!probeRes.ok) {
+        state.hitReadError = true;
+        if (parentErrors) parentErrors["namedGroup:" + probeName] = probeRes.error;
+        return true;
+      }
+      var probed = probeRes.group;
       if (!probed) continue;
       var duplicate = false;
       for (var refIndex = 0; refIndex < seenRefs.length; refIndex += 1) {
@@ -2748,7 +2807,7 @@ function adobepyAfterEffectsListProperties(project, args) {
     } else if (options.maxDepth === 0) {
       if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(resolved.target, resolved.isRoot, options, state, rootErrors)) {
         rootSummary.childrenTruncated = true;
-        state.hitMaxDepth = true;
+        if (!state.hitReadError) state.hitMaxDepth = true;
       }
     } else {
       var walked = adobepyAfterEffectsWalkChildren(resolved.target, resolved.isRoot, resolved.path, 1, options, state, rootErrors);
