@@ -149,6 +149,43 @@ at those times. A batch targeting a roving key after a value write is
 rejected before editing. Curves require a bridge with `layer.setKeyframesWithOptions`;
 plain time/value writes still work with older bridges.
 
+For non-Transform properties, 3D rotation (`x_rotation`, `y_rotation`,
+`z_rotation`, `orientation`), and separated position dimensions
+(`x_position`, `y_position`, `z_position` or `ADBE Position_0/1/2`), pass a
+non-empty property path list of names, `matchName` values, or explicit 1-based
+indices. Property-path writes and `remove_keyframes` require stable
+composition/layer IDs, a saved `expected_project_path`, an unlocked layer, and
+a bridge advertising `layer.removeKeyframes` (each edit runs inside one native
+undo group, which is not a rollback transaction on host error):
+
+```python
+blur_path = ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"]
+title.set_keyframes(
+    blur_path,
+    [{"time": 0, "value": 0}, {"time": 1, "value": 12, "interpolation": "BEZIER"}],
+    expected_project_path=ae.project.path,
+)
+blur_keys = title.get_keyframes(blur_path)
+removed = title.remove_keyframes(
+    blur_path,
+    indices=[1, 2],
+    expected_project_path=ae.project.path,
+)
+```
+
+`remove_keyframes` accepts exactly one selector: `indices` (1-based, deleted in
+descending order to prevent index drift), `times` (each must uniquely match a
+key within `time_tolerance`, default `1e-4`), `start_time`/`end_time`
+(inclusive range; empty ranges perform zero writes), or `remove_all=True`.
+Separated dimension leaders (`dimensionsSeparated=true`) reject direct
+keyframe reads/writes/removals; target individual follower dimensions instead,
+while inactive followers on unseparated layers are rejected. 3D-only Transform
+properties (`ADBE Rotate X/Y`, `ADBE Orientation`, `ADBE Position_2`) require
+`threeDLayer=true`. Only JSON-serializable numeric/index property value types
+(`OneD`, `TwoD`, `ThreeD`, `TwoD_SPATIAL`, `ThreeD_SPATIAL`, `COLOR`,
+`LAYER_INDEX`, `MASK_INDEX`) are supported for path-mode keyframe reads/writes,
+and `ADBE Orientation` uses a 1-element temporal ease array.
+
 Create null, camera, light, and empty shape layers through the composition facade.
 Camera and light center points default to the composition center; names are
 optional for null and shape layers. Returned layers include read-back fields such

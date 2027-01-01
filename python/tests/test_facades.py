@@ -1398,6 +1398,131 @@ class FacadeTests(unittest.TestCase):
             layer.list_properties()
         self.assertEqual(len(client.calls), before)
 
+    def test_after_effects_property_path_keyframes_and_remove(self):
+        class PathKeyframeClient:
+            target = "default"
+
+            def __init__(self):
+                self.calls = []
+                self.methods = {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions", "removeKeyframes"]}
+
+            def capabilities(self):
+                return [{
+                    "target": "default",
+                    "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": self.methods},
+                }]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"host": host, "namespace": namespace, "method": method, "args": list(args or []), "options": options})
+                if method == "getKeyframes":
+                    return [{"index": 1, "time": 0.0, "value": 12.0, "inInterpolation": "LINEAR", "outInterpolation": "LINEAR", "inEase": [], "outEase": []}]
+                if method == "removeKeyframes":
+                    return {"compId": 201, "layerId": 21, "removedCount": 2, "removedIndices": [1, 2], "remainingCount": 0, "remainingKeyframes": []}
+                return {"id": 21, "compId": 201, "name": "Layer"}
+
+        client = PathKeyframeClient()
+        ae = AfterEffects(client=client)
+        layer = LayerProxy(ae, {"id": 21, "compId": 201})
+        blur_path = ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"]
+        project_path = "C:/work/a2a.aep"
+
+        keys = layer.get_keyframes(blur_path, timeout_ms=300)
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(client.calls[-1]["method"], "getKeyframes")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, blur_path])
+        self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 300})
+        self.assertEqual(len(layer.getKeyframes(blur_path)), 1)
+
+        layer.set_keyframes(
+            blur_path,
+            [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 24.0, "interpolation": "BEZIER"}],
+            expected_project_path=project_path,
+            undo_name="Key blur",
+            timeout_ms=500,
+        )
+        self.assertEqual(client.calls[-1]["method"], "setKeyframesWithOptions")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, {
+            "path": blur_path,
+            "keyframes": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 24.0, "interpolation": "BEZIER"}],
+            "expectedProjectPath": project_path,
+            "undoName": "Key blur",
+        }])
+        self.assertEqual(client.calls[-1]["options"]["timeoutMs"], 500)
+
+        layer.setKeyframes(
+            blur_path,
+            [{"time": 0.5, "value": 10.0}],
+            expectedProjectPath=project_path,
+            undoName="Key blur camel",
+        )
+        self.assertEqual(client.calls[-1]["args"][2]["undoName"], "Key blur camel")
+
+        rm = layer.remove_keyframes(blur_path, indices=[2, 1], expected_project_path=project_path, undo_name="Rm blur")
+        self.assertEqual(rm["removedCount"], 2)
+        self.assertEqual(client.calls[-1]["method"], "removeKeyframes")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, {
+            "expectedProjectPath": project_path,
+            "path": blur_path,
+            "undoName": "Rm blur",
+            "indices": [2, 1],
+        }])
+        layer.removeKeyframes("opacity", times=[0.0, 1.0], timeTolerance=0.01, expectedProjectPath=project_path)
+        self.assertEqual(client.calls[-1]["args"][2], {
+            "expectedProjectPath": project_path,
+            "property": "opacity",
+            "timeTolerance": 0.01,
+            "times": [0.0, 1.0],
+        })
+        layer.remove_keyframes("opacity", start_time=0.0, end_time=1.0, expected_project_path=project_path)
+        self.assertEqual(client.calls[-1]["args"][2]["startTime"], 0.0)
+        self.assertEqual(client.calls[-1]["args"][2]["endTime"], 1.0)
+        layer.remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path)
+        self.assertTrue(client.calls[-1]["args"][2]["all"])
+
+        before = len(client.calls)
+        for bad_call in (
+            lambda: layer.get_keyframes([]),
+            lambda: layer.get_keyframes([""]),
+            lambda: layer.get_keyframes([0]),
+            lambda: layer.get_keyframes([True]),  # type: ignore[list-item]
+            lambda: layer.get_keyframes(""),
+            lambda: layer.set_keyframes(blur_path, [], expected_project_path=project_path),
+            lambda: layer.set_keyframes(blur_path, [{"time": 0, "value": 1}]),
+            lambda: layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path="  "),
+            lambda: layer.set_keyframes("opacity", [{"time": 0, "value": 1}], undo_name=" "),
+            lambda: layer.remove_keyframes(blur_path, indices=[1]),
+            lambda: layer.remove_keyframes(blur_path, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, indices=[1], remove_all=True, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, indices=[1, 1], expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, indices=[True], expected_project_path=project_path),  # type: ignore[list-item]
+            lambda: layer.remove_keyframes(blur_path, indices=[0], expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, times=[], expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, start_time=1.0, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, start_time=2.0, end_time=1.0, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, remove_all=True, time_tolerance=0.9, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, remove_all=1, expected_project_path=project_path),  # type: ignore[arg-type]
+            lambda: LayerProxy(ae, {"index": 1, "compId": 201}).get_keyframes(blur_path),
+            lambda: LayerProxy(ae, {"id": 21}).remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path),
+        ):
+            with self.assertRaises((TypeError, ValueError)):
+                bad_call()
+        self.assertEqual(len(client.calls), before)
+
+        # Older bridge without removeKeyframes fails closed for path mode and guarded writes.
+        client.methods = {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]}
+        with self.assertRaises(CapabilityError):
+            layer.get_keyframes(blur_path)
+        with self.assertRaises(CapabilityError):
+            layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path=project_path)
+        with self.assertRaises(CapabilityError):
+            layer.set_keyframes("opacity", [{"time": 0, "value": 1}], expected_project_path=project_path)
+        with self.assertRaises(CapabilityError):
+            layer.remove_keyframes("opacity", remove_all=True, expected_project_path=project_path)
+        self.assertEqual(len(client.calls), before)
+        # Legacy string transform keyframes remain compatible without removeKeyframes.
+        layer.set_keyframes("opacity", [{"time": 0, "value": 1}])
+        self.assertEqual(client.calls[-1]["method"], "setKeyframes")
+
     def test_all_photoshop_layer_calls_preserve_document_scope(self):
         client = CapturingClient()
         session = PhotoshopSession(client)

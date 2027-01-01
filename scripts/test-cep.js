@@ -147,6 +147,7 @@ async function main() {
   testExtendScriptDispatchers();
   testAfterEffectsPropertiesAndEffects();
   testAfterEffectsDiscovery();
+  testAfterEffectsPropertyPathKeyframes();
   testAfterEffectsFontsAndTextStyles();
   testAfterEffectsProjectEdits();
   console.log("CEP bridge protocol test passed");
@@ -3578,6 +3579,499 @@ function loadDispatcher(file, globals) {
   vm.runInNewContext(fs.readFileSync(file, "utf8"), context, { filename: file });
   assert.strictEqual(typeof context.adobepyDispatch, "function");
   return context;
+}
+
+function testAfterEffectsPropertyPathKeyframes() {
+  for (const rel of [
+    "bridges/cep/after-effects/host/dispatcher.jsx",
+    "bridges/cep/after-effects/dist/json.jsx",
+    "bridges/cep/after-effects/dist/dom.jsx",
+  ]) {
+    const rawBytes = fs.readFileSync(path.join(root, rel));
+    const nonAsciiIdx = rawBytes.findIndex((b) => b >= 0x80);
+    assert.strictEqual(
+      nonAsciiIdx,
+      -1,
+      `${rel} must remain pure ASCII for ExtendScript $.evalFile on non-UTF-8 Windows locales (found byte 0x${(rawBytes[nonAsciiIdx] || 0).toString(16)} at offset ${nonAsciiIdx})`,
+    );
+  }
+  const dispatcher = fs.readFileSync(path.join(root, "bridges/cep/after-effects/host/dispatcher.jsx"), "utf8");
+  const expectedPath = "C:/projects/a2a_demo.aep";
+  const otherPath = "C:/projects/other.aep";
+
+  function createProperty({
+    name,
+    matchName,
+    valueType = "OneD",
+    isSpatial = false,
+    canVaryOverTime = true,
+    hasMin = false,
+    minValue = undefined,
+    hasMax = false,
+    maxValue = undefined,
+    isSeparationLeader = false,
+    dimensionsSeparated = false,
+    isSeparationFollower = false,
+    separationLeader = null,
+    validInterps = ["LINEAR", "BEZIER", "HOLD"],
+    failOnWriteIndex = -1,
+    throwOnEaseRead = false,
+    propertyIndex = 1,
+    easeDimsOverride = null,
+  }) {
+    const keys = [];
+    const removeCalls = [];
+    let writeCount = 0;
+    const dims = easeDimsOverride !== null
+      ? easeDimsOverride
+      : (matchName === "ADBE Orientation" ? 1 : (valueType === "TwoD" ? 2 : (valueType === "ThreeD" ? 3 : 1)));
+    return {
+      name,
+      matchName,
+      propertyIndex,
+      propertyType: "PROPERTY",
+      propertyValueType: valueType,
+      isSpatial,
+      canVaryOverTime,
+      hasMin,
+      minValue,
+      hasMax,
+      maxValue,
+      isSeparationLeader,
+      dimensionsSeparated,
+      isSeparationFollower,
+      separationLeader,
+      get numKeys() { return keys.length; },
+      _keys: keys,
+      _removeCalls: removeCalls,
+      _getWriteCount() { return writeCount; },
+      isInterpolationTypeValid(interp) {
+        return validInterps.includes(interp);
+      },
+      setValueAtTime(time, value) {
+        writeCount += 1;
+        if (failOnWriteIndex === writeCount) {
+          throw new Error("Simulated host write failure");
+        }
+        const existing = keys.find((k) => Math.abs(k.time - time) <= 1e-4);
+        if (existing) {
+          existing.value = Array.isArray(value) ? value.slice() : value;
+          return;
+        }
+        const defaultEase = () => Array.from({ length: dims }, () => ({ speed: 0, influence: 33.333 }));
+        keys.push({
+          time,
+          value: Array.isArray(value) ? value.slice() : value,
+          inInterpolation: validInterps.includes("LINEAR") ? "LINEAR" : validInterps[0],
+          outInterpolation: validInterps.includes("LINEAR") ? "LINEAR" : validInterps[0],
+          inEase: defaultEase(),
+          outEase: defaultEase(),
+        });
+        keys.sort((a, b) => a.time - b.time);
+      },
+      removeKey(index) {
+        removeCalls.push(index);
+        if (index < 1 || index > keys.length) {
+          throw new Error("removeKey index out of range: " + index);
+        }
+        keys.splice(index - 1, 1);
+      },
+      keyTime(index) { return keys[index - 1].time; },
+      keyValue(index) { return keys[index - 1].value; },
+      nearestKeyIndex(time) {
+        let best = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < keys.length; i += 1) {
+          const diff = Math.abs(keys[i].time - time);
+          if (diff < bestDiff) { bestDiff = diff; best = i + 1; }
+        }
+        return best;
+      },
+      keyInInterpolationType(index) { return keys[index - 1].inInterpolation; },
+      keyOutInterpolationType(index) { return keys[index - 1].outInterpolation; },
+      setInterpolationTypeAtKey(index, inType, outType) {
+        keys[index - 1].inInterpolation = inType;
+        keys[index - 1].outInterpolation = outType;
+      },
+      keyInTemporalEase(index) {
+        if (throwOnEaseRead) throw new Error("Temporal ease unavailable");
+        return keys[index - 1].inEase;
+      },
+      keyOutTemporalEase(index) {
+        if (throwOnEaseRead) throw new Error("Temporal ease unavailable");
+        return keys[index - 1].outEase;
+      },
+      setTemporalEaseAtKey(index, inEase, outEase) {
+        if (inEase.length !== dims || outEase.length !== dims) {
+          throw new Error("Expected " + dims + " ease entries, got " + inEase.length + "/" + outEase.length);
+        }
+        keys[index - 1].inEase = inEase.map((e) => ({ speed: e.speed, influence: e.influence }));
+        keys[index - 1].outEase = outEase.map((e) => ({ speed: e.speed, influence: e.influence }));
+      },
+    };
+  }
+
+  function createGroup(name, matchName, children, propertyType = "NAMED_GROUP") {
+    return {
+      name,
+      matchName,
+      propertyType,
+      get numProperties() { return children.length; },
+      property(key) {
+        if (typeof key === "number") return children[key - 1] || null;
+        return children.find((child) => child.matchName === key || child.name === key) || null;
+      },
+    };
+  }
+
+  function makeEnv({ threeDLayer = false, separated = false, locked = false, projectPath = expectedPath } = {}) {
+    const undoLog = [];
+    const blur1Param = createProperty({
+      name: "Blurriness",
+      matchName: "ADBE Gaussian Blur 2-0001",
+      valueType: "OneD",
+      hasMin: true,
+      minValue: 0,
+      hasMax: true,
+      maxValue: 500,
+    });
+    const blur1 = createGroup("Gaussian Blur", "ADBE Gaussian Blur 2", [blur1Param], "INDEXED_GROUP");
+    const blur2Param = createProperty({ name: "Blurriness", matchName: "ADBE Gaussian Blur 2-0001", valueType: "OneD" });
+    const blur2 = createGroup("Gaussian Blur 2", "ADBE Gaussian Blur 2", [blur2Param], "INDEXED_GROUP");
+    const fillColor = createProperty({ name: "Color", matchName: "ADBE Fill-0002", valueType: "COLOR" });
+    const fillFx = createGroup("Fill", "ADBE Fill", [fillColor], "INDEXED_GROUP");
+    const checkboxParam = createProperty({
+      name: "Checkbox",
+      matchName: "ADBE Checkbox Control-0001",
+      valueType: "OneD",
+      validInterps: ["HOLD"],
+      throwOnEaseRead: true,
+    });
+    const checkboxFx = createGroup("Checkbox Control", "ADBE Checkbox Control", [checkboxParam], "INDEXED_GROUP");
+    const customParam = createProperty({ name: "Levels", matchName: "ADBE Easy Levels2-0002", valueType: "CUSTOM_VALUE" });
+    const customFx = createGroup("Levels", "ADBE Easy Levels2", [customParam], "INDEXED_GROUP");
+    const staticOnlyParam = createProperty({ name: "Static", matchName: "ADBE Static Test", valueType: "OneD", canVaryOverTime: false });
+    const noValueParam = createProperty({ name: "GroupDivider", matchName: "ADBE NoValue Test", valueType: "NO_VALUE" });
+    const failingParam = createProperty({ name: "Failing", matchName: "ADBE Fail Test", valueType: "OneD", failOnWriteIndex: 2 });
+    const effectParade = createGroup("Effects", "ADBE Effect Parade", [
+      blur1, blur2, fillFx, checkboxFx, customFx, staticOnlyParam, noValueParam, failingParam,
+    ], "INDEXED_GROUP");
+
+    const trimEnd = createProperty({ name: "End", matchName: "ADBE Vector Trim End", valueType: "OneD", hasMin: true, minValue: 0, hasMax: true, maxValue: 100 });
+    const trimGroup = createGroup("Trim Paths 1", "ADBE Vector Filter - Trim", [trimEnd]);
+    const contentsGroup = createGroup("Contents", "ADBE Root Vectors Group", [trimGroup], "INDEXED_GROUP");
+
+    const posLeader = createProperty({
+      name: "Position",
+      matchName: "ADBE Position",
+      valueType: "ThreeD_SPATIAL",
+      isSpatial: true,
+      isSeparationLeader: true,
+      dimensionsSeparated: separated,
+    });
+    const posX = createProperty({
+      name: "X Position",
+      matchName: "ADBE Position_0",
+      valueType: "OneD",
+      isSeparationFollower: true,
+      separationLeader: posLeader,
+    });
+    const posY = createProperty({
+      name: "Y Position",
+      matchName: "ADBE Position_1",
+      valueType: "OneD",
+      isSeparationFollower: true,
+      separationLeader: posLeader,
+    });
+    const posZ = createProperty({
+      name: "Z Position",
+      matchName: "ADBE Position_2",
+      valueType: "OneD",
+      isSeparationFollower: true,
+      separationLeader: posLeader,
+    });
+    const rotX = createProperty({ name: "X Rotation", matchName: "ADBE Rotate X", valueType: "OneD" });
+    const rotY = createProperty({ name: "Y Rotation", matchName: "ADBE Rotate Y", valueType: "OneD" });
+    const rotZ = createProperty({ name: "Z Rotation", matchName: "ADBE Rotate Z", valueType: "OneD" });
+    const orient = createProperty({ name: "Orientation", matchName: "ADBE Orientation", valueType: "ThreeD", easeDimsOverride: 1 });
+    const scaleProp = createProperty({ name: "Scale", matchName: "ADBE Scale", valueType: "ThreeD" });
+    const txGroup = createGroup("Transform", "ADBE Transform Group", [posLeader, posX, posY, posZ, rotX, rotY, rotZ, orient, scaleProp]);
+
+    const layer = {
+      id: 101,
+      index: 1,
+      name: "Shape 1",
+      typeName: "ShapeLayer",
+      locked,
+      threeDLayer,
+      numProperties: 3,
+      property(key) {
+        if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return effectParade;
+        if (key === 2 || key === "ADBE Root Vectors Group" || key === "Contents") return contentsGroup;
+        if (key === 3 || key === "ADBE Transform Group" || key === "Transform") return txGroup;
+        return null;
+      },
+    };
+    const comp = {
+      id: 501,
+      index: 1,
+      name: "Main",
+      typeName: "Composition",
+      numLayers: 1,
+      duration: 10,
+      frameRate: 24,
+      layer(i) { return i === 1 ? layer : null; },
+    };
+    const ctx = {
+      File: function (p) { this.fsName = String(p).replace(/\\/g, "/"); },
+      KeyframeEase: function (speed, influence) { this.speed = speed; this.influence = influence; },
+      KeyframeInterpolationType: { LINEAR: "LINEAR", BEZIER: "BEZIER", HOLD: "HOLD" },
+      PropertyType: { PROPERTY: "PROPERTY", INDEXED_GROUP: "INDEXED_GROUP", NAMED_GROUP: "NAMED_GROUP" },
+      PropertyValueType: {
+        NO_VALUE: "NO_VALUE",
+        OneD: "OneD",
+        TwoD: "TwoD",
+        ThreeD: "ThreeD",
+        TwoD_SPATIAL: "TwoD_SPATIAL",
+        ThreeD_SPATIAL: "ThreeD_SPATIAL",
+        COLOR: "COLOR",
+        LAYER_INDEX: "LAYER_INDEX",
+        MASK_INDEX: "MASK_INDEX",
+        CUSTOM_VALUE: "CUSTOM_VALUE",
+      },
+      app: {
+        beginUndoGroup(name) { undoLog.push(["begin", name]); },
+        endUndoGroup() { undoLog.push(["end"]); },
+        project: {
+          file: { fsName: projectPath },
+          numItems: 1,
+          item(i) { return i === 1 ? comp : null; },
+        },
+      },
+    };
+    vm.runInNewContext(dispatcher, ctx, { filename: "dispatcher.jsx" });
+    return {
+      ctx,
+      undoLog,
+      props: { blur1Param, blur2Param, fillColor, checkboxParam, trimEnd, posLeader, posX, posY, posZ, rotX, rotY, rotZ, orient, scaleProp, failingParam },
+    };
+  }
+
+  // Non-Transform Effect (OneD, COLOR) and Shape Trim Paths via segmented paths.
+  const env = makeEnv({ threeDLayer: true, separated: true });
+  const blurPath = ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"];
+  const setBlur = dispatch(env.ctx, "a2a_blur_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath,
+    expectedProjectPath: expectedPath,
+    undoName: "Animate blur",
+    keyframes: [
+      { time: 0, value: 0, interpolation: "LINEAR" },
+      { time: 1, value: 25, inInterpolation: "BEZIER", inEase: { speed: 0, influence: 65 } },
+      { time: 2, value: 50, outInterpolation: "HOLD" },
+      { time: 3, value: 10 },
+    ],
+  }]);
+  assert.ok(!setBlur.error, setBlur.error && setBlur.error.message);
+  assert.deepStrictEqual(env.undoLog, [["begin", "Animate blur"], ["end"]]);
+  const blurKeys = dispatch(env.ctx, "a2a_blur_get", "layer", "getKeyframes", [501, 101, blurPath]).result;
+  assert.strictEqual(blurKeys.length, 4);
+  assert.strictEqual(blurKeys[1].inEase[0].influence, 65);
+  assert.strictEqual(blurKeys[2].outInterpolation, "HOLD");
+
+  // COLOR accepts RGB and RGBA; Trim Paths End works via segmented matchNames.
+  const fillPath = ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"];
+  assert.ok(!dispatch(env.ctx, "a2a_fill_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: fillPath,
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: [1, 0, 0] }, { time: 1, value: [0, 1, 0, 1] }],
+  }]).error);
+  assert.strictEqual(dispatch(env.ctx, "a2a_fill_get", "layer", "getKeyframes", [501, 101, fillPath]).result.length, 2);
+  const trimPath = ["ADBE Root Vectors Group", "ADBE Vector Filter - Trim", "ADBE Vector Trim End"];
+  assert.ok(!dispatch(env.ctx, "a2a_trim_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: trimPath,
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 0 }, { time: 1, value: 100 }],
+  }]).error);
+  assert.deepStrictEqual(dispatch(env.ctx, "a2a_trim_get", "layer", "getKeyframes", [501, 101, trimPath]).result.map((k) => k.value), [0, 100]);
+
+  // 3D Rotation & Orientation (1-element ease despite ThreeD value type).
+  const orientPath = ["ADBE Transform Group", "ADBE Orientation"];
+  assert.ok(!dispatch(env.ctx, "a2a_orient_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: orientPath,
+    expectedProjectPath: expectedPath,
+    keyframes: [
+      { time: 0, value: [0, 0, 0], outEase: { speed: 0, influence: 60 } },
+      { time: 1, value: [10, 20, 30], inEase: [{ speed: 0, influence: 70 }] },
+    ],
+  }]).error);
+  assert.strictEqual(dispatch(env.ctx, "a2a_orient_get", "layer", "getKeyframes", [501, 101, orientPath]).result[1].inEase.length, 1);
+  assert.strictEqual(dispatch(env.ctx, "a2a_orient_bad_ease", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: orientPath,
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: [0, 0, 0], outEase: [{ speed: 0, influence: 50 }, { speed: 0, influence: 50 }, { speed: 0, influence: 50 }] }],
+  }]).error.code, -32004);
+  assert.ok(!dispatch(env.ctx, "a2a_roty_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    property: "y_rotation",
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 0 }, { time: 1, value: 90 }],
+  }]).error);
+  assert.strictEqual(dispatch(env.ctx, "a2a_roty_get", "layer", "getKeyframes", [501, 101, "y_rotation"]).result.length, 2);
+
+  // Separated dimensions: follower Position_0/1/2 succeed, leader Position rejected.
+  const posXPath = ["ADBE Transform Group", "ADBE Position_0"];
+  assert.ok(!dispatch(env.ctx, "a2a_posx_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: posXPath,
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 100 }, { time: 1, value: 300 }],
+  }]).error);
+  assert.deepStrictEqual(dispatch(env.ctx, "a2a_posx_get", "layer", "getKeyframes", [501, 101, "x_position"]).result.map((k) => k.value), [100, 300]);
+  assert.match(dispatch(env.ctx, "a2a_pos_leader_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Transform Group", "ADBE Position"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: [0, 0, 0] }],
+  }]).error.message, /separated/i);
+  assert.match(dispatch(env.ctx, "a2a_pos_leader_get", "layer", "getKeyframes", [501, 101, "position"]).error.message, /separated/i);
+  assert.match(dispatch(env.ctx, "a2a_pos_leader_rm", "layer", "removeKeyframes", [501, 101, {
+    property: "position", all: true, expectedProjectPath: expectedPath,
+  }]).error.message, /separated/i);
+
+  // removeKeyframes: descending index removal, times, range (including empty no-op), all.
+  env.undoLog.length = 0;
+  const rmByIdx = dispatch(env.ctx, "a2a_rm_idx", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, indices: [1, 3], expectedProjectPath: expectedPath, undoName: "Remove blur keys",
+  }]).result;
+  assert.deepStrictEqual(normalizeVmValue(env.props.blur1Param._removeCalls), [3, 1], "must delete in descending index order");
+  assert.deepStrictEqual(normalizeVmValue(rmByIdx.removedIndices), [1, 3]);
+  assert.deepStrictEqual(normalizeVmValue(rmByIdx.removedTimes), [0, 2]);
+  assert.strictEqual(rmByIdx.removedCount, 2);
+  assert.strictEqual(rmByIdx.remainingCount, 2);
+  assert.deepStrictEqual(rmByIdx.remainingKeyframes.map((k) => k.value), [25, 10]);
+  assert.deepStrictEqual(env.undoLog, [["begin", "Remove blur keys"], ["end"]]);
+
+  env.undoLog.length = 0;
+  const rmEmpty = dispatch(env.ctx, "a2a_rm_empty", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, startTime: 5, endTime: 6, expectedProjectPath: expectedPath,
+  }]).result;
+  assert.strictEqual(rmEmpty.removedCount, 0);
+  assert.strictEqual(env.undoLog.length, 0, "empty range must not open an undo group");
+
+  const rmByTime = dispatch(env.ctx, "a2a_rm_time", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, times: [1], expectedProjectPath: expectedPath,
+  }]).result;
+  assert.strictEqual(rmByTime.removedCount, 1);
+  assert.strictEqual(rmByTime.remainingCount, 1);
+
+  const rmAll = dispatch(env.ctx, "a2a_rm_all", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, all: true, expectedProjectPath: expectedPath,
+  }]).result;
+  assert.strictEqual(rmAll.removedCount, 1);
+  assert.strictEqual(rmAll.remainingCount, 0);
+
+  // HOLD-only property rejects BEZIER preflight; safe ease read returns [].
+  assert.match(dispatch(env.ctx, "a2a_cb_bad", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Checkbox Control", "ADBE Checkbox Control-0001"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1, interpolation: "BEZIER" }],
+  }]).error.message, /interpolation/i);
+  assert.ok(!dispatch(env.ctx, "a2a_cb_ok", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Checkbox Control", "ADBE Checkbox Control-0001"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1, interpolation: "HOLD" }],
+  }]).error);
+  const cbRead = dispatch(env.ctx, "a2a_cb_read", "layer", "getKeyframes", [501, 101, ["ADBE Effect Parade", "ADBE Checkbox Control", "ADBE Checkbox Control-0001"]]).result;
+  assert.deepStrictEqual(cbRead[0].inEase, []);
+
+  // Ambiguous duplicate effect, wrong project, missing expectedProjectPath, locked, invalid types, legacy rejection.
+  assert.match(dispatch(env.ctx, "a2a_ambig", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Gaussian Blur 2", "ADBE Gaussian Blur 2-0001"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 5 }],
+  }]).error.message, /ambiguous/i);
+  assert.match(dispatch(env.ctx, "a2a_legacy_path", "layer", "setKeyframes", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 5 }],
+  }]).error.message, /setKeyframesWithOptions/i);
+  assert.match(dispatch(env.ctx, "a2a_wrong_proj", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: otherPath, keyframes: [{ time: 0, value: 5 }],
+  }]).error.message, /path mismatch/i);
+  assert.match(dispatch(env.ctx, "a2a_no_proj", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, keyframes: [{ time: 0, value: 5 }],
+  }]).error.message, /path mismatch/i);
+  assert.match(dispatch(env.ctx, "a2a_bad_name_comp", "layer", "setKeyframesWithOptions", ["Main", 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 5 }],
+  }]).error.message, /stable composition id/i);
+  assert.match(dispatch(env.ctx, "a2a_custom", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Easy Levels2", "ADBE Easy Levels2-0002"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 0 }],
+  }]).error.message, /unsupported/i);
+  assert.match(dispatch(env.ctx, "a2a_static", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Static Test"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1 }],
+  }]).error.message, /vary over time/i);
+  assert.match(dispatch(env.ctx, "a2a_noval", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE NoValue Test"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1 }],
+  }]).error.message, /no value/i);
+  assert.match(dispatch(env.ctx, "a2a_range", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 999 }],
+  }]).error.message, /out of range/i);
+  assert.match(dispatch(env.ctx, "a2a_empty_kf", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [],
+  }]).error.message, /non-empty/i);
+  assert.match(dispatch(env.ctx, "a2a_unknown_opt", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1 }], extra: true,
+  }]).error.message, /unsupported/i);
+  assert.strictEqual(env.props.blur1Param.numKeys, 0, "rejected writes must not mutate keyframes");
+
+  // removeKeyframes preflight errors: out of range, duplicate, missing time, ambiguous time, mixed selectors.
+  assert.ok(!dispatch(env.ctx, "a2a_seed_rm", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1 }, { time: 0.0005, value: 2 }],
+  }]).error);
+  for (const badOpts of [
+    { path: blurPath, indices: [5], expectedProjectPath: expectedPath },
+    { path: blurPath, indices: [1, 1], expectedProjectPath: expectedPath },
+    { path: blurPath, times: [9], expectedProjectPath: expectedPath },
+    { path: blurPath, times: [0], timeTolerance: 1e-3, expectedProjectPath: expectedPath },
+    { path: blurPath, indices: [1], all: true, expectedProjectPath: expectedPath },
+    { path: blurPath, startTime: 0, expectedProjectPath: expectedPath },
+    { path: blurPath, all: false, expectedProjectPath: expectedPath },
+  ]) {
+    assert.strictEqual(dispatch(env.ctx, "a2a_rm_bad", "layer", "removeKeyframes", [501, 101, badOpts]).error.code, -32004);
+  }
+  assert.strictEqual(env.props.blur1Param.numKeys, 2);
+
+  // finally always closes undo group on mid-batch host write error.
+  env.undoLog.length = 0;
+  assert.match(dispatch(env.ctx, "a2a_fail_mid", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Fail Test"],
+    expectedProjectPath: expectedPath,
+    undoName: "Mid fail",
+    keyframes: [{ time: 0, value: 1 }, { time: 1, value: 2 }],
+  }]).error.message, /simulated host write failure/i);
+  assert.deepStrictEqual(env.undoLog, [["begin", "Mid fail"], ["end"]]);
+
+  // 2D layer rejects 3D-only properties; unseparated layer rejects follower; locked layer rejects writes/removals.
+  const env2d = makeEnv({ threeDLayer: false, separated: false, locked: false });
+  for (const p of [
+    ["ADBE Transform Group", "ADBE Rotate X"],
+    ["ADBE Transform Group", "ADBE Rotate Y"],
+    ["ADBE Transform Group", "ADBE Orientation"],
+  ]) {
+    assert.match(dispatch(env2d.ctx, "a2a_2d_reject", "layer", "getKeyframes", [501, 101, p]).error.message, /threeDLayer/i);
+  }
+  assert.match(dispatch(env2d.ctx, "a2a_unsep_follower", "layer", "getKeyframes", [501, 101, ["ADBE Transform Group", "ADBE Position_0"]]).error.message, /not separated/i);
+  const env2dSep = makeEnv({ threeDLayer: false, separated: true, locked: false });
+  assert.match(dispatch(env2dSep.ctx, "a2a_2d_posz_reject", "layer", "getKeyframes", [501, 101, ["ADBE Transform Group", "ADBE Position_2"]]).error.message, /threeDLayer/i);
+
+  const envLocked = makeEnv({ threeDLayer: true, separated: true, locked: true });
+  assert.match(dispatch(envLocked.ctx, "a2a_locked_set", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1 }],
+  }]).error.message, /locked/i);
+  assert.match(dispatch(envLocked.ctx, "a2a_locked_rm", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, all: true, expectedProjectPath: expectedPath,
+  }]).error.message, /locked/i);
 }
 
 function runCepPanel(bundle, context) {

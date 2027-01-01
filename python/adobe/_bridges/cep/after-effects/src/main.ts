@@ -42,6 +42,7 @@ startCepBridge({
         "getKeyframes",
         "setKeyframes",
         "setKeyframesWithOptions",
+        "removeKeyframes",
         "moveToBeginning",
         "moveToEnd",
         "moveBefore",

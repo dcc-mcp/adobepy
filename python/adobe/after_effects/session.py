@@ -1659,10 +1659,30 @@ class LayerProxy:
 
     def get_keyframes(
         self,
-        property_name: str,
+        property_name: str | list[str | int],
         *,
         timeout_ms: int | None = None,
     ) -> list[dict[str, Any]]:
+        if isinstance(property_name, list):
+            validated_path = _validate_property_keyframe_path(property_name)
+            layer_id = self._stable_layer_id()
+            if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
+                raise ValueError("LayerProxy requires a stable composition id")
+            # Path-mode keyframe reads require an A2a bridge; probe removeKeyframes
+            # so older bridges fail closed instead of coercing the path array to a string.
+            self._session.require_method("layer", "removeKeyframes")
+            self._session.require_method("layer", "getKeyframes")
+            payload = self._session.invoke(
+                "layer",
+                "getKeyframes",
+                self.comp_id,
+                layer_id,
+                validated_path,
+                options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+            )
+            return list(payload) if isinstance(payload, list) else []
+        if not isinstance(property_name, str) or not property_name:
+            raise ValueError("property_name must be a non-empty string or non-empty property path list")
         payload = self._session.invoke(
             "layer",
             "getKeyframes",
@@ -1675,7 +1695,7 @@ class LayerProxy:
 
     def getKeyframes(
         self,
-        propertyName: str,
+        propertyName: str | list[str | int],
         *,
         timeoutMs: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -1683,11 +1703,54 @@ class LayerProxy:
 
     def set_keyframes(
         self,
-        property_name: str,
+        property_name: str | list[str | int],
         keyframes: list[dict[str, Any]],
         *,
+        expected_project_path: str | None = None,
+        undo_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
+        if isinstance(property_name, list):
+            validated_path = _validate_property_keyframe_path(property_name)
+            if not isinstance(keyframes, list) or not keyframes:
+                raise ValueError("keyframes must be a non-empty list for property path writes")
+            if len(keyframes) > 10000:
+                raise ValueError("keyframes batch exceeds maximum size of 10000")
+            if not isinstance(expected_project_path, str) or not expected_project_path.strip():
+                raise ValueError("expected_project_path is required for property path keyframe writes")
+            if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
+                raise ValueError("undo_name must be a non-empty string or None")
+            layer_id = self._stable_layer_id()
+            if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
+                raise ValueError("LayerProxy requires a stable composition id")
+            self._session.require_method("layer", "removeKeyframes")
+            self._session.require_method("layer", "setKeyframesWithOptions")
+            request_payload: dict[str, Any] = {
+                "path": validated_path,
+                "keyframes": keyframes,
+                "expectedProjectPath": expected_project_path,
+            }
+            if undo_name is not None:
+                request_payload["undoName"] = undo_name
+            payload = self._session.invoke(
+                "layer",
+                "setKeyframesWithOptions",
+                self.comp_id,
+                layer_id,
+                request_payload,
+                options=_modal_options(
+                    command_name=undo_name,
+                    default_command_name="Set property keyframes",
+                    timeout_ms=timeout_ms,
+                ),
+            )
+            return LayerProxy(self._session, payload or self._payload)
+        if not isinstance(property_name, str) or not property_name:
+            raise ValueError("property_name must be a non-empty string or non-empty property path list")
+        if expected_project_path is not None and (not isinstance(expected_project_path, str) or not expected_project_path.strip()):
+            raise ValueError("expected_project_path must be a non-empty string or None")
+        if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
+            raise ValueError("undo_name must be a non-empty string or None")
         # Only curve fields require the extended dispatcher method. Ignore
         # compatibility metadata such as ``index`` for value-only writes.
         curve_fields = (
@@ -1701,7 +1764,12 @@ class LayerProxy:
             "outEase",
             "out_ease",
         )
-        if any(
+        uses_extended_guard = expected_project_path is not None or undo_name is not None
+        if uses_extended_guard:
+            self._session.require_method("layer", "removeKeyframes")
+            self._session.require_method("layer", "setKeyframesWithOptions")
+            method = "setKeyframesWithOptions"
+        elif any(
             key.get(field) is not None
             for key in keyframes
             for field in curve_fields
@@ -1711,24 +1779,173 @@ class LayerProxy:
             self._session.require_method("layer", method)
         else:
             method = "setKeyframes"
+        legacy_payload: dict[str, Any] = {"property": property_name, "keyframes": keyframes}
+        if expected_project_path is not None:
+            legacy_payload["expectedProjectPath"] = expected_project_path
+        if undo_name is not None:
+            legacy_payload["undoName"] = undo_name
+        layer_key = self._stable_layer_id() if expected_project_path is not None else self._layer_key
+        if expected_project_path is not None and (isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id):
+            raise ValueError("LayerProxy requires a stable composition id")
         payload = self._session.invoke(
             "layer",
             method,
             self.comp_id,
-            self._layer_key,
-            {"property": property_name, "keyframes": keyframes},
-            options=_modal_options(timeout_ms=timeout_ms),
+            layer_key,
+            legacy_payload,
+            options=_modal_options(
+                command_name=undo_name,
+                default_command_name="Set property keyframes",
+                timeout_ms=timeout_ms,
+            ),
         )
         return LayerProxy(self._session, payload or self._payload)
 
     def setKeyframes(
         self,
-        propertyName: str,
+        propertyName: str | list[str | int],
         keyframes: list[dict[str, Any]],
         *,
+        expectedProjectPath: str | None = None,
+        undoName: str | None = None,
         timeoutMs: int | None = None,
     ) -> "LayerProxy":
-        return self.set_keyframes(propertyName, keyframes, timeout_ms=timeoutMs)
+        return self.set_keyframes(
+            propertyName,
+            keyframes,
+            expected_project_path=expectedProjectPath,
+            undo_name=undoName,
+            timeout_ms=timeoutMs,
+        )
+
+    def remove_keyframes(
+        self,
+        target: str | list[str | int],
+        *,
+        indices: list[int] | None = None,
+        times: list[float] | None = None,
+        start_time: float | None = None,
+        end_time: float | None = None,
+        remove_all: bool = False,
+        time_tolerance: float | None = None,
+        expected_project_path: str | None = None,
+        undo_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Remove keyframes in descending index order inside a single undo group."""
+        if not isinstance(expected_project_path, str) or not expected_project_path.strip():
+            raise ValueError("expected_project_path is required for remove_keyframes")
+        if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
+            raise ValueError("undo_name must be a non-empty string or None")
+        if not isinstance(remove_all, bool):
+            raise TypeError("remove_all must be a bool")
+        if (start_time is None) != (end_time is None):
+            raise ValueError("start_time and end_time must be provided together")
+        has_range = start_time is not None and end_time is not None
+        selector_count = sum(
+            (
+                indices is not None,
+                times is not None,
+                has_range,
+                remove_all,
+            )
+        )
+        if selector_count != 1:
+            raise ValueError("Specify exactly one selector: indices, times, start_time/end_time, or remove_all=True")
+        request_payload: dict[str, Any] = {"expectedProjectPath": expected_project_path}
+        if isinstance(target, list):
+            request_payload["path"] = _validate_property_keyframe_path(target)
+        elif isinstance(target, str) and target:
+            request_payload["property"] = target
+        else:
+            raise ValueError("target must be a non-empty string or non-empty property path list")
+        if undo_name is not None:
+            request_payload["undoName"] = undo_name
+        if time_tolerance is not None:
+            if isinstance(time_tolerance, bool) or not isinstance(time_tolerance, (int, float)) or not math.isfinite(float(time_tolerance)):
+                raise ValueError("time_tolerance must be a finite number within [0, 0.5]")
+            tol = float(time_tolerance)
+            if tol < 0.0 or tol > 0.5:
+                raise ValueError("time_tolerance must be a finite number within [0, 0.5]")
+            request_payload["timeTolerance"] = tol
+        if indices is not None:
+            if not isinstance(indices, list) or not indices:
+                raise ValueError("indices must be a non-empty list of 1-based positive integers")
+            seen_indices: set[int] = set()
+            validated_indices: list[int] = []
+            for idx in indices:
+                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1:
+                    raise ValueError("indices must contain 1-based positive integers")
+                if idx in seen_indices:
+                    raise ValueError(f"duplicate keyframe index: {idx}")
+                seen_indices.add(idx)
+                validated_indices.append(idx)
+            request_payload["indices"] = validated_indices
+        elif times is not None:
+            if not isinstance(times, list) or not times:
+                raise ValueError("times must be a non-empty list of finite numbers")
+            validated_times: list[float] = []
+            for value in times:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    raise ValueError("times must contain finite numbers")
+                validated_times.append(float(value))
+            request_payload["times"] = validated_times
+        elif has_range:
+            if isinstance(start_time, bool) or not isinstance(start_time, (int, float)) or not math.isfinite(float(start_time)):
+                raise ValueError("start_time must be a finite number")
+            if isinstance(end_time, bool) or not isinstance(end_time, (int, float)) or not math.isfinite(float(end_time)):
+                raise ValueError("end_time must be a finite number")
+            start_f = float(start_time)
+            end_f = float(end_time)
+            if start_f > end_f:
+                raise ValueError("start_time must be less than or equal to end_time")
+            request_payload["startTime"] = start_f
+            request_payload["endTime"] = end_f
+        elif remove_all:
+            request_payload["all"] = True
+        layer_id = self._stable_layer_id()
+        if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
+            raise ValueError("LayerProxy requires a stable composition id")
+        self._session.require_method("layer", "removeKeyframes")
+        return self._session.invoke(
+            "layer",
+            "removeKeyframes",
+            self.comp_id,
+            layer_id,
+            request_payload,
+            options=_modal_options(
+                command_name=undo_name,
+                default_command_name="Remove property keyframes",
+                timeout_ms=timeout_ms,
+            ),
+        )
+
+    def removeKeyframes(
+        self,
+        target: str | list[str | int],
+        *,
+        indices: list[int] | None = None,
+        times: list[float] | None = None,
+        startTime: float | None = None,
+        endTime: float | None = None,
+        removeAll: bool = False,
+        timeTolerance: float | None = None,
+        expectedProjectPath: str | None = None,
+        undoName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.remove_keyframes(
+            target,
+            indices=indices,
+            times=times,
+            start_time=startTime,
+            end_time=endTime,
+            remove_all=removeAll,
+            time_tolerance=timeTolerance,
+            expected_project_path=expectedProjectPath,
+            undo_name=undoName,
+            timeout_ms=timeoutMs,
+        )
 
     def move_to_beginning(self, *, timeout_ms: int | None = None) -> "LayerProxy":
         return self._move("moveToBeginning", timeout_ms=timeout_ms)
@@ -2658,6 +2875,13 @@ def _validate_layer_time(value: Any, name: str) -> float:
 
 _LIST_PROPERTIES_MAX_DEPTH_LIMIT = 16
 _LIST_PROPERTIES_MAX_NODES_LIMIT = 2000
+
+
+def _validate_property_keyframe_path(path: list[str | int]) -> list[str | int]:
+    validated = _validate_property_discovery_path(path)
+    if not validated:
+        raise ValueError("property path must be a non-empty list")
+    return validated
 
 
 def _validate_property_discovery_path(path: list[str | int] | None) -> list[str | int]:
