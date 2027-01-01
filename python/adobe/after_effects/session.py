@@ -2940,9 +2940,11 @@ def _is_known_non_spatial_keyframe_target(
     path: list[str | int],
     receipt_match_name: str | None,
     resolved_segments: list[dict[str, Any]] | None,
+    receipt_prop_name: str | None = None,
 ) -> bool:
     root_mn: str | None = None
     seg_leaf_mn: str | None = None
+    seg_leaf_nm: str | None = None
     if resolved_segments:
         raw_root_mn = resolved_segments[0].get("matchName")
         if isinstance(raw_root_mn, str) and raw_root_mn:
@@ -2950,6 +2952,9 @@ def _is_known_non_spatial_keyframe_target(
         raw_leaf_mn = resolved_segments[-1].get("matchName")
         if isinstance(raw_leaf_mn, str) and raw_leaf_mn:
             seg_leaf_mn = raw_leaf_mn
+        raw_leaf_nm = resolved_segments[-1].get("name")
+        if isinstance(raw_leaf_nm, str) and raw_leaf_nm:
+            seg_leaf_nm = raw_leaf_nm
     if root_mn is None and isinstance(path[0], str) and path[0]:
         root_mn = path[0]
     leaf_mns: set[str] = set()
@@ -2970,10 +2975,16 @@ def _is_known_non_spatial_keyframe_target(
         and root_mn == "ADBE Transform Group"
         and not receipt_match_name
         and not seg_leaf_mn
-        and isinstance(path[1], str)
-        and path[1] in {"Scale", "Orientation"}
     ):
-        return True
+        leaf_display_names: set[str] = set()
+        if isinstance(path[1], str) and path[1]:
+            leaf_display_names.add(path[1])
+        if seg_leaf_nm:
+            leaf_display_names.add(seg_leaf_nm)
+        if isinstance(receipt_prop_name, str) and receipt_prop_name:
+            leaf_display_names.add(receipt_prop_name)
+        if leaf_display_names & {"Scale", "Orientation"}:
+            return True
     return False
 
 
@@ -3280,7 +3291,9 @@ def _validate_remove_keyframes_receipt(
             raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimedRemainingKeys; {hint}")
         if retimed_raw and removed_count == 0:
             raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys with zero removals; {hint}")
-        if retimed_raw and _is_known_non_spatial_keyframe_target(target, path, receipt_match_name, resolved_segments):
+        if retimed_raw and _is_known_non_spatial_keyframe_target(
+            target, path, receipt_match_name, resolved_segments, receipt_prop_name
+        ):
             raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys on non-spatial property; {hint}")
         prev_retimed_idx = 0
         for entry in retimed_raw:

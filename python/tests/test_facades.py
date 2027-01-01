@@ -2246,17 +2246,111 @@ class FacadeTests(unittest.TestCase):
             layer.remove_keyframes(["ADBE Transform Group", 6], start_time=1.8, end_time=2.2, expected_project_path=project_path)
         with self.assertRaisesRegex(RuntimeError, hint_pat):
             layer.removeKeyframes(["ADBE Transform Group", 6], startTime=1.8, endTime=2.2, expectedProjectPath=project_path)
-        # Legitimate spatial / effect / numeric-index paths remain accepted with retimedRemainingKeys.
-        for spatial_target, receipt_path, leaf_mn in (
-            (["ADBE Transform Group", "ADBE Position"], ["ADBE Transform Group", "ADBE Position"], "ADBE Position"),
-            ("position", ["ADBE Transform Group", "ADBE Position"], "ADBE Position"),
-            ("anchor_point", ["ADBE Transform Group", "ADBE Anchor Point"], "ADBE Anchor Point"),
+        # PR #191 roving R3 P2: Transform numeric leaf without canonical matchName must still reject Scale/Orientation
+        # via verified resolvedSegments[-1].name or propertyName (paired numeric vs string path controls, dual entry).
+        for disp_name in ("Scale", "Orientation"):
+            base_segs_no_mn = [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": "", "name": disp_name, "matchedBy": "name"},
+            ]
+            base_segs_idx_no_mn = [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": "", "name": disp_name, "matchedBy": "index"},
+            ]
+            for req_target, rec_leaf, segs, top_prop in (
+                # Display-name request normalized by bridge to numeric slot 9 vs string leaf.
+                (["ADBE Transform Group", disp_name], 9, base_segs_no_mn, disp_name),
+                (["ADBE Transform Group", disp_name], disp_name, base_segs_no_mn, disp_name),
+                # Explicit numeric request with resolvedSegments + propertyName, resolvedSegments only, or propertyName only.
+                (["ADBE Transform Group", 9], 9, base_segs_idx_no_mn, disp_name),
+                (["ADBE Transform Group", 9], 9, base_segs_idx_no_mn, None),
+                (["ADBE Transform Group", 9], 9, None, disp_name),
+            ):
+                for snake_kw, camel_kw, conflict_time in non_spatial_conflicts:
+                    normal_rec: dict[str, Any] = {
+                        "compId": 201, "layerId": 21,
+                        "path": ["ADBE Transform Group", rec_leaf],
+                        "matchName": "",
+                        "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                        "remainingCount": 3,
+                        "remainingKeyframes": [
+                            {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                            {"index": 2, "time": 1.0, "value": [20.0, 0.0, 0.0]},
+                            {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                        ],
+                    }
+                    if segs is not None:
+                        normal_rec["resolvedSegments"] = segs
+                    if top_prop is not None:
+                        normal_rec["propertyName"] = top_prop
+                    client.call = lambda *a, _r=normal_rec, **kw: _r
+                    self.assertEqual(
+                        layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)["removedCount"],
+                        1,
+                    )
+                    self.assertEqual(
+                        layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)["removedCount"],
+                        1,
+                    )
+                    conflict_no_rt = {
+                        **normal_rec,
+                        "remainingKeyframes": [
+                            {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                            {"index": 2, "time": conflict_time, "value": [20.0, 0.0, 0.0]},
+                            {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                        ],
+                    }
+                    client.call = lambda *a, _r=conflict_no_rt, **kw: _r
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+                    conflict_with_rt = {
+                        **conflict_no_rt,
+                        "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": conflict_time}],
+                    }
+                    client.call = lambda *a, _r=conflict_with_rt, **kw: _r
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+        # Pure numeric Transform leaf with NO display/canonical leaf evidence stays allowed (no hard-coded slot).
+        opaque_transform_slot_rec = {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Transform Group", 9],
+            "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+            "remainingCount": 3,
+            "remainingKeyframes": [
+                {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                {"index": 2, "time": 2.1, "value": [100.0, 0.0, 0.0]},
+                {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+            ],
+            "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
+        }
+        client.call = lambda *a, _r=opaque_transform_slot_rec, **kw: _r
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Transform Group", 9], indices=[3], expected_project_path=project_path)["removedCount"],
+            1,
+        )
+        self.assertEqual(
+            layer.removeKeyframes(["ADBE Transform Group", 9], indices=[3], expectedProjectPath=project_path)["removedCount"],
+            1,
+        )
+        # Legitimate spatial / effect (including effects named "Scale"/"Orientation") / numeric-index paths remain accepted.
+        for spatial_target, receipt_path, leaf_mn, leaf_nm in (
+            (["ADBE Transform Group", "ADBE Position"], ["ADBE Transform Group", "ADBE Position"], "ADBE Position", None),
+            ("position", ["ADBE Transform Group", "ADBE Position"], "ADBE Position", None),
+            ("anchor_point", ["ADBE Transform Group", "ADBE Anchor Point"], "ADBE Anchor Point", None),
             (
                 ["ADBE Effect Parade", "ADBE Point Control", "ADBE Point Control-0001"],
                 ["ADBE Effect Parade", "ADBE Point Control", "ADBE Point Control-0001"],
                 "ADBE Point Control-0001",
+                None,
             ),
-            (["ADBE Effect Parade", 1, 1], ["ADBE Effect Parade", 1, 1], "ADBE Point Control-0001"),
+            (["ADBE Effect Parade", 1, 1], ["ADBE Effect Parade", 1, 1], "ADBE Point Control-0001", None),
+            (["ADBE Effect Parade", 1, 1], ["ADBE Effect Parade", 1, 1], "", "Scale"),
+            (["ADBE Effect Parade", "CustomFx", "Scale"], ["ADBE Effect Parade", "CustomFx", "Scale"], "", "Scale"),
+            (["ADBE Effect Parade", "CustomFx", "Orientation"], ["ADBE Effect Parade", "CustomFx", "Orientation"], "", "Orientation"),
         ):
             spatial_receipt = {
                 "compId": 201, "layerId": 21,
@@ -2271,6 +2365,8 @@ class FacadeTests(unittest.TestCase):
                 ],
                 "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
             }
+            if leaf_nm is not None:
+                spatial_receipt["propertyName"] = leaf_nm
             client.call = lambda *a, _r=spatial_receipt, **kw: _r
             self.assertEqual(
                 layer.remove_keyframes(spatial_target, indices=[3], expected_project_path=project_path)["removedCount"],
