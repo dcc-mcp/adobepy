@@ -1638,6 +1638,86 @@ class FacadeTests(unittest.TestCase):
             layer.remove_keyframes(["ADBE Effect Parade", "BlurA", "ADBE Gaussian Blur 2-0001"], remove_all=True, expected_project_path=project_path)["removedCount"],
             0,
         )
+        # R4 P2-08: effect display name starting with "ADBE " is accepted with or without resolvedSegments.
+        adbe_red_path = ["ADBE Effect Parade", "ADBE red", "ADBE Fill-0002"]
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                {"matchName": "ADBE Fill", "name": "ADBE red", "matchedBy": "name"},
+                {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Fill-0002",
+            "propertyName": "Color",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)["removedCount"], 1)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "matchName": "ADBE Fill-0002",
+            "propertyName": "Color",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)["removedCount"], 1)
+        # Unordered unique times request succeeds.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 2, "removedIndices": [1, 3], "removedTimes": [0.0, 2.0],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 10.0}],
+        }
+        self.assertEqual(layer.remove_keyframes(blur_path, times=[2.0, 0.0], expected_project_path=project_path)["removedCount"], 2)
+        # R4 P2-08 negative cases: bogus leaf, wrong resolvedSegments name, ambiguous/duplicate times, wrapped remainingKeyframes error.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0002"],
+            "matchName": "ADBE Gaussian Blur 2-0002",
+            "propertyName": "Blur Dimensions",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "removal may have occurred"):
+            layer.remove_keyframes(["ADBE Effect Parade", 1, "Blurriness"], remove_all=True, expected_project_path=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                {"matchName": "ADBE Fill", "name": "WrongName", "matchedBy": "name"},
+                {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Fill-0002",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "removal may have occurred"):
+            layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [1.0],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.25, "value": 20.0}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.remove_keyframes(blur_path, times=[1.125], time_tolerance=0.25, expected_project_path=project_path)
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.removeKeyframes(blur_path, times=[1.125], timeTolerance=0.25, expectedProjectPath=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 2, "removedIndices": [1, 2], "removedTimes": [1.0, 1.25],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.remove_keyframes(blur_path, times=[1.125, 1.125], time_tolerance=0.25, expected_project_path=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 10.0, "inInterpolation": "UNKNOWN"}],
+        }
+        with self.assertRaisesRegex(RuntimeError, r"removal may have occurred; inspect the layer before retrying"):
+            layer.remove_keyframes(blur_path, indices=[1], expected_project_path=project_path)
         client.call = orig_call
 
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.

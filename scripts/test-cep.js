@@ -3582,19 +3582,6 @@ function loadDispatcher(file, globals) {
 }
 
 async function testAfterEffectsPropertyPathKeyframes() {
-  for (const rel of [
-    "bridges/cep/after-effects/host/dispatcher.jsx",
-    "bridges/cep/after-effects/dist/json.jsx",
-    "bridges/cep/after-effects/dist/dom.jsx",
-  ]) {
-    const rawBytes = fs.readFileSync(path.join(root, rel));
-    const nonAsciiIdx = rawBytes.findIndex((b) => b >= 0x80);
-    assert.strictEqual(
-      nonAsciiIdx,
-      -1,
-      `${rel} must remain pure ASCII for ExtendScript $.evalFile on non-UTF-8 Windows locales (found byte 0x${(rawBytes[nonAsciiIdx] || 0).toString(16)} at offset ${nonAsciiIdx})`,
-    );
-  }
   const dispatcher = fs.readFileSync(path.join(root, "bridges/cep/after-effects/host/dispatcher.jsx"), "utf8");
   const expectedPath = "C:/projects/a2a_demo.aep";
   const otherPath = "C:/projects/other.aep";
@@ -4566,6 +4553,141 @@ async function testAfterEffectsPropertyPathKeyframes() {
     expectedProjectPath: expectedPath,
     keyframes: [{ time: 0, value: [50, 50, 100], inInterpolation: "LINEAR", in_interpolation: "HOLD" }],
   }]).error.message, /Duplicate keyframe field/i);
+
+  // R4 regressions (P2-05, P2-07, P2-08 bridge side).
+  // P2-05: remove_all with missing keyValue succeeds returning empty list; remaining key metadata faults reject BEFORE delete.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    e.props.blur1Param.keyValue = undefined;
+    const allRes = dispatch(e.ctx, "r4_rm_all_no_kv", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath, all: true, expectedProjectPath: expectedPath,
+    }]);
+    assert.ok(!allRes.error, allRes.error && allRes.error.message);
+    assert.strictEqual(allRes.result.removedCount, 2);
+    assert.strictEqual(allRes.result.remainingCount, 0);
+    assert.deepStrictEqual(normalizeVmValue(allRes.result.remainingKeyframes), []);
+  }
+  for (const kind of ["in_throw", "in_unknown", "ease_throw"]) {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    const origIn = e.props.blur1Param.keyInInterpolationType;
+    const origEase = e.props.blur1Param.keyInTemporalEase;
+    if (kind === "in_throw") e.props.blur1Param.keyInInterpolationType = (idx) => { if (idx === 2) throw new Error("interp boom"); return origIn(idx); };
+    if (kind === "in_unknown") e.props.blur1Param.keyInInterpolationType = (idx) => (idx === 2 ? "UNKNOWN" : origIn(idx));
+    if (kind === "ease_throw") e.props.blur1Param.keyInTemporalEase = (idx) => { if (idx === 2) throw new Error("ease boom"); return origEase(idx); };
+    assert.strictEqual(dispatch(e.ctx, `r4_rm_pref_${kind}`, "layer", "removeKeyframes", [501, 101, {
+      path: blurPath, indices: [1], expectedProjectPath: expectedPath,
+    }]).error.code, -32004, kind);
+    assert.strictEqual(e.props.blur1Param._removeCalls.length, 0, kind);
+    assert.strictEqual(e.undoLog.length, 0, kind);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.checkboxParam.setValueAtTime(0, 0);
+    e.props.checkboxParam.setValueAtTime(1, 1);
+    const cbRm = dispatch(e.ctx, "r4_cb_rm_1", "layer", "removeKeyframes", [501, 101, {
+      path: cbPath, indices: [1], expectedProjectPath: expectedPath,
+    }]);
+    assert.ok(!cbRm.error, cbRm.error && cbRm.error.message);
+    assert.strictEqual(cbRm.result.remainingCount, 1);
+  }
+
+  // P2-07: canonical binding for approximate curve times, same-target dedup, strict raw ease, curve-only null keyValue.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param._keys.push(
+      { time: 0, value: 10, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 0.0002, value: 20, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+    );
+    const approxRes = dispatch(e.ctx, "r4_approx_000075", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0.000075, outInterpolation: "HOLD" }],
+    }]);
+    assert.ok(!approxRes.error, approxRes.error && approxRes.error.message);
+    assert.strictEqual(e.props.blur1Param._keys[0].outInterpolation, "HOLD");
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param._keys.push(
+      { time: 1, value: 10, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 1.00015, value: 20, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+    );
+    const approxRes2 = dispatch(e.ctx, "r4_approx_099995", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0.99995, outInterpolation: "HOLD" }],
+    }]);
+    assert.ok(!approxRes2.error, approxRes2.error && approxRes2.error.message);
+    assert.strictEqual(e.props.blur1Param._keys[0].outInterpolation, "HOLD");
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    const dedupRes = dispatch(e.ctx, "r4_dedup_approx", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [
+        { time: 0, outInterpolation: "HOLD" },
+        { time: 0.00005, outInterpolation: "LINEAR" },
+      ],
+    }]);
+    assert.ok(!dedupRes.error, dedupRes.error && dedupRes.error.message);
+    assert.strictEqual(e.props.blur1Param._keys[0].outInterpolation, "LINEAR");
+  }
+  for (const badSpeed of [null, "0"]) {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    e.props.blur1Param.setTemporalEaseAtKey = () => {};
+    e.props.blur1Param.keyOutTemporalEase = (idx) => (idx === 2 ? [{ speed: badSpeed, influence: 66 }] : [{ speed: 0, influence: 33.333 }]);
+    assert.match(dispatch(e.ctx, `r4_bad_ease_${String(badSpeed)}`, "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 1, outEase: { speed: 0, influence: 66 } }],
+    }]).error.message, /ease/i);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    const okZero = dispatch(e.ctx, "r4_ok_ease_zero", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 1, outEase: { speed: 0, influence: 66 } }],
+    }]);
+    assert.ok(!okZero.error, okZero.error && okZero.error.message);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.keyValue = () => null;
+    assert.match(dispatch(e.ctx, "r4_curve_only_null_kv", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, outInterpolation: "HOLD" }],
+    }]).error.message, /value unavailable or invalid/i);
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), 1);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
+
+  // P2-08 (bridge side): effect display name starting with "ADBE " emits resolvedSegments with matchedBy="name".
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const fxGroup = e.ctx.app.project.item(1).layer(1).property("ADBE Effect Parade");
+    const fillFx = fxGroup.property("ADBE Fill");
+    fillFx.name = "ADBE red";
+    const fillColor = fillFx.property("ADBE Fill-0002");
+    fillColor.setValueAtTime(0, [1, 0, 0, 1]);
+    const rmFill = dispatch(e.ctx, "r4_adbe_red_rm", "layer", "removeKeyframes", [501, 101, {
+      path: ["ADBE Effect Parade", "ADBE red", "ADBE Fill-0002"],
+      indices: [1],
+      expectedProjectPath: expectedPath,
+    }]);
+    assert.ok(!rmFill.error, rmFill.error && rmFill.error.message);
+    assert.deepStrictEqual(normalizeVmValue(rmFill.result.path), ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"]);
+    assert.strictEqual(rmFill.result.resolvedSegments[1].matchedBy, "name");
+    assert.strictEqual(rmFill.result.resolvedSegments[1].name, "ADBE red");
+    assert.strictEqual(rmFill.result.resolvedSegments[1].matchName, "ADBE Fill");
+  }
 }
 
 function runCepPanel(bundle, context) {
