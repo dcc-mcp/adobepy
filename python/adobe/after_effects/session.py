@@ -2922,6 +2922,60 @@ _EXTENDED_TRANSFORM_MAP: dict[str, str] = {
     "z_position": "ADBE Position_2",
 }
 
+_NON_SPATIAL_TRANSFORM_MATCH_NAMES = {
+    "ADBE Scale",
+    "ADBE Orientation",
+    "ADBE Rotate X",
+    "ADBE Rotate Y",
+    "ADBE Rotate Z",
+    "ADBE Opacity",
+    "ADBE Position_0",
+    "ADBE Position_1",
+    "ADBE Position_2",
+}
+
+
+def _is_known_non_spatial_keyframe_target(
+    target: str | list[str | int],
+    path: list[str | int],
+    receipt_match_name: str | None,
+    resolved_segments: list[dict[str, Any]] | None,
+) -> bool:
+    root_mn: str | None = None
+    seg_leaf_mn: str | None = None
+    if resolved_segments:
+        raw_root_mn = resolved_segments[0].get("matchName")
+        if isinstance(raw_root_mn, str) and raw_root_mn:
+            root_mn = raw_root_mn
+        raw_leaf_mn = resolved_segments[-1].get("matchName")
+        if isinstance(raw_leaf_mn, str) and raw_leaf_mn:
+            seg_leaf_mn = raw_leaf_mn
+    if root_mn is None and isinstance(path[0], str) and path[0]:
+        root_mn = path[0]
+    leaf_mns: set[str] = set()
+    if receipt_match_name:
+        leaf_mns.add(receipt_match_name)
+    if seg_leaf_mn:
+        leaf_mns.add(seg_leaf_mn)
+    if isinstance(path[-1], str) and path[-1]:
+        leaf_mns.add(path[-1])
+    if isinstance(target, str):
+        alias_mn = _LEGACY_TRANSFORM_MAP.get(target) or _EXTENDED_TRANSFORM_MAP.get(target)
+        if alias_mn:
+            leaf_mns.add(alias_mn)
+    if leaf_mns & _NON_SPATIAL_TRANSFORM_MATCH_NAMES:
+        return True
+    if (
+        len(path) == 2
+        and root_mn == "ADBE Transform Group"
+        and not receipt_match_name
+        and not seg_leaf_mn
+        and isinstance(path[1], str)
+        and path[1] in {"Scale", "Orientation"}
+    ):
+        return True
+    return False
+
 
 def _require_stable_id(value: Any, label: str) -> int | str:
     if isinstance(value, bool) or not isinstance(value, (int, str)):
@@ -3226,6 +3280,8 @@ def _validate_remove_keyframes_receipt(
             raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimedRemainingKeys; {hint}")
         if retimed_raw and removed_count == 0:
             raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys with zero removals; {hint}")
+        if retimed_raw and _is_known_non_spatial_keyframe_target(target, path, receipt_match_name, resolved_segments):
+            raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys on non-spatial property; {hint}")
         prev_retimed_idx = 0
         for entry in retimed_raw:
             if not isinstance(entry, dict) or set(entry.keys()) != {"index", "previousTime", "time"}:

@@ -2158,6 +2158,128 @@ class FacadeTests(unittest.TestCase):
             client.call = lambda *a, _r=bad_receipt, **kw: _r
             with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
                 layer.remove_keyframes(target_path, expected_project_path=project_path, **rm_kwargs)
+        # PR #191 roving R2 P2: reject retimedRemainingKeys on known non-spatial properties (Scale, Orientation, etc.)
+        # across both remove_keyframes and removeKeyframes while preserving normal & spatial behavior.
+        non_spatial_targets = (
+            (["ADBE Transform Group", "ADBE Scale"], "ADBE Scale", "Scale"),
+            ("scale", "ADBE Scale", "Scale"),
+            ("orientation", "ADBE Orientation", "Orientation"),
+        )
+        non_spatial_conflicts = (
+            ({"times": [2.0]}, {"times": [2.0]}, 2.0),
+            ({"times": [2.0], "time_tolerance": 0.125}, {"times": [2.0], "timeTolerance": 0.125}, 1.9),
+            ({"start_time": 1.8, "end_time": 2.2}, {"startTime": 1.8, "endTime": 2.2}, 1.9),
+        )
+        hint_pat = r"removal may have occurred; inspect the layer before retrying"
+        for req_target, leaf_mn, leaf_nm in non_spatial_targets:
+            base_segs = [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": leaf_mn, "name": leaf_nm, "matchedBy": "matchName"},
+            ]
+            for snake_kw, camel_kw, conflict_time in non_spatial_conflicts:
+                normal_receipt = {
+                    "compId": 201, "layerId": 21,
+                    "path": ["ADBE Transform Group", leaf_mn],
+                    "resolvedSegments": base_segs,
+                    "matchName": leaf_mn,
+                    "propertyName": leaf_nm,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [20.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                    ],
+                }
+                client.call = lambda *a, _r=normal_receipt, **kw: _r
+                self.assertEqual(
+                    layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)["removedCount"],
+                    1,
+                )
+                self.assertEqual(
+                    layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)["removedCount"],
+                    1,
+                )
+                conflict_no_retimed = {
+                    **normal_receipt,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                        {"index": 2, "time": conflict_time, "value": [20.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                    ],
+                }
+                client.call = lambda *a, _r=conflict_no_retimed, **kw: _r
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+                conflict_with_retimed = {
+                    **conflict_no_retimed,
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": conflict_time}],
+                }
+                client.call = lambda *a, _r=conflict_with_retimed, **kw: _r
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+        # Numeric-index non-spatial Transform target carrying matchName="ADBE Scale" must also be rejected.
+        indexed_scale_receipt = {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Transform Group", 6],
+            "resolvedSegments": [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": "ADBE Scale", "name": "Scale", "matchedBy": "index"},
+            ],
+            "matchName": "ADBE Scale",
+            "propertyName": "Scale",
+            "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+            "remainingCount": 3,
+            "remainingKeyframes": [
+                {"index": 1, "time": 0.0, "value": [100.0, 100.0, 100.0]},
+                {"index": 2, "time": 1.9, "value": [120.0, 120.0, 120.0]},
+                {"index": 3, "time": 3.0, "value": [140.0, 140.0, 140.0]},
+            ],
+            "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.9}],
+        }
+        client.call = lambda *a, _r=indexed_scale_receipt, **kw: _r
+        with self.assertRaisesRegex(RuntimeError, hint_pat):
+            layer.remove_keyframes(["ADBE Transform Group", 6], start_time=1.8, end_time=2.2, expected_project_path=project_path)
+        with self.assertRaisesRegex(RuntimeError, hint_pat):
+            layer.removeKeyframes(["ADBE Transform Group", 6], startTime=1.8, endTime=2.2, expectedProjectPath=project_path)
+        # Legitimate spatial / effect / numeric-index paths remain accepted with retimedRemainingKeys.
+        for spatial_target, receipt_path, leaf_mn in (
+            (["ADBE Transform Group", "ADBE Position"], ["ADBE Transform Group", "ADBE Position"], "ADBE Position"),
+            ("position", ["ADBE Transform Group", "ADBE Position"], "ADBE Position"),
+            ("anchor_point", ["ADBE Transform Group", "ADBE Anchor Point"], "ADBE Anchor Point"),
+            (
+                ["ADBE Effect Parade", "ADBE Point Control", "ADBE Point Control-0001"],
+                ["ADBE Effect Parade", "ADBE Point Control", "ADBE Point Control-0001"],
+                "ADBE Point Control-0001",
+            ),
+            (["ADBE Effect Parade", 1, 1], ["ADBE Effect Parade", 1, 1], "ADBE Point Control-0001"),
+        ):
+            spatial_receipt = {
+                "compId": 201, "layerId": 21,
+                "path": receipt_path,
+                "matchName": leaf_mn,
+                "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                "remainingCount": 3,
+                "remainingKeyframes": [
+                    {"index": 1, "time": 0.0, "value": [0.0, 0.0]},
+                    {"index": 2, "time": 2.1, "value": [100.0, 50.0]},
+                    {"index": 3, "time": 3.0, "value": [200.0, 100.0]},
+                ],
+                "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
+            }
+            client.call = lambda *a, _r=spatial_receipt, **kw: _r
+            self.assertEqual(
+                layer.remove_keyframes(spatial_target, indices=[3], expected_project_path=project_path)["removedCount"],
+                1,
+            )
+            self.assertEqual(
+                layer.removeKeyframes(spatial_target, indices=[3], expectedProjectPath=project_path)["removedCount"],
+                1,
+            )
         client.call = orig_call
 
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.
