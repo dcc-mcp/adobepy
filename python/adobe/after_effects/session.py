@@ -37,24 +37,40 @@ class AfterEffects(AfterEffectsSession):
     def fonts(self) -> dict[str, Any]:
         return self.app.fonts
 
+    def get_effects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """RPC adapter for app.getEffects; prefer list_available_effects()."""
+        return self.list_available_effects(*args, **kwargs)
+
+    def getEffects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.get_effects(*args, **kwargs)
+
     def list_available_effects(
         self,
         *,
         query: str | None = None,
         category: str | None = None,
+        limit: int | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
         """List installed After Effects effects from app.effects without mutating the project."""
-        return self.app.list_available_effects(query=query, category=category, timeout_ms=timeout_ms)
+        return self.app.list_available_effects(
+            query=query, category=category, limit=limit, timeout_ms=timeout_ms
+        )
 
     def listAvailableEffects(
         self,
         *,
         query: str | None = None,
         category: str | None = None,
+        limit: int | None = None,
         timeoutMs: int | None = None,
     ) -> dict[str, Any]:
-        return self.list_available_effects(query=query, category=category, timeout_ms=timeoutMs)
+        return self.list_available_effects(
+            query=query, category=category, limit=limit, timeout_ms=timeoutMs
+        )
+
+    def get_effects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.app.get_effects(*args, **kwargs)
 
     @property
     def activeProject(self) -> "ProjectProxy | None":
@@ -115,6 +131,13 @@ class AfterEffectsApp:
     def getFonts(self) -> dict[str, Any]:
         return self.get_fonts()
 
+    def get_effects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """RPC adapter for app.getEffects; prefer list_available_effects()."""
+        return self.list_available_effects(*args, **kwargs)
+
+    def getEffects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.get_effects(*args, **kwargs)
+
     @property
     def fonts(self) -> dict[str, Any]:
         return self.get_fonts()
@@ -124,6 +147,7 @@ class AfterEffectsApp:
         *,
         query: str | None = None,
         category: str | None = None,
+        limit: int | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
         """List installed After Effects effects from app.effects without mutating the project."""
@@ -131,11 +155,15 @@ class AfterEffectsApp:
             raise TypeError("query must be a str or None")
         if category is not None and not isinstance(category, str):
             raise TypeError("category must be a str or None")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+            raise ValueError("limit must be a non-negative integer or None")
         filter_payload: dict[str, Any] = {}
         if query is not None:
             filter_payload["query"] = query
         if category is not None:
             filter_payload["category"] = category
+        if limit is not None:
+            filter_payload["limit"] = limit
         self._session.require_method("app", "getEffects")
         options = {"timeoutMs": timeout_ms} if timeout_ms is not None else None
         return self._session.invoke("app", "getEffects", filter_payload or None, options=options)
@@ -145,9 +173,12 @@ class AfterEffectsApp:
         *,
         query: str | None = None,
         category: str | None = None,
+        limit: int | None = None,
         timeoutMs: int | None = None,
     ) -> dict[str, Any]:
-        return self.list_available_effects(query=query, category=category, timeout_ms=timeoutMs)
+        return self.list_available_effects(
+            query=query, category=category, limit=limit, timeout_ms=timeoutMs
+        )
 
     @property
     def active_project(self) -> "ProjectProxy | None":
@@ -1352,6 +1383,8 @@ class LayerProxy:
         only_animated: bool = False,
         include_expressions: bool = True,
         include_hidden: bool = False,
+        include_values: bool = False,
+        time: float | None = None,
         timeout_ms: int | None = None,
     ) -> dict[str, Any]:
         """Inspect layer properties and metadata read-only with bounded traversal."""
@@ -1362,6 +1395,8 @@ class LayerProxy:
             only_animated=only_animated,
             include_expressions=include_expressions,
             include_hidden=include_hidden,
+            include_values=include_values,
+            time=time,
         )
         return self._property_call(
             "layer",
@@ -1380,6 +1415,8 @@ class LayerProxy:
         onlyAnimated: bool = False,
         includeExpressions: bool = True,
         includeHidden: bool = False,
+        includeValues: bool = False,
+        time: float | None = None,
         timeoutMs: int | None = None,
     ) -> dict[str, Any]:
         return self.list_properties(
@@ -1389,6 +1426,8 @@ class LayerProxy:
             only_animated=onlyAnimated,
             include_expressions=includeExpressions,
             include_hidden=includeHidden,
+            include_values=includeValues,
+            time=time,
             timeout_ms=timeoutMs,
         )
 
@@ -2651,6 +2690,8 @@ def _validate_list_properties_options(
     only_animated: bool,
     include_expressions: bool,
     include_hidden: bool,
+    include_values: bool = False,
+    time: float | None = None,
 ) -> dict[str, Any]:
     if isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 0 or max_depth > _LIST_PROPERTIES_MAX_DEPTH_LIMIT:
         raise ValueError(f"max_depth must be an integer within [0, {_LIST_PROPERTIES_MAX_DEPTH_LIMIT}]")
@@ -2660,13 +2701,20 @@ def _validate_list_properties_options(
         ("only_animated", only_animated),
         ("include_expressions", include_expressions),
         ("include_hidden", include_hidden),
+        ("include_values", include_values),
     ):
         if not isinstance(value, bool):
             raise TypeError(f"{name} must be a bool")
-    return {
+    if time is not None and (isinstance(time, bool) or not isinstance(time, (int, float)) or not math.isfinite(time) or time < 0):
+        raise ValueError("time must be a non-negative finite number or None")
+    options = {
         "maxDepth": max_depth,
         "maxNodes": max_nodes,
         "onlyAnimated": only_animated,
         "includeExpressions": include_expressions,
         "includeHidden": include_hidden,
+        "includeValues": include_values,
     }
+    if time is not None:
+        options["time"] = float(time)
+    return options

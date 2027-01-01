@@ -1331,6 +1331,16 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 250})
         self.assertEqual(session.app.list_available_effects(category="")["matchedCount"], 1)
         self.assertEqual(client.calls[-1]["args"], [{"category": ""}])
+        self.assertEqual(session.list_available_effects(limit=1)["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"limit": 1}])
+        self.assertEqual(session.listAvailableEffects(query="blur", limit=2)["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"query": "blur", "limit": 2}])
+        self.assertEqual(session.app.getEffects(limit=0)["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"limit": 0}])
+        self.assertEqual(session.get_effects(limit=1)["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"limit": 1}])
+        self.assertEqual(session.app.get_effects(limit=3)["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"limit": 3}])
 
         layer = LayerProxy(session, {"id": 21, "compId": 201})
         res = layer.list_properties()
@@ -1338,15 +1348,17 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(client.calls[-1]["method"], "listProperties")
         self.assertEqual(client.calls[-1]["args"], [201, 21, [], {
             "maxDepth": 3, "maxNodes": 200, "onlyAnimated": False,
-            "includeExpressions": True, "includeHidden": False,
+            "includeExpressions": True, "includeHidden": False, "includeValues": False,
         }])
         layer.listProperties(
             ["ADBE Transform Group"], maxDepth=5, maxNodes=50,
-            onlyAnimated=True, includeExpressions=False, includeHidden=True, timeoutMs=400,
+            onlyAnimated=True, includeExpressions=False, includeHidden=True,
+            includeValues=True, time=0.5, timeoutMs=400,
         )
         self.assertEqual(client.calls[-1]["args"], [201, 21, ["ADBE Transform Group"], {
             "maxDepth": 5, "maxNodes": 50, "onlyAnimated": True,
             "includeExpressions": False, "includeHidden": True,
+            "includeValues": True, "time": 0.5,
         }])
         self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 400})
 
@@ -1354,6 +1366,14 @@ class FacadeTests(unittest.TestCase):
         for bad_call in (
             lambda: session.list_available_effects(query=123),  # type: ignore[arg-type]
             lambda: session.list_available_effects(category=[]),  # type: ignore[arg-type]
+            lambda: session.list_available_effects(limit=-1),
+            lambda: session.list_available_effects(limit=True),  # type: ignore[arg-type]
+            lambda: session.list_available_effects(limit=1.5),  # type: ignore[arg-type]
+            lambda: layer.list_properties(include_values=1),  # type: ignore[arg-type]
+            lambda: layer.list_properties(time=True),  # type: ignore[arg-type]
+            lambda: layer.list_properties(time=-0.1),
+            lambda: layer.list_properties(time=float("nan")),
+            lambda: layer.list_properties(time=float("inf")),
             lambda: layer.list_properties("Transform"),  # type: ignore[arg-type]
             lambda: layer.list_properties([""]),
             lambda: layer.list_properties([0]),
