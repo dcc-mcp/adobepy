@@ -3853,7 +3853,7 @@ function testAfterEffectsPropertyPathKeyframes() {
     return {
       ctx,
       undoLog,
-      props: { blur1Param, blur2Param, fillColor, checkboxParam, trimEnd, posLeader, posX, posY, posZ, rotX, rotY, rotZ, orient, scaleProp, failingParam },
+      props: { blur1Param, blur2Param, fillColor, checkboxParam, customParam, trimEnd, posLeader, posX, posY, posZ, rotX, rotY, rotZ, orient, scaleProp, failingParam },
     };
   }
 
@@ -4072,6 +4072,191 @@ function testAfterEffectsPropertyPathKeyframes() {
   assert.match(dispatch(envLocked.ctx, "a2a_locked_rm", "layer", "removeKeyframes", [501, 101, {
     path: blurPath, all: true, expectedProjectPath: expectedPath,
   }]).error.message, /locked/i);
+
+  // R2 regressions (P1-01..P2-09)
+  // P1-01: range is exact closed interval; timeTolerance rejected outside times selector.
+  const envRange = makeEnv({ threeDLayer: true, separated: true });
+  assert.ok(!dispatch(envRange.ctx, "r2_seed_range", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 0 }, { time: 1, value: 10 }, { time: 1.5, value: 15 }, { time: 2, value: 20 }],
+  }]).error);
+  envRange.undoLog.length = 0;
+  const emptyExact = dispatch(envRange.ctx, "r2_empty_exact", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, startTime: 1.00005, endTime: 1.49995, expectedProjectPath: expectedPath,
+  }]).result;
+  assert.strictEqual(emptyExact.removedCount, 0);
+  assert.strictEqual(emptyExact.remainingCount, 4);
+  assert.strictEqual(envRange.undoLog.length, 0);
+  assert.match(dispatch(envRange.ctx, "r2_tol_range", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, startTime: 1.125, endTime: 1.375, timeTolerance: 0.125, expectedProjectPath: expectedPath,
+  }]).error.message, /timeTolerance/i);
+  assert.match(dispatch(envRange.ctx, "r2_tol_all", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, all: true, timeTolerance: 0.1, expectedProjectPath: expectedPath,
+  }]).error.message, /timeTolerance/i);
+  const inclusiveExact = dispatch(envRange.ctx, "r2_inclusive_exact", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, startTime: 1, endTime: 1.5, expectedProjectPath: expectedPath,
+  }]).result;
+  assert.deepStrictEqual(normalizeVmValue(inclusiveExact.removedTimes), [1, 1.5]);
+  assert.deepStrictEqual(inclusiveExact.remainingKeyframes.map((k) => k.time), [0, 2]);
+
+  // P1-03: stale ID 1 colliding with layer index 1 (actual id=101) rejected for extended aliases & undoName-only.
+  const envId = makeEnv({ threeDLayer: true, separated: true });
+  assert.match(dispatch(envId.ctx, "r2_stale_rotx_get", "layer", "getKeyframes", [501, 1, "x_rotation"]).error.message, /stable id/i);
+  assert.match(dispatch(envId.ctx, "r2_stale_rotx_set", "layer", "setKeyframesWithOptions", [501, 1, {
+    property: "x_rotation", expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1 }],
+  }]).error.message, /stable id/i);
+  assert.match(dispatch(envId.ctx, "r2_undo_only", "layer", "setKeyframesWithOptions", [501, 101, {
+    property: "scale", undoName: "Unsafe", keyframes: [{ time: 0, value: [90, 90, 90] }],
+  }]).error.message, /path mismatch/i);
+  assert.match(dispatch(envId.ctx, "r2_undef_comp", "layer", "getKeyframes", ["undefined", 101, blurPath]).error.message, /composition id/i);
+
+  // P2-04: guarded string validates values; Orientation rejects 2D; COLOR normalizes RGB->RGBA; HDR preserved.
+  const envVal = makeEnv({ threeDLayer: true, separated: true });
+  assert.match(dispatch(envVal.ctx, "r2_scale_bad", "layer", "setKeyframesWithOptions", [501, 101, {
+    property: "scale", expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: [1, 1, 1] }, { time: 1, value: "oops" }],
+  }]).error.message, /dimensions|numeric/i);
+  assert.match(dispatch(envVal.ctx, "r2_ori_2d", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: orientPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: [0, 0, 0] }, { time: 1, value: [10, 20] }],
+  }]).error.message, /dimensions/i);
+  const fillHdr = dispatch(envVal.ctx, "r2_fill_hdr", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: fillPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: [1, 0, 0] }, { time: 1, value: [2.5, -0.1, 0, 1] }],
+  }]);
+  assert.ok(!fillHdr.error, fillHdr.error && fillHdr.error.message);
+  assert.deepStrictEqual(
+    normalizeVmValue(dispatch(envVal.ctx, "r2_fill_hdr_get", "layer", "getKeyframes", [501, 101, fillPath]).result.map((k) => k.value)),
+    [[1, 0, 0, 1], [2.5, -0.1, 0, 1]],
+  );
+  const env2dScale = makeEnv({ threeDLayer: false, separated: false });
+  assert.ok(!dispatch(env2dScale.ctx, "r2_2d_scale_ok", "layer", "setKeyframesWithOptions", [501, 101, {
+    property: "scale", expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: [50, 50] }],
+  }]).error);
+
+  // P2-05: entry field typos, non-string interpolation, ease typos, duplicate camel/snake, HOLD-only ease, missing method.
+  const envPref = makeEnv({ threeDLayer: true, separated: true });
+  for (const [label, opts] of [
+    ["typo_out", { path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1, outInterplation: "HOLD" }] }],
+    ["arr_interp", { path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1, interpolation: ["HOLD"] }] }],
+    ["typo_ease", { path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1, inEase: { influence: 50, sped: 10 } }] }],
+    ["dup_interp", { path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1, inInterpolation: "LINEAR", in_interpolation: "HOLD" }] }],
+    ["dup_ease", { path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 1, inEase: { influence: 50 }, in_ease: { influence: 60 } }] }],
+    ["bad_prop_arr", { property: ["scale"], expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: [1, 1, 1] }] }],
+    ["typo_top", { property: "scale", expected_project_path: expectedPath, keyframes: [{ time: 0, value: [1, 1, 1] }] }],
+  ]) {
+    assert.strictEqual(dispatch(envPref.ctx, `r2_${label}`, "layer", "setKeyframesWithOptions", [501, 101, opts]).error.code, -32004, label);
+  }
+  assert.strictEqual(envPref.props.blur1Param.numKeys, 0);
+  const cbPath = ["ADBE Effect Parade", "ADBE Checkbox Control", "ADBE Checkbox Control-0001"];
+  assert.match(dispatch(envPref.ctx, "r2_cb_ease", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: cbPath, expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1 }, { time: 1, value: 0, interpolation: "HOLD", outEase: { influence: 66 } }],
+  }]).error.message, /ease|bezier/i);
+  assert.strictEqual(envPref.props.checkboxParam.numKeys, 0);
+
+  // P2-06: removeKeyframes rejects opaque types, invalid numKeys, and null keyTime.
+  const envOpaque = makeEnv({ threeDLayer: true, separated: true });
+  envOpaque.props.customParam.setValueAtTime(0, 1);
+  assert.match(dispatch(envOpaque.ctx, "r2_rm_custom", "layer", "removeKeyframes", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Easy Levels2", "ADBE Easy Levels2-0002"],
+    all: true, expectedProjectPath: expectedPath,
+  }]).error.message, /unsupported/i);
+  assert.strictEqual(envOpaque.props.customParam.numKeys, 1);
+
+  const envNullTime = makeEnv({ threeDLayer: true, separated: true });
+  envNullTime.props.blur1Param.setValueAtTime(1, 10);
+  const origKeyTime = envNullTime.props.blur1Param.keyTime;
+  envNullTime.props.blur1Param.keyTime = () => null;
+  assert.match(dispatch(envNullTime.ctx, "r2_rm_null_time", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, times: [0], expectedProjectPath: expectedPath,
+  }]).error.message, /time unavailable/i);
+  envNullTime.props.blur1Param.keyTime = origKeyTime;
+  assert.strictEqual(envNullTime.props.blur1Param.numKeys, 1);
+
+  // P2-07: silent no-op write, wrong remove, unreadable keyValue, and endUndoGroup error preserving original error.
+  const envFault = makeEnv({ threeDLayer: true, separated: true });
+  const realSet = envFault.props.blur1Param.setValueAtTime;
+  envFault.props.blur1Param.setValueAtTime = () => {};
+  assert.match(dispatch(envFault.ctx, "r2_noop_write", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath, keyframes: [{ time: 0, value: 5 }],
+  }]).error.message, /partial changes may remain|empty key set|mismatch/i);
+  envFault.props.blur1Param.setValueAtTime = realSet;
+
+  assert.ok(!dispatch(envFault.ctx, "r2_seed_fault_rm", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 0 }, { time: 1, value: 1 }, { time: 1.5, value: 2 }, { time: 2, value: 3 }],
+  }]).error);
+  const realRm = envFault.props.blur1Param.removeKey;
+  envFault.props.blur1Param.removeKey = function () { return realRm.call(this, 1); };
+  assert.match(dispatch(envFault.ctx, "r2_wrong_rm", "layer", "removeKeyframes", [501, 101, {
+    path: blurPath, indices: [1, 3], expectedProjectPath: expectedPath,
+  }]).error.message, /mismatch/i);
+  envFault.props.blur1Param.removeKey = realRm;
+
+  const realEnd = envFault.ctx.app.endUndoGroup;
+  envFault.ctx.app.endUndoGroup = () => { throw new Error("endUndo boom"); };
+  const bothErr = dispatch(envFault.ctx, "r2_preserve_err", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Effect Parade", "ADBE Fail Test"],
+    expectedProjectPath: expectedPath,
+    undoName: "Preserve",
+    keyframes: [{ time: 0, value: 1 }, { time: 1, value: 2 }],
+  }]).error.message;
+  envFault.ctx.app.endUndoGroup = realEnd;
+  assert.match(bothErr, /simulated host write failure/i);
+  assert.match(bothErr, /endUndo boom/i);
+  assert.match(bothErr, /partial changes may remain/i);
+
+  // P2-09: legacy unguarded string setKeyframes keeps no 10,000-key cap.
+  const envLegacy = makeEnv({ threeDLayer: true, separated: false });
+  const bigBatch = [];
+  for (let i = 0; i <= 10000; i += 1) bigBatch.push({ time: i / 24, value: [i % 100, i % 100, 100] });
+  const bigRes = dispatch(envLegacy.ctx, "r2_legacy_10001", "layer", "setKeyframes", [501, 101, {
+    property: "scale", keyframes: bigBatch,
+  }]);
+  assert.ok(!bigRes.error, bigRes.error && bigRes.error.message);
+
+  // P1-02: candidate panel fails closed when $.evalFile returns EvalScript error. or lacks A2a global.
+  for (const scenario of ["eval_error_stale", "missing_a2a_fn"]) {
+    let sentHello = false;
+    let status = null;
+    const panelCtx = {
+      console: { log() {}, error() {} },
+      setTimeout,
+      clearTimeout,
+      setImmediate,
+      WebSocket: class {
+        constructor() { this.readyState = 1; }
+        send(data) { if (JSON.parse(data).type === "hello") sentHello = true; }
+        close() {}
+      },
+      __ADOBEPY_BROKER_URL: "ws://127.0.0.1:47499/v1/bridge/after-effects/ws",
+      __ADOBEPY_TOKEN: "test-token",
+      __ADOBEPY_TARGET: "test",
+      __adobe_cep__: {
+        getSystemPath() { return "file:///C:/extension"; },
+        evalScript(script, cb) {
+          if (script.startsWith("$.evalFile(")) {
+            if (scenario === "eval_error_stale" && script.includes("dispatcher.jsx")) { cb("EvalScript error."); return; }
+            cb("true");
+            return;
+          }
+          if (script.includes("typeof adobepyDispatch")) {
+            cb(scenario === "missing_a2a_fn" && script.includes("adobepyAfterEffectsRemoveKeyframes") ? "missing" : "ready");
+            return;
+          }
+          cb("25.6.4");
+        },
+      },
+      document: { getElementById() { return null; }, createElement() { return { style: {}, setAttribute() {}, appendChild() {}, textContent: "" }; }, body: { appendChild() {} }, currentScript: { src: "file:///C:/extension/dist/main.js" } },
+      navigator: {},
+      location: { href: "file:///C:/extension/index.html" },
+      process: undefined,
+    };
+    panelCtx.globalThis = panelCtx;
+    panelCtx.window = panelCtx;
+    const bundle = path.join(root, "bridges", "cep", "after-effects", "dist", "main.js");
+    runCepPanel(bundle, panelCtx);
+    assert.strictEqual(sentHello, false, `${scenario} must not send hello`);
+    void status;
+  }
 }
 
 function runCepPanel(bundle, context) {

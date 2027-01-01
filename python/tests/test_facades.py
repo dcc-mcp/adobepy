@@ -1417,7 +1417,16 @@ class FacadeTests(unittest.TestCase):
                 if method == "getKeyframes":
                     return [{"index": 1, "time": 0.0, "value": 12.0, "inInterpolation": "LINEAR", "outInterpolation": "LINEAR", "inEase": [], "outEase": []}]
                 if method == "removeKeyframes":
-                    return {"compId": 201, "layerId": 21, "removedCount": 2, "removedIndices": [1, 2], "remainingCount": 0, "remainingKeyframes": []}
+                    return {
+                        "compId": 201,
+                        "layerId": 21,
+                        "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+                        "removedCount": 2,
+                        "removedIndices": [1, 2],
+                        "removedTimes": [0.0, 1.0],
+                        "remainingCount": 0,
+                        "remainingKeyframes": [],
+                    }
                 return {"id": 21, "compId": 201, "name": "Layer"}
 
         client = PathKeyframeClient()
@@ -1448,6 +1457,20 @@ class FacadeTests(unittest.TestCase):
             "undoName": "Key blur",
         }])
         self.assertEqual(client.calls[-1]["options"]["timeoutMs"], 500)
+
+        # P1-02: guarded string writes emit `path` without legacy `property` field.
+        layer.set_keyframes(
+            "scale",
+            [{"time": 0.0, "value": [90, 90, 90]}],
+            expected_project_path=project_path,
+        )
+        self.assertEqual(client.calls[-1]["method"], "setKeyframesWithOptions")
+        self.assertEqual(client.calls[-1]["args"][2]["path"], ["ADBE Transform Group", "ADBE Scale"])
+        self.assertNotIn("property", client.calls[-1]["args"][2])
+
+        # P1-03: extended aliases use path + stable IDs on get and require expected_project_path on set.
+        layer.get_keyframes("x_rotation")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, ["ADBE Transform Group", "ADBE Rotate X"]])
 
         layer.setKeyframes(
             blur_path,
@@ -1490,6 +1513,8 @@ class FacadeTests(unittest.TestCase):
             lambda: layer.set_keyframes(blur_path, [{"time": 0, "value": 1}]),
             lambda: layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path="  "),
             lambda: layer.set_keyframes("opacity", [{"time": 0, "value": 1}], undo_name=" "),
+            lambda: layer.set_keyframes("x_rotation", [{"time": 0, "value": 1}]),
+            lambda: layer.set_keyframes("opacity", [{"time": 0, "value": 1}], undo_name="NoProj"),
             lambda: layer.remove_keyframes(blur_path, indices=[1]),
             lambda: layer.remove_keyframes(blur_path, expected_project_path=project_path),
             lambda: layer.remove_keyframes(blur_path, indices=[1], remove_all=True, expected_project_path=project_path),
@@ -1499,29 +1524,74 @@ class FacadeTests(unittest.TestCase):
             lambda: layer.remove_keyframes(blur_path, times=[], expected_project_path=project_path),
             lambda: layer.remove_keyframes(blur_path, start_time=1.0, expected_project_path=project_path),
             lambda: layer.remove_keyframes(blur_path, start_time=2.0, end_time=1.0, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, start_time=0.0, end_time=1.0, time_tolerance=0.1, expected_project_path=project_path),
             lambda: layer.remove_keyframes(blur_path, remove_all=True, time_tolerance=0.9, expected_project_path=project_path),
             lambda: layer.remove_keyframes(blur_path, remove_all=1, expected_project_path=project_path),  # type: ignore[arg-type]
             lambda: LayerProxy(ae, {"index": 1, "compId": 201}).get_keyframes(blur_path),
+            lambda: LayerProxy(ae, {"index": 1, "compId": 201}).get_keyframes("x_rotation"),
             lambda: LayerProxy(ae, {"id": 21}).remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path),
         ):
             with self.assertRaises((TypeError, ValueError)):
                 bad_call()
         self.assertEqual(len(client.calls), before)
 
+        # P2-08: strict receipt validation rejects null, wrong type, and wrong target IDs.
+        orig_call = client.call
+        for bad_get in (None, {}, True, [{}]):
+            client.call = lambda *a, _r=bad_get, **kw: _r
+            with self.assertRaises(RuntimeError):
+                layer.get_keyframes(blur_path)
+        for bad_set in (None, {}, {"id": 999, "compId": 777}):
+            client.call = lambda *a, _r=bad_set, **kw: _r
+            with self.assertRaises(RuntimeError):
+                layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path=project_path)
+        for bad_rm in (
+            None,
+            {},
+            {"compId": 777, "layerId": 999, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []},
+            {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 1, "removedIndices": [1], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []},
+        ):
+            client.call = lambda *a, _r=bad_rm, **kw: _r
+            with self.assertRaises(RuntimeError):
+                layer.remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path)
+        client.call = orig_call
+
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.
         client.methods = {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]}
         with self.assertRaises(CapabilityError):
             layer.get_keyframes(blur_path)
+        with self.assertRaises(CapabilityError):
+            layer.get_keyframes("x_rotation")
         with self.assertRaises(CapabilityError):
             layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path=project_path)
         with self.assertRaises(CapabilityError):
             layer.set_keyframes("opacity", [{"time": 0, "value": 1}], expected_project_path=project_path)
         with self.assertRaises(CapabilityError):
             layer.remove_keyframes("opacity", remove_all=True, expected_project_path=project_path)
-        self.assertEqual(len(client.calls), before)
-        # Legacy string transform keyframes remain compatible without removeKeyframes.
+        # Capability switch mid-flight must still fail closed on the single snapshot.
+        cap_calls = 0
+
+        def flipping_caps():
+            nonlocal cap_calls
+            cap_calls += 1
+            methods = (
+                ["getKeyframes", "setKeyframes", "setKeyframesWithOptions", "removeKeyframes"]
+                if cap_calls > 1
+                else ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]
+            )
+            return [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": methods}}}]
+
+        client.capabilities = flipping_caps
+        before_flip = len(client.calls)
+        with self.assertRaises(CapabilityError):
+            layer.set_keyframes("scale", [{"time": 0, "value": [90, 90, 90]}], expected_project_path=project_path)
+        self.assertEqual(len(client.calls), before_flip)
+
+        # Legacy unguarded string transform keyframes keep original shape (modal=False, no 10,000 cap).
+        client.capabilities = lambda: [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]}}}]
         layer.set_keyframes("opacity", [{"time": 0, "value": 1}])
         self.assertEqual(client.calls[-1]["method"], "setKeyframes")
+        self.assertEqual(client.calls[-1]["options"], {"modal": False})
 
     def test_all_photoshop_layer_calls_preserve_document_scope(self):
         client = CapturingClient()

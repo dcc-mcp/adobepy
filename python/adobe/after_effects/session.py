@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from adobe.core import BrokerClient
+from adobe.core.errors import CapabilityError
 from adobe.core.session import HostSession
 
 _UNSET = object()
@@ -1665,24 +1666,35 @@ class LayerProxy:
     ) -> list[dict[str, Any]]:
         if isinstance(property_name, list):
             validated_path = _validate_property_keyframe_path(property_name)
-            layer_id = self._stable_layer_id()
-            if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
-                raise ValueError("LayerProxy requires a stable composition id")
-            # Path-mode keyframe reads require an A2a bridge; probe removeKeyframes
+            layer_id = _require_stable_id(self.id, "layer")
+            comp_id = _require_stable_id(self.comp_id, "composition")
+            # Path-mode keyframe reads require an A2a bridge; check on one capability snapshot
             # so older bridges fail closed instead of coercing the path array to a string.
-            self._session.require_method("layer", "removeKeyframes")
-            self._session.require_method("layer", "getKeyframes")
+            _require_methods(self._session, "layer", "removeKeyframes", "getKeyframes")
             payload = self._session.invoke(
                 "layer",
                 "getKeyframes",
-                self.comp_id,
+                comp_id,
                 layer_id,
                 validated_path,
                 options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
             )
-            return list(payload) if isinstance(payload, list) else []
+            return _validate_keyframe_list_receipt(payload)
         if not isinstance(property_name, str) or not property_name:
             raise ValueError("property_name must be a non-empty string or non-empty property path list")
+        if property_name in _EXTENDED_TRANSFORM_MAP:
+            layer_id = _require_stable_id(self.id, "layer")
+            comp_id = _require_stable_id(self.comp_id, "composition")
+            _require_methods(self._session, "layer", "removeKeyframes", "getKeyframes")
+            payload = self._session.invoke(
+                "layer",
+                "getKeyframes",
+                comp_id,
+                layer_id,
+                ["ADBE Transform Group", _EXTENDED_TRANSFORM_MAP[property_name]],
+                options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+            )
+            return _validate_keyframe_list_receipt(payload)
         payload = self._session.invoke(
             "layer",
             "getKeyframes",
@@ -1710,21 +1722,31 @@ class LayerProxy:
         undo_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
-        if isinstance(property_name, list):
-            validated_path = _validate_property_keyframe_path(property_name)
+        is_list_path = isinstance(property_name, list)
+        if not is_list_path and (not isinstance(property_name, str) or not property_name):
+            raise ValueError("property_name must be a non-empty string or non-empty property path list")
+        if expected_project_path is not None and (not isinstance(expected_project_path, str) or not expected_project_path.strip()):
+            raise ValueError("expected_project_path must be a non-empty string or None")
+        if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
+            raise ValueError("undo_name must be a non-empty string or None")
+        is_new_alias = (not is_list_path) and (property_name in _EXTENDED_TRANSFORM_MAP)
+        is_protected = is_list_path or expected_project_path is not None or undo_name is not None or is_new_alias
+        if is_protected:
+            if is_list_path:
+                validated_path = _validate_property_keyframe_path(property_name)
+            else:
+                match_name = _LEGACY_TRANSFORM_MAP.get(property_name) or _EXTENDED_TRANSFORM_MAP.get(property_name) or property_name
+                validated_path = ["ADBE Transform Group", match_name]
             if not isinstance(keyframes, list) or not keyframes:
-                raise ValueError("keyframes must be a non-empty list for property path writes")
+                raise ValueError("keyframes must be a non-empty list for protected keyframe writes")
             if len(keyframes) > 10000:
                 raise ValueError("keyframes batch exceeds maximum size of 10000")
             if not isinstance(expected_project_path, str) or not expected_project_path.strip():
-                raise ValueError("expected_project_path is required for property path keyframe writes")
-            if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
-                raise ValueError("undo_name must be a non-empty string or None")
-            layer_id = self._stable_layer_id()
-            if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
-                raise ValueError("LayerProxy requires a stable composition id")
-            self._session.require_method("layer", "removeKeyframes")
-            self._session.require_method("layer", "setKeyframesWithOptions")
+                raise ValueError("expected_project_path is required for protected keyframe writes")
+            layer_id = _require_stable_id(self.id, "layer")
+            comp_id = _require_stable_id(self.comp_id, "composition")
+            _require_methods(self._session, "layer", "removeKeyframes", "setKeyframesWithOptions")
+            # Always emit `path` without legacy `property` so older dispatchers cannot ignore guards.
             request_payload: dict[str, Any] = {
                 "path": validated_path,
                 "keyframes": keyframes,
@@ -1735,7 +1757,7 @@ class LayerProxy:
             payload = self._session.invoke(
                 "layer",
                 "setKeyframesWithOptions",
-                self.comp_id,
+                comp_id,
                 layer_id,
                 request_payload,
                 options=_modal_options(
@@ -1744,15 +1766,8 @@ class LayerProxy:
                     timeout_ms=timeout_ms,
                 ),
             )
-            return LayerProxy(self._session, payload or self._payload)
-        if not isinstance(property_name, str) or not property_name:
-            raise ValueError("property_name must be a non-empty string or non-empty property path list")
-        if expected_project_path is not None and (not isinstance(expected_project_path, str) or not expected_project_path.strip()):
-            raise ValueError("expected_project_path must be a non-empty string or None")
-        if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
-            raise ValueError("undo_name must be a non-empty string or None")
-        # Only curve fields require the extended dispatcher method. Ignore
-        # compatibility metadata such as ``index`` for value-only writes.
+            return LayerProxy(self._session, _validate_layer_receipt(payload, comp_id, layer_id, "set_keyframes"))
+        # Legacy unguarded Transform path: preserve original compatibility (no 10,000 cap, modal=False).
         curve_fields = (
             "interpolation",
             "inInterpolation",
@@ -1764,12 +1779,7 @@ class LayerProxy:
             "outEase",
             "out_ease",
         )
-        uses_extended_guard = expected_project_path is not None or undo_name is not None
-        if uses_extended_guard:
-            self._session.require_method("layer", "removeKeyframes")
-            self._session.require_method("layer", "setKeyframesWithOptions")
-            method = "setKeyframesWithOptions"
-        elif any(
+        if any(
             key.get(field) is not None
             for key in keyframes
             for field in curve_fields
@@ -1779,25 +1789,13 @@ class LayerProxy:
             self._session.require_method("layer", method)
         else:
             method = "setKeyframes"
-        legacy_payload: dict[str, Any] = {"property": property_name, "keyframes": keyframes}
-        if expected_project_path is not None:
-            legacy_payload["expectedProjectPath"] = expected_project_path
-        if undo_name is not None:
-            legacy_payload["undoName"] = undo_name
-        layer_key = self._stable_layer_id() if expected_project_path is not None else self._layer_key
-        if expected_project_path is not None and (isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id):
-            raise ValueError("LayerProxy requires a stable composition id")
         payload = self._session.invoke(
             "layer",
             method,
             self.comp_id,
-            layer_key,
-            legacy_payload,
-            options=_modal_options(
-                command_name=undo_name,
-                default_command_name="Set property keyframes",
-                timeout_ms=timeout_ms,
-            ),
+            self._layer_key,
+            {"property": property_name, "keyframes": keyframes},
+            options=_modal_options(timeout_ms=timeout_ms),
         )
         return LayerProxy(self._session, payload or self._payload)
 
@@ -1852,6 +1850,8 @@ class LayerProxy:
         )
         if selector_count != 1:
             raise ValueError("Specify exactly one selector: indices, times, start_time/end_time, or remove_all=True")
+        if time_tolerance is not None and times is None:
+            raise ValueError("time_tolerance is only supported with the times selector")
         request_payload: dict[str, Any] = {"expectedProjectPath": expected_project_path}
         if isinstance(target, list):
             request_payload["path"] = _validate_property_keyframe_path(target)
@@ -1903,14 +1903,13 @@ class LayerProxy:
             request_payload["endTime"] = end_f
         elif remove_all:
             request_payload["all"] = True
-        layer_id = self._stable_layer_id()
-        if isinstance(self.comp_id, bool) or not isinstance(self.comp_id, (int, str)) or not self.comp_id:
-            raise ValueError("LayerProxy requires a stable composition id")
-        self._session.require_method("layer", "removeKeyframes")
-        return self._session.invoke(
+        layer_id = _require_stable_id(self.id, "layer")
+        comp_id = _require_stable_id(self.comp_id, "composition")
+        _require_methods(self._session, "layer", "removeKeyframes")
+        payload = self._session.invoke(
             "layer",
             "removeKeyframes",
-            self.comp_id,
+            comp_id,
             layer_id,
             request_payload,
             options=_modal_options(
@@ -1919,6 +1918,7 @@ class LayerProxy:
                 timeout_ms=timeout_ms,
             ),
         )
+        return _validate_remove_keyframes_receipt(payload, comp_id, layer_id)
 
     def removeKeyframes(
         self,
@@ -2875,6 +2875,133 @@ def _validate_layer_time(value: Any, name: str) -> float:
 
 _LIST_PROPERTIES_MAX_DEPTH_LIMIT = 16
 _LIST_PROPERTIES_MAX_NODES_LIMIT = 2000
+
+
+_LEGACY_TRANSFORM_MAP: dict[str, str] = {
+    "anchor_point": "ADBE Anchor Point",
+    "position": "ADBE Position",
+    "scale": "ADBE Scale",
+    "rotation": "ADBE Rotate Z",
+    "opacity": "ADBE Opacity",
+    "ADBE Anchor Point": "ADBE Anchor Point",
+    "ADBE Position": "ADBE Position",
+    "ADBE Scale": "ADBE Scale",
+    "ADBE Rotate Z": "ADBE Rotate Z",
+    "ADBE Opacity": "ADBE Opacity",
+}
+
+_EXTENDED_TRANSFORM_MAP: dict[str, str] = {
+    "x_rotation": "ADBE Rotate X",
+    "y_rotation": "ADBE Rotate Y",
+    "z_rotation": "ADBE Rotate Z",
+    "orientation": "ADBE Orientation",
+    "x_position": "ADBE Position_0",
+    "y_position": "ADBE Position_1",
+    "z_position": "ADBE Position_2",
+    "ADBE Rotate X": "ADBE Rotate X",
+    "ADBE Rotate Y": "ADBE Rotate Y",
+    "ADBE Orientation": "ADBE Orientation",
+    "ADBE Position_0": "ADBE Position_0",
+    "ADBE Position_1": "ADBE Position_1",
+    "ADBE Position_2": "ADBE Position_2",
+}
+
+
+def _require_stable_id(value: Any, label: str) -> int | str:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"LayerProxy requires a valid stable {label} id")
+    text = str(value)
+    if not text.isdigit() or text.startswith("0") or int(text) > 9007199254740991:
+        raise ValueError(f"LayerProxy requires a positive stable {label} id")
+    return value
+
+
+def _require_methods(session: AfterEffectsSession, namespace: str, *methods: str) -> None:
+    capabilities = session.capabilities()
+    if capabilities is None:
+        raise CapabilityError(
+            f"no bridge capabilities are available for host '{session.host}' "
+            f"target '{getattr(session.client, 'target', 'default')}'"
+        )
+    if not capabilities.supports_namespace(namespace):
+        raise CapabilityError(
+            f"host '{session.host}' bridge does not support namespace '{namespace}'",
+            data={"host": session.host, "namespace": namespace, "target": capabilities.target},
+        )
+    for method in methods:
+        if not capabilities.supports_method(namespace, method):
+            raise CapabilityError(
+                f"host '{session.host}' bridge does not support method '{namespace}.{method}'",
+                data={"host": session.host, "namespace": namespace, "method": method, "target": capabilities.target},
+            )
+
+
+def _same_id(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) or not isinstance(actual, (int, str)):
+        return False
+    return str(actual) == str(expected)
+
+
+def _validate_keyframe_list_receipt(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, list):
+        raise RuntimeError("After Effects get_keyframes returned an invalid receipt (expected list)")
+    for idx, item in enumerate(payload):
+        if not isinstance(item, dict):
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] must be a dict")
+        key_index = item.get("index")
+        key_time = item.get("time")
+        if isinstance(key_index, bool) or not isinstance(key_index, int) or key_index < 1:
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid index")
+        if isinstance(key_time, bool) or not isinstance(key_time, (int, float)) or not math.isfinite(float(key_time)):
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid time")
+    return list(payload)
+
+
+def _validate_layer_receipt(payload: Any, expected_comp_id: Any, expected_layer_id: Any, op_name: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"After Effects {op_name} returned an invalid or empty receipt; inspect the layer before retrying")
+    actual_comp = _payload_value(payload, "compId", "comp_id")
+    actual_layer = payload.get("id")
+    if not _same_id(actual_comp, expected_comp_id) or not _same_id(actual_layer, expected_layer_id):
+        raise RuntimeError(
+            f"After Effects {op_name} receipt target mismatch "
+            f"(expected comp={expected_comp_id} layer={expected_layer_id}, "
+            f"got comp={actual_comp} layer={actual_layer}); inspect the layer before retrying"
+        )
+    return payload
+
+
+def _validate_remove_keyframes_receipt(payload: Any, expected_comp_id: Any, expected_layer_id: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise RuntimeError("After Effects remove_keyframes returned an invalid or empty receipt; inspect the layer before retrying")
+    if not _same_id(payload.get("compId"), expected_comp_id) or not _same_id(payload.get("layerId"), expected_layer_id):
+        raise RuntimeError("After Effects remove_keyframes receipt target mismatch; inspect the layer before retrying")
+    path = payload.get("path")
+    if not isinstance(path, list) or not path:
+        raise RuntimeError("After Effects remove_keyframes receipt missing path; inspect the layer before retrying")
+    removed_count = payload.get("removedCount")
+    remaining_count = payload.get("remainingCount")
+    if isinstance(removed_count, bool) or not isinstance(removed_count, int) or removed_count < 0:
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedCount")
+    if isinstance(remaining_count, bool) or not isinstance(remaining_count, int) or remaining_count < 0:
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid remainingCount")
+    removed_indices = payload.get("removedIndices")
+    removed_times = payload.get("removedTimes")
+    remaining_keyframes = payload.get("remainingKeyframes")
+    if not isinstance(removed_indices, list) or len(removed_indices) != removed_count:
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedIndices")
+    for idx in removed_indices:
+        if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1:
+            raise RuntimeError("After Effects remove_keyframes receipt contains invalid removedIndex")
+    if not isinstance(removed_times, list) or len(removed_times) != removed_count:
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedTimes")
+    for value in removed_times:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise RuntimeError("After Effects remove_keyframes receipt contains invalid removedTime")
+    validated_remaining = _validate_keyframe_list_receipt(remaining_keyframes)
+    if len(validated_remaining) != remaining_count:
+        raise RuntimeError("After Effects remove_keyframes receipt remainingKeyframes length mismatch")
+    return payload
 
 
 def _validate_property_keyframe_path(path: list[str | int]) -> list[str | int]:

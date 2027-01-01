@@ -9,6 +9,7 @@ export interface CepConfig {
   token: string;
   target: string;
   capabilities: Capabilities;
+  runtimeChecks?: string[];
   identityProvider?: () => Promise<BridgeIdentityClaim | undefined> | BridgeIdentityClaim | undefined;
   onStatus?: (status: BridgeStatus) => void;
 }
@@ -162,6 +163,7 @@ export function startCepBridge(config: CepConfig): void {
       'typeof JSON === "object"',
       'typeof JSON.parse === "function"',
       'typeof JSON.stringify === "function"',
+      ...(config.runtimeChecks || []),
     ].join(" && ");
     cep.evalScript(`${probe} ? "ready" : "missing"`, (status: string) => {
       if (status === "ready") void connect();
@@ -171,13 +173,23 @@ export function startCepBridge(config: CepConfig): void {
       }
     });
   };
+  const evalHostScript = (scriptPath: string, next: () => void) => {
+    cep.evalScript(`$.evalFile(${JSON.stringify(scriptPath)})`, (result: string) => {
+      if (typeof result === "string" && result.trim() === "EvalScript error.") {
+        config.onStatus?.("error");
+        console.error("adobepy CEP host script failed to load", scriptPath, result);
+        return;
+      }
+      next();
+    });
+  };
   const loadDispatcher = () => {
-    cep.evalScript(`$.evalFile(${JSON.stringify(`${extensionPath}/host/dispatcher.jsx`)})`, verifyRuntime);
+    evalHostScript(`${extensionPath}/host/dispatcher.jsx`, verifyRuntime);
   };
   const loadDomRuntime = () => {
-    cep.evalScript(`$.evalFile(${JSON.stringify(`${extensionPath}/dist/dom.jsx`)})`, loadDispatcher);
+    evalHostScript(`${extensionPath}/dist/dom.jsx`, loadDispatcher);
   };
-  cep.evalScript(`$.evalFile(${JSON.stringify(`${extensionPath}/dist/json.jsx`)})`, loadDomRuntime);
+  evalHostScript(`${extensionPath}/dist/json.jsx`, loadDomRuntime);
 }
 
 function boundedBootstrapNonce(value: unknown): string | undefined {

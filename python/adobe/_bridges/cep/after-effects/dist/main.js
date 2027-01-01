@@ -185,7 +185,8 @@
         'typeof adobepyDomHasMethod === "function"',
         'typeof JSON === "object"',
         'typeof JSON.parse === "function"',
-        'typeof JSON.stringify === "function"'
+        'typeof JSON.stringify === "function"',
+        ...config.runtimeChecks || []
       ].join(" && ");
       cep.evalScript("".concat(probe, ' ? "ready" : "missing"'), (status) => {
         var _a2;
@@ -196,13 +197,24 @@
         }
       });
     };
+    const evalHostScript = (scriptPath, next) => {
+      cep.evalScript("$.evalFile(".concat(JSON.stringify(scriptPath), ")"), (result) => {
+        var _a2;
+        if (typeof result === "string" && result.trim() === "EvalScript error.") {
+          (_a2 = config.onStatus) == null ? void 0 : _a2.call(config, "error");
+          console.error("adobepy CEP host script failed to load", scriptPath, result);
+          return;
+        }
+        next();
+      });
+    };
     const loadDispatcher = () => {
-      cep.evalScript("$.evalFile(".concat(JSON.stringify("".concat(extensionPath, "/host/dispatcher.jsx")), ")"), verifyRuntime);
+      evalHostScript("".concat(extensionPath, "/host/dispatcher.jsx"), verifyRuntime);
     };
     const loadDomRuntime = () => {
-      cep.evalScript("$.evalFile(".concat(JSON.stringify("".concat(extensionPath, "/dist/dom.jsx")), ")"), loadDispatcher);
+      evalHostScript("".concat(extensionPath, "/dist/dom.jsx"), loadDispatcher);
     };
-    cep.evalScript("$.evalFile(".concat(JSON.stringify("".concat(extensionPath, "/dist/json.jsx")), ")"), loadDomRuntime);
+    evalHostScript("".concat(extensionPath, "/dist/json.jsx"), loadDomRuntime);
   }
   function boundedBootstrapNonce(value) {
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : void 0;
@@ -349,6 +361,7 @@
     token: globalThis.__ADOBEPY_TOKEN || "",
     target: globalThis.__ADOBEPY_TARGET || "default",
     identityProvider: afterEffectsRuntimeIdentity,
+    runtimeChecks: ['typeof adobepyAfterEffectsRemoveKeyframes === "function"'],
     capabilities: {
       host: "after-effects",
       bridgeKind: "cep",

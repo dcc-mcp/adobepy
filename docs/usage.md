@@ -153,38 +153,57 @@ For non-Transform properties, 3D rotation (`x_rotation`, `y_rotation`,
 `z_rotation`, `orientation`), and separated position dimensions
 (`x_position`, `y_position`, `z_position` or `ADBE Position_0/1/2`), pass a
 non-empty property path list of names, `matchName` values, or explicit 1-based
-indices. Property-path writes and `remove_keyframes` require stable
-composition/layer IDs, a saved `expected_project_path`, an unlocked layer, and
-a bridge advertising `layer.removeKeyframes` (each edit runs inside one native
-undo group, which is not a rollback transaction on host error):
+indices. Property-path writes, extended Transform aliases, guarded string
+writes (`expected_project_path` or `undo_name`), and `remove_keyframes` require
+stable composition/layer IDs, a saved `expected_project_path`, an unlocked
+layer, and a bridge advertising `layer.removeKeyframes` (each edit runs inside
+one native undo group, which is not a rollback transaction on host error).
+Protected writes are converted to explicit `path` payloads without the legacy
+`property` field so older dispatchers cannot ignore the guard and execute a
+write. Legacy unguarded Transform calls (`anchor_point`, `position`, `scale`,
+`rotation`, `opacity`) remain backward-compatible without the 10,000-key
+batch cap:
 
 ```python
+expected_path = "/path/to/saved_project.aep"
 blur_path = ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"]
 title.set_keyframes(
     blur_path,
     [{"time": 0, "value": 0}, {"time": 1, "value": 12, "interpolation": "BEZIER"}],
-    expected_project_path=ae.project.path,
+    expected_project_path=expected_path,
 )
 blur_keys = title.get_keyframes(blur_path)
 removed = title.remove_keyframes(
     blur_path,
     indices=[1, 2],
-    expected_project_path=ae.project.path,
+    expected_project_path=expected_path,
 )
 ```
 
+Explicit 1-based effect indices bind the slot at call time; if two effects of
+the same `matchName` are reordered, prefer a unique display name or re-query
+the layer before editing. Keep a saved `expected_project_path` snapshot rather
+than re-reading `ae.project.path` immediately before writing.
+
 `remove_keyframes` accepts exactly one selector: `indices` (1-based, deleted in
 descending order to prevent index drift), `times` (each must uniquely match a
-key within `time_tolerance`, default `1e-4`), `start_time`/`end_time`
-(inclusive range; empty ranges perform zero writes), or `remove_all=True`.
-Separated dimension leaders (`dimensionsSeparated=true`) reject direct
-keyframe reads/writes/removals; target individual follower dimensions instead,
-while inactive followers on unseparated layers are rejected. 3D-only Transform
-properties (`ADBE Rotate X/Y`, `ADBE Orientation`, `ADBE Position_2`) require
+key within `time_tolerance`, default `1e-4`), `start_time`/`end_time` (exact
+inclusive closed interval `start_time <= keyTime <= end_time`; `time_tolerance`
+is rejected for ranges and empty ranges perform zero writes without opening an
+undo group), or `remove_all=True`. Separated dimension leaders
+(`dimensionsSeparated=true`) reject direct keyframe reads/writes/removals;
+target individual follower dimensions instead, while inactive followers on
+unseparated layers are rejected. 3D-only Transform properties
+(`ADBE Rotate X/Y`, `ADBE Orientation`, `ADBE Position_2`) require
 `threeDLayer=true`. Only JSON-serializable numeric/index property value types
 (`OneD`, `TwoD`, `ThreeD`, `TwoD_SPATIAL`, `ThreeD_SPATIAL`, `COLOR`,
-`LAYER_INDEX`, `MASK_INDEX`) are supported for path-mode keyframe reads/writes,
-and `ADBE Orientation` uses a 1-element temporal ease array.
+`LAYER_INDEX`, `MASK_INDEX`) are supported for path-mode keyframe reads,
+writes, and removals (opaque types such as `CUSTOM_VALUE`, `SHAPE`,
+`TEXT_DOCUMENT`, `MARKER`, and `NO_VALUE` are rejected). `ADBE Orientation`
+requires 3-element values and uses a 1-element temporal ease array; 2-element
+values are only accepted on 2D `ADBE Position`, `ADBE Anchor Point`, and
+`ADBE Scale`. `COLOR` values accept 4-element RGBA (without arbitrary HDR
+clamping) or 3-element RGB (normalized explicitly to `[r, g, b, 1]`).
 
 Create null, camera, light, and empty shape layers through the composition facade.
 Camera and light center points default to the composition center; names are
