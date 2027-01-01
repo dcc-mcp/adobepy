@@ -19,6 +19,7 @@ function waitForMicrotasks() {
 
 async function main() {
   testCepSystemPaths();
+  testAfterEffectsHostScriptsPureAscii();
   assert.ok(fs.existsSync(bundlePath), `missing CEP bundle: ${bundlePath}`);
   const sent = [];
   const evalScripts = [];
@@ -3586,6 +3587,31 @@ function runCepPanel(bundle, context) {
     const filename = script[1] ? path.join(panelRoot, script[1]) : "inline CEP bootstrap";
     vm.runInNewContext(script[1] ? fs.readFileSync(filename, "utf8") : script[2], context, { filename });
   }
+}
+
+function testAfterEffectsHostScriptsPureAscii() {
+  const srcRel = "bridges/cep/after-effects/host/dispatcher.jsx";
+  const wheelRel = "python/adobe/_bridges/cep/after-effects/host/dispatcher.jsx";
+  const files = [
+    srcRel,
+    "bridges/cep/after-effects/dist/json.jsx",
+    "bridges/cep/after-effects/dist/dom.jsx",
+    wheelRel,
+  ];
+  for (const rel of files) {
+    const abs = path.join(root, rel);
+    assert.ok(fs.existsSync(abs), `missing AE host script: ${abs}`);
+    const rawBytes = fs.readFileSync(abs);
+    const nonAsciiIdx = rawBytes.findIndex((b) => b > 0x7f);
+    assert.strictEqual(
+      nonAsciiIdx,
+      -1,
+      `${rel} must remain pure ASCII for ExtendScript $.evalFile on non-UTF-8 Windows locales (found byte 0x${(rawBytes[nonAsciiIdx] || 0).toString(16)} at offset ${nonAsciiIdx})`,
+    );
+  }
+  const srcNorm = fs.readFileSync(path.join(root, srcRel), "utf8").replace(/\r\n/g, "\n");
+  const wheelNorm = fs.readFileSync(path.join(root, wheelRel), "utf8").replace(/\r\n/g, "\n");
+  assert.strictEqual(srcNorm, wheelNorm, "wheel-staged AE dispatcher.jsx must match source dispatcher.jsx");
 }
 
 function testCepSystemPaths() {

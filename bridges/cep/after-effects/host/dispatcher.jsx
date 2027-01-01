@@ -2689,7 +2689,7 @@ function adobepyAfterEffectsWalkChildren(group, isRootLayer, basePath, depth, op
     }
     return result;
   }
-  // Mode 1: all declared slots fit within remaining tree budgets — reserve them up front
+  // Mode 1: all declared slots fit within remaining tree budgets -- reserve them up front
   // so uniqueness can be proven without any child recursion double-spending those reads.
   if (count <= remainingNodes && count <= remainingReads) {
     state.slotReads += count;
@@ -2792,7 +2792,7 @@ function adobepyAfterEffectsWalkChildren(group, isRootLayer, basePath, depth, op
     }
     return result;
   }
-  // Mode 2: wide group exceeds remaining budget — stream slots on demand with verified
+  // Mode 2: wide group exceeds remaining budget -- stream slots on demand with verified
   // 1-based integer indices so total property(index) reads never exceed options.maxNodes.
   for (var wIndex = 1; wIndex <= count; wIndex += 1) {
     if (state.visitedCount >= options.maxNodes || state.slotReads >= state.slotReadLimit) {
