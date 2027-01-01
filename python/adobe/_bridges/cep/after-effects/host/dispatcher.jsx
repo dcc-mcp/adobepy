@@ -2520,6 +2520,8 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
   }
   var count = countRes.count;
   if (options.includeHidden && count > 0) {
+    if (!isRootLayer) return true;
+    // Root layers must still validate named-only root probes below.
     hasVisible = true;
   }
   if (count === 0 && !isRootLayer) {
@@ -2549,34 +2551,16 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
     var tmpBase = adobepyAfterEffectsBuildNodeMetadata(slot.child, [], index, options, tmpErrors);
     var valueType = tmpBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(slot.child, tmpErrors) : null;
     if (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(tmpBase, valueType)) {
-      if (isRootLayer) {
-        // Validate named-only root probes before declaring a visible descendant,
-        // so a throwing lookup cannot be mistaken for a normal maxDepth truncation.
-        var validated = true;
-        for (var validateIndex = 0; validateIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; validateIndex += 1) {
-          var validateName = ADOBEPY_AE_ROOT_NAMED_GROUPS[validateIndex];
-          if (Object.prototype.hasOwnProperty.call(seenMatchNames, validateName)) continue;
-          if (state.probeCount >= state.probeLimit) {
-            state.hitMaxNodes = true;
-            validated = false;
-            break;
-          }
-          state.probeCount += 1;
-          var validateRes = adobepyAfterEffectsProbeNamedRoot(group, validateName);
-          if (!validateRes.ok) {
-            state.hitReadError = true;
-            if (parentErrors) parentErrors["namedGroup:" + validateName] = validateRes.error;
-            return true;
-          }
-        }
-        if (!validated) return hasVisible;
-      }
       hasVisible = true;
+      if (!isRootLayer) return true;
     }
     seenRefs.push(slot.child);
     if (tmpBase.matchName) seenMatchNames[tmpBase.matchName] = true;
   }
   if (isRootLayer && typeof group.property === "function") {
+    // Named-only root probes are validated once here, including when a declared
+    // slot already proved visibility, so throwing lookups are never mistaken for
+    // a normal maxDepth truncation and maxNodes is never double-charged.
     for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
       var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
       if (Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
@@ -2601,10 +2585,8 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
         }
       }
       if (duplicate) continue;
-      if (hasVisible) {
-        seenRefs.push(probed);
-        continue;
-      }
+      seenRefs.push(probed);
+      if (hasVisible) continue;
       var pErrors = {};
       var pBase = adobepyAfterEffectsBuildNodeMetadata(probed, [], null, options, pErrors);
       var pMatchName = pBase.matchName || probeName;
@@ -2613,7 +2595,6 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
       if (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(pBase, pValueType)) {
         hasVisible = true;
       }
-      seenRefs.push(probed);
       seenMatchNames[pMatchName] = true;
     }
   }

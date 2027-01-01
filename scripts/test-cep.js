@@ -3100,6 +3100,104 @@ function testAfterEffectsDiscovery() {
     assert.match(deferredRes.truncatedReason, /readError/, label + " must report readError");
     assert.match(String(deferredRes.root.metadataErrors["namedGroup:ADBE Transform Group"]), /Later Transform boom/);
   }
+
+  // Depth-limit probes must validate each named root at most once and must not
+  // scan remaining nested slots after a visible descendant is already proven.
+  const source = fs.readFileSync(afterEffectsDispatcherPath, "utf8");
+  const namedGroups = source.match(/var ADOBEPY_AE_ROOT_NAMED_GROUPS = \[([\s\S]*?)\];/);
+  assert.ok(namedGroups, "root named-group list must be present");
+  const namedGroupNames = [...namedGroups[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(namedGroupNames.length > 2, "root named-group list must contain multiple entries");
+
+  let rootProbeCalls = 0;
+  const nestedSlotReads = [];
+  const depthLimitEffect = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, []);
+  const depthLimitTransform = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, []);
+  const depthLimitLayer = {
+    id: 70, name: "Depth Limit Layer", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (typeof key === "number") {
+        nestedSlotReads.push(key);
+        if (key === 1) return depthLimitEffect;
+        return makeGroup("Extra " + key, "ADBE Extra " + key, propertyTypes.NAMED_GROUP, []);
+      }
+      rootProbeCalls += 1;
+      assert.ok(namedGroupNames.includes(key), "unexpected named root probe: " + key);
+      if (key === "ADBE Transform Group" || key === "Transform") return depthLimitTransform;
+      return null;
+    },
+  };
+  const depthLimitComp = { id: 610, name: "Depth Limit Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return depthLimitLayer; } };
+  const aeDepthLimit = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return depthLimitComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  rootProbeCalls = 0;
+  nestedSlotReads.length = 0;
+  // One declared slot plus one probe per named root must suffice; the old double
+  // probe pass needed an extra namedGroupNames.length reads and hit maxNodes.
+  const tightBudget = 1 + namedGroupNames.length;
+  const depthLimitRes = dispatch(aeDepthLimit, "lp_depth_limit_budget", "layer", "listProperties", [610, 70, [], { maxDepth: 0, maxNodes: tightBudget }]).result;
+  assert.strictEqual(depthLimitRes.truncatedReason, "maxDepth", "tight budget must finish visibility probing without maxNodes");
+  // ADBE Effect Parade was already read as declared slot 1, so it needs no named probe;
+  // the remaining named roots are each probed at most once.
+  assert.strictEqual(rootProbeCalls, namedGroupNames.length - 1, "each undeclared named root must be probed exactly once");
+  assert.strictEqual(nestedSlotReads.filter((k) => k > 1).length, 0, "non-root visibility probe must stop at the first visible slot");
+
+  // Non-root depth-limit probe with includeHidden must not read nested slots.
+  const wideHiddenGroup = {
+    name: "Wide", matchName: "ADBE Wide", propertyType: propertyTypes.NAMED_GROUP,
+    propertyIndex: 1, elided: false, active: true, enabled: true, canSetEnabled: false,
+    isModified: false, numProperties: 20,
+    property(key) {
+      if (typeof key !== "number") return null;
+      nestedSlotReads.push("nested:" + key);
+      return makeGroup("Child " + key, "ADBE Child " + key, propertyTypes.NAMED_GROUP, []);
+    },
+  };
+  const hiddenGroupLayer = {
+    id: 71, name: "Hidden Group Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return key === 1 ? wideHiddenGroup : null; },
+  };
+  const hiddenGroupComp = { id: 611, name: "Hidden Group Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return hiddenGroupLayer; } };
+  const aeHiddenGroup = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return hiddenGroupComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  nestedSlotReads.length = 0;
+  const hiddenGroupRes = dispatch(aeHiddenGroup, "lp_hidden_depth_limit", "layer", "listProperties", [611, 71, [], { maxDepth: 1, includeHidden: true, maxNodes: 20 }]).result;
+  assert.strictEqual(hiddenGroupRes.truncatedReason, "maxDepth");
+  assert.strictEqual(nestedSlotReads.length, 0,
+    "includeHidden must return before reading nested slots inside the depth-limit probe");
+
+  // Nested non-root visible-descendant probe must stop at the first visible child.
+  const visibleNestedGroup = {
+    name: "Wide Visible", matchName: "ADBE Wide Visible", propertyType: propertyTypes.NAMED_GROUP,
+    propertyIndex: 1, elided: false, active: true, enabled: true, canSetEnabled: false,
+    isModified: false, numProperties: 20,
+    property(key) {
+      if (typeof key !== "number") return null;
+      nestedSlotReads.push("visible:" + key);
+      return makeGroup("Child " + key, "ADBE Child " + key, propertyTypes.NAMED_GROUP, []);
+    },
+  };
+  const visibleGroupLayer = {
+    id: 72, name: "Visible Group Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return key === 1 ? visibleNestedGroup : null; },
+  };
+  const visibleGroupComp = { id: 612, name: "Visible Group Comp", typeName: "Composition", numLayers: 1, time: 0,
+    layer() { return visibleGroupLayer; } };
+  const aeVisibleGroup = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return visibleGroupComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  nestedSlotReads.length = 0;
+  const visibleGroupRes = dispatch(aeVisibleGroup, "lp_visible_depth_limit", "layer", "listProperties", [612, 72, [], { maxDepth: 1, maxNodes: 20 }]).result;
+  assert.strictEqual(visibleGroupRes.truncatedReason, "maxDepth");
+  assert.strictEqual(nestedSlotReads.filter((k) => typeof k === "string" && k.startsWith("visible:")).length, 1,
+    "non-root depth-limit probe must return after the first visible slot");
 }
 
 function testAfterEffectsFontsAndTextStyles() {

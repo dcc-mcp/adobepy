@@ -39,7 +39,7 @@ class AfterEffects(AfterEffectsSession):
 
     def get_effects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """RPC adapter for app.getEffects; prefer list_available_effects()."""
-        return self.list_available_effects(*args, **kwargs)
+        return self.app.get_effects(*args, **kwargs)
 
     def getEffects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return self.get_effects(*args, **kwargs)
@@ -68,9 +68,6 @@ class AfterEffects(AfterEffectsSession):
         return self.list_available_effects(
             query=query, category=category, limit=limit, timeout_ms=timeoutMs
         )
-
-    def get_effects(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        return self.app.get_effects(*args, **kwargs)
 
     @property
     def activeProject(self) -> "ProjectProxy | None":
