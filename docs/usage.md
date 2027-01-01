@@ -149,20 +149,23 @@ at those times. A batch targeting a roving key after a value write is
 rejected before editing. Curves require a bridge with `layer.setKeyframesWithOptions`;
 plain time/value writes still work with older bridges.
 
-For non-Transform properties, 3D rotation (`x_rotation`, `y_rotation`,
-`z_rotation`, `orientation`), and separated position dimensions
-(`x_position`, `y_position`, `z_position` or `ADBE Position_0/1/2`), pass a
-non-empty property path list of names, `matchName` values, or explicit 1-based
-indices. Property-path writes, extended Transform aliases, guarded string
-writes (`expected_project_path` or `undo_name`), and `remove_keyframes` require
-stable composition/layer IDs, a saved `expected_project_path`, an unlocked
-layer, and a bridge advertising `layer.removeKeyframes` (each edit runs inside
-one native undo group, which is not a rollback transaction on host error).
-Protected writes are converted to explicit `path` payloads without the legacy
-`property` field so older dispatchers cannot ignore the guard and execute a
-write. Legacy unguarded Transform calls (`anchor_point`, `position`, `scale`,
-`rotation`, `opacity`) remain backward-compatible without the 10,000-key
-batch cap:
+For non-Transform properties, 3D rotation shorthand aliases (`x_rotation`,
+`y_rotation`, `z_rotation`, `orientation`), and separated position shorthand
+aliases (`x_position`, `y_position`, `z_position`), pass a non-empty property
+path list of names, `matchName` values, or explicit 1-based indices (or the
+shorthand alias). Property-path writes, those 7 new shorthand Transform aliases,
+guarded string writes (`expected_project_path` or `undo_name`), and
+`remove_keyframes` require stable composition/layer IDs, a saved
+`expected_project_path`, an unlocked layer, and a bridge advertising
+`layer.removeKeyframes` (each edit runs inside one native undo group, which is
+not a rollback transaction on host error). Protected writes are converted to
+explicit `path` payloads without the legacy `property` field so older
+dispatchers cannot ignore the guard and execute a write. Legacy unguarded
+Transform calls (including `anchor_point`, `position`, `scale`, `rotation`,
+`opacity`, and native `"ADBE ..."` matchNames such as `ADBE Rotate X/Y`,
+`ADBE Orientation`, and `ADBE Position_0/1/2`) remain backward-compatible
+without the 10,000-key batch cap and keep camelCase precedence for duplicate
+camel/snake fields:
 
 ```python
 expected_path = "/path/to/saved_project.aep"

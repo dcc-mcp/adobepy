@@ -1868,11 +1868,17 @@ class LayerProxy:
             if tol < 0.0 or tol > 0.5:
                 raise ValueError("time_tolerance must be a finite number within [0, 0.5]")
             request_payload["timeTolerance"] = tol
+        validated_indices: list[int] | None = None
+        validated_times: list[float] | None = None
+        start_f: float | None = None
+        end_f: float | None = None
+        selector_kind: str
         if indices is not None:
+            selector_kind = "indices"
             if not isinstance(indices, list) or not indices:
                 raise ValueError("indices must be a non-empty list of 1-based positive integers")
             seen_indices: set[int] = set()
-            validated_indices: list[int] = []
+            validated_indices = []
             for idx in indices:
                 if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1:
                     raise ValueError("indices must contain 1-based positive integers")
@@ -1882,15 +1888,17 @@ class LayerProxy:
                 validated_indices.append(idx)
             request_payload["indices"] = validated_indices
         elif times is not None:
+            selector_kind = "times"
             if not isinstance(times, list) or not times:
                 raise ValueError("times must be a non-empty list of finite numbers")
-            validated_times: list[float] = []
+            validated_times = []
             for value in times:
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
                     raise ValueError("times must contain finite numbers")
                 validated_times.append(float(value))
             request_payload["times"] = validated_times
         elif has_range:
+            selector_kind = "range"
             if isinstance(start_time, bool) or not isinstance(start_time, (int, float)) or not math.isfinite(float(start_time)):
                 raise ValueError("start_time must be a finite number")
             if isinstance(end_time, bool) or not isinstance(end_time, (int, float)) or not math.isfinite(float(end_time)):
@@ -1902,7 +1910,10 @@ class LayerProxy:
             request_payload["startTime"] = start_f
             request_payload["endTime"] = end_f
         elif remove_all:
+            selector_kind = "all"
             request_payload["all"] = True
+        else:
+            raise ValueError("Specify exactly one selector: indices, times, start_time/end_time, or remove_all=True")
         layer_id = _require_stable_id(self.id, "layer")
         comp_id = _require_stable_id(self.comp_id, "composition")
         _require_methods(self._session, "layer", "removeKeyframes")
@@ -1918,7 +1929,18 @@ class LayerProxy:
                 timeout_ms=timeout_ms,
             ),
         )
-        return _validate_remove_keyframes_receipt(payload, comp_id, layer_id)
+        return _validate_remove_keyframes_receipt(
+            payload,
+            comp_id,
+            layer_id,
+            target=request_payload["path"] if "path" in request_payload else target,
+            selector_kind=selector_kind,
+            indices=validated_indices,
+            times=validated_times,
+            start_time=start_f,
+            end_time=end_f,
+            time_tolerance=float(time_tolerance) if time_tolerance is not None else 1e-4,
+        )
 
     def removeKeyframes(
         self,
@@ -2898,12 +2920,6 @@ _EXTENDED_TRANSFORM_MAP: dict[str, str] = {
     "x_position": "ADBE Position_0",
     "y_position": "ADBE Position_1",
     "z_position": "ADBE Position_2",
-    "ADBE Rotate X": "ADBE Rotate X",
-    "ADBE Rotate Y": "ADBE Rotate Y",
-    "ADBE Orientation": "ADBE Orientation",
-    "ADBE Position_0": "ADBE Position_0",
-    "ADBE Position_1": "ADBE Position_1",
-    "ADBE Position_2": "ADBE Position_2",
 }
 
 
@@ -2942,18 +2958,45 @@ def _same_id(actual: Any, expected: Any) -> bool:
     return str(actual) == str(expected)
 
 
+def _is_valid_keyframe_value(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return math.isfinite(float(value))
+    if isinstance(value, list) and len(value) > 0:
+        return all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v))
+            for v in value
+        )
+    return False
+
+
+_VALID_KEYFRAME_INTERPS = {"LINEAR", "BEZIER", "HOLD"}
+
+
 def _validate_keyframe_list_receipt(payload: Any) -> list[dict[str, Any]]:
     if not isinstance(payload, list):
         raise RuntimeError("After Effects get_keyframes returned an invalid receipt (expected list)")
+    prev_time: float | None = None
     for idx, item in enumerate(payload):
         if not isinstance(item, dict):
             raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] must be a dict")
         key_index = item.get("index")
         key_time = item.get("time")
-        if isinstance(key_index, bool) or not isinstance(key_index, int) or key_index < 1:
-            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid index")
+        if isinstance(key_index, bool) or not isinstance(key_index, int) or key_index != idx + 1:
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid or non-contiguous index")
         if isinstance(key_time, bool) or not isinstance(key_time, (int, float)) or not math.isfinite(float(key_time)):
             raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid time")
+        key_time_f = float(key_time)
+        if prev_time is not None and key_time_f <= prev_time:
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has non-increasing time")
+        prev_time = key_time_f
+        if "value" not in item or not _is_valid_keyframe_value(item["value"]):
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has missing or invalid value")
+        for interp_key in ("inInterpolation", "outInterpolation"):
+            interp_val = item.get(interp_key)
+            if interp_val is not None and (not isinstance(interp_val, str) or interp_val not in _VALID_KEYFRAME_INTERPS):
+                raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid {interp_key}")
     return list(payload)
 
 
@@ -2971,7 +3014,19 @@ def _validate_layer_receipt(payload: Any, expected_comp_id: Any, expected_layer_
     return payload
 
 
-def _validate_remove_keyframes_receipt(payload: Any, expected_comp_id: Any, expected_layer_id: Any) -> dict[str, Any]:
+def _validate_remove_keyframes_receipt(
+    payload: Any,
+    expected_comp_id: Any,
+    expected_layer_id: Any,
+    *,
+    target: str | list[str | int],
+    selector_kind: str,
+    indices: list[int] | None = None,
+    times: list[float] | None = None,
+    start_time: float | None = None,
+    end_time: float | None = None,
+    time_tolerance: float = 1e-4,
+) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise RuntimeError("After Effects remove_keyframes returned an invalid or empty receipt; inspect the layer before retrying")
     if not _same_id(payload.get("compId"), expected_comp_id) or not _same_id(payload.get("layerId"), expected_layer_id):
@@ -2979,28 +3034,120 @@ def _validate_remove_keyframes_receipt(payload: Any, expected_comp_id: Any, expe
     path = payload.get("path")
     if not isinstance(path, list) or not path:
         raise RuntimeError("After Effects remove_keyframes receipt missing path; inspect the layer before retrying")
+    for seg in path:
+        if isinstance(seg, str):
+            if not seg:
+                raise RuntimeError("After Effects remove_keyframes receipt contains empty path segment; inspect the layer before retrying")
+        elif isinstance(seg, int) and not isinstance(seg, bool):
+            if seg < 1:
+                raise RuntimeError("After Effects remove_keyframes receipt contains invalid path index; inspect the layer before retrying")
+        else:
+            raise RuntimeError("After Effects remove_keyframes receipt contains invalid path segment; inspect the layer before retrying")
+    receipt_match_name = payload.get("matchName")
+    if receipt_match_name is not None and not isinstance(receipt_match_name, str):
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid matchName; inspect the layer before retrying")
+    receipt_prop_name = payload.get("propertyName")
+    if receipt_prop_name is not None and not isinstance(receipt_prop_name, str):
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid propertyName; inspect the layer before retrying")
+    if isinstance(target, str):
+        if len(path) != 2 or path[0] != "ADBE Transform Group":
+            raise RuntimeError("After Effects remove_keyframes receipt path mismatch for Transform target; inspect the layer before retrying")
+        expected_mn = _LEGACY_TRANSFORM_MAP.get(target) or _EXTENDED_TRANSFORM_MAP.get(target) or target
+        is_known_mn = (
+            target in _LEGACY_TRANSFORM_MAP
+            or target in _EXTENDED_TRANSFORM_MAP
+            or target.startswith("ADBE ")
+        )
+        if is_known_mn:
+            if path[1] != expected_mn:
+                raise RuntimeError("After Effects remove_keyframes receipt Transform matchName mismatch; inspect the layer before retrying")
+            if receipt_match_name and receipt_match_name != expected_mn:
+                raise RuntimeError("After Effects remove_keyframes receipt matchName mismatch; inspect the layer before retrying")
+    elif isinstance(target, list):
+        if len(path) != len(target):
+            raise RuntimeError("After Effects remove_keyframes receipt path length mismatch; inspect the layer before retrying")
+        for idx, req_seg in enumerate(target):
+            rec_seg = path[idx]
+            if isinstance(req_seg, int) and not isinstance(req_seg, bool):
+                if isinstance(rec_seg, bool) or not isinstance(rec_seg, int) or rec_seg != req_seg:
+                    raise RuntimeError("After Effects remove_keyframes receipt path index mismatch; inspect the layer before retrying")
+            elif isinstance(req_seg, str) and req_seg.startswith("ADBE "):
+                if isinstance(rec_seg, str) and rec_seg != req_seg:
+                    raise RuntimeError("After Effects remove_keyframes receipt path matchName mismatch; inspect the layer before retrying")
+                if idx == len(target) - 1 and receipt_match_name and receipt_match_name != req_seg:
+                    raise RuntimeError("After Effects remove_keyframes receipt matchName mismatch; inspect the layer before retrying")
     removed_count = payload.get("removedCount")
     remaining_count = payload.get("remainingCount")
     if isinstance(removed_count, bool) or not isinstance(removed_count, int) or removed_count < 0:
-        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedCount")
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedCount; inspect the layer before retrying")
     if isinstance(remaining_count, bool) or not isinstance(remaining_count, int) or remaining_count < 0:
-        raise RuntimeError("After Effects remove_keyframes receipt has invalid remainingCount")
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid remainingCount; inspect the layer before retrying")
+    total_before = removed_count + remaining_count
     removed_indices = payload.get("removedIndices")
     removed_times = payload.get("removedTimes")
     remaining_keyframes = payload.get("remainingKeyframes")
     if not isinstance(removed_indices, list) or len(removed_indices) != removed_count:
-        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedIndices")
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedIndices; inspect the layer before retrying")
+    prev_idx = 0
     for idx in removed_indices:
-        if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1:
-            raise RuntimeError("After Effects remove_keyframes receipt contains invalid removedIndex")
+        if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1 or idx > total_before or idx <= prev_idx:
+            raise RuntimeError("After Effects remove_keyframes receipt contains invalid, duplicate, out-of-range, or unsorted removedIndex; inspect the layer before retrying")
+        prev_idx = idx
     if not isinstance(removed_times, list) or len(removed_times) != removed_count:
-        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedTimes")
+        raise RuntimeError("After Effects remove_keyframes receipt has invalid removedTimes; inspect the layer before retrying")
+    removed_times_f: list[float] = []
+    prev_rt: float | None = None
     for value in removed_times:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            raise RuntimeError("After Effects remove_keyframes receipt contains invalid removedTime")
+            raise RuntimeError("After Effects remove_keyframes receipt contains invalid removedTime; inspect the layer before retrying")
+        rt = float(value)
+        if prev_rt is not None and rt <= prev_rt:
+            raise RuntimeError("After Effects remove_keyframes receipt contains non-increasing removedTimes; inspect the layer before retrying")
+        prev_rt = rt
+        removed_times_f.append(rt)
     validated_remaining = _validate_keyframe_list_receipt(remaining_keyframes)
     if len(validated_remaining) != remaining_count:
-        raise RuntimeError("After Effects remove_keyframes receipt remainingKeyframes length mismatch")
+        raise RuntimeError("After Effects remove_keyframes receipt remainingKeyframes length mismatch; inspect the layer before retrying")
+    # Verify reconstructed pre-removal timeline is strictly increasing.
+    rm_pos = 0
+    rem_pos = 0
+    prev_slot_time: float | None = None
+    for slot in range(1, total_before + 1):
+        if rm_pos < removed_count and removed_indices[rm_pos] == slot:
+            slot_time = removed_times_f[rm_pos]
+            rm_pos += 1
+        elif rem_pos < remaining_count:
+            slot_time = float(validated_remaining[rem_pos]["time"])
+            rem_pos += 1
+        else:
+            raise RuntimeError("After Effects remove_keyframes receipt timeline reconstruction mismatch; inspect the layer before retrying")
+        if prev_slot_time is not None and slot_time <= prev_slot_time:
+            raise RuntimeError("After Effects remove_keyframes receipt timeline is inconsistent with removed/remaining keys; inspect the layer before retrying")
+        prev_slot_time = slot_time
+    if rm_pos != removed_count or rem_pos != remaining_count:
+        raise RuntimeError("After Effects remove_keyframes receipt timeline count mismatch; inspect the layer before retrying")
+    if selector_kind == "indices":
+        if indices is None or removed_indices != sorted(indices):
+            raise RuntimeError("After Effects remove_keyframes receipt removedIndices do not match requested indices; inspect the layer before retrying")
+    elif selector_kind == "times":
+        if times is None or removed_count != len(times):
+            raise RuntimeError("After Effects remove_keyframes receipt removedCount does not match requested times; inspect the layer before retrying")
+        for rt, req_t in zip(removed_times_f, sorted(times)):
+            if abs(rt - req_t) > time_tolerance + 1e-12:
+                raise RuntimeError("After Effects remove_keyframes receipt removedTimes do not match requested times; inspect the layer before retrying")
+    elif selector_kind == "range":
+        if start_time is None or end_time is None:
+            raise RuntimeError("After Effects remove_keyframes missing range bounds for receipt verification")
+        for rt in removed_times_f:
+            if rt < start_time or rt > end_time:
+                raise RuntimeError("After Effects remove_keyframes receipt removedTime lies outside requested range; inspect the layer before retrying")
+        for rk in validated_remaining:
+            rkt = float(rk["time"])
+            if start_time <= rkt <= end_time:
+                raise RuntimeError("After Effects remove_keyframes receipt remaining key lies inside requested range; inspect the layer before retrying")
+    elif selector_kind == "all":
+        if remaining_count != 0 or len(validated_remaining) != 0:
+            raise RuntimeError("After Effects remove_keyframes receipt still has remaining keys after remove_all; inspect the layer before retrying")
     return payload
 
 

@@ -1413,14 +1413,44 @@ class FacadeTests(unittest.TestCase):
                 }]
 
             def call(self, host, namespace, method, args=None, options=None, target=None):
-                self.calls.append({"host": host, "namespace": namespace, "method": method, "args": list(args or []), "options": options})
+                call_args = list(args or [])
+                self.calls.append({"host": host, "namespace": namespace, "method": method, "args": call_args, "options": options})
                 if method == "getKeyframes":
                     return [{"index": 1, "time": 0.0, "value": 12.0, "inInterpolation": "LINEAR", "outInterpolation": "LINEAR", "inEase": [], "outEase": []}]
                 if method == "removeKeyframes":
+                    req = call_args[2]
+                    if req.get("property") == "opacity" and "times" in req:
+                        return {
+                            "compId": 201,
+                            "layerId": 21,
+                            "path": ["ADBE Transform Group", "ADBE Opacity"],
+                            "propertyName": "Opacity",
+                            "matchName": "ADBE Opacity",
+                            "removedCount": 2,
+                            "removedIndices": [1, 2],
+                            "removedTimes": [0.0, 1.0],
+                            "remainingCount": 0,
+                            "remainingKeyframes": [],
+                        }
+                    if req.get("property") == "opacity" and "startTime" in req:
+                        return {
+                            "compId": 201,
+                            "layerId": 21,
+                            "path": ["ADBE Transform Group", "ADBE Opacity"],
+                            "propertyName": "Opacity",
+                            "matchName": "ADBE Opacity",
+                            "removedCount": 2,
+                            "removedIndices": [1, 2],
+                            "removedTimes": [0.0, 1.0],
+                            "remainingCount": 0,
+                            "remainingKeyframes": [],
+                        }
                     return {
                         "compId": 201,
                         "layerId": 21,
                         "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+                        "propertyName": "Blurriness",
+                        "matchName": "ADBE Gaussian Blur 2-0001",
                         "removedCount": 2,
                         "removedIndices": [1, 2],
                         "removedTimes": [0.0, 1.0],
@@ -1535,9 +1565,19 @@ class FacadeTests(unittest.TestCase):
                 bad_call()
         self.assertEqual(len(client.calls), before)
 
-        # P2-08: strict receipt validation rejects null, wrong type, and wrong target IDs.
+        # P2-08: strict receipt validation rejects null, wrong type, wrong target IDs, and request-contradicting receipts.
         orig_call = client.call
-        for bad_get in (None, {}, True, [{}]):
+        for bad_get in (
+            None,
+            {},
+            True,
+            [{}],
+            [{"index": 1, "time": 0.0}],
+            [{"index": 1, "time": 0.0, "value": None}],
+            [{"index": 1, "time": 0.0, "value": 1.0}, {"index": 1, "time": 1.0, "value": 2.0}],
+            [{"index": 1, "time": 1.0, "value": 1.0}, {"index": 2, "time": 1.0, "value": 2.0}],
+            [{"index": 1, "time": 2.0, "value": 1.0}, {"index": 2, "time": 1.0, "value": 2.0}],
+        ):
             client.call = lambda *a, _r=bad_get, **kw: _r
             with self.assertRaises(RuntimeError):
                 layer.get_keyframes(blur_path)
@@ -1545,15 +1585,59 @@ class FacadeTests(unittest.TestCase):
             client.call = lambda *a, _r=bad_set, **kw: _r
             with self.assertRaises(RuntimeError):
                 layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path=project_path)
-        for bad_rm in (
-            None,
-            {},
-            {"compId": 777, "layerId": 999, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []},
-            {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 1, "removedIndices": [1], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []},
+        for bad_rm_kwargs, bad_rm in (
+            ({"remove_all": True}, None),
+            ({"remove_all": True}, {}),
+            ({"remove_all": True}, {"compId": 777, "layerId": 999, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 1, "removedIndices": [1], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            # Explicit indices returning 0 removed, wrong indices, duplicate indices, out-of-range index.
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [2, 4], "removedTimes": [1.0, 3.0], "remainingCount": 2, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 0.0}, {"index": 2, "time": 2.0, "value": 2.0}]}),
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 1], "removedTimes": [0.0, 1.0], "remainingCount": 2, "remainingKeyframes": [{"index": 1, "time": 2.0, "value": 2.0}, {"index": 2, "time": 3.0, "value": 3.0}]}),
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 7], "removedTimes": [0.0, 7.0], "remainingCount": 2, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 1.0}, {"index": 2, "time": 2.0, "value": 2.0}]}),
+            # remove_all=True with remaining keys.
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 0.0}]}),
+            # times outside tolerance.
+            ({"times": [1.0, 3.0], "time_tolerance": 0.0}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 2], "removedTimes": [0.0, 2.0], "remainingCount": 0, "remainingKeyframes": []}),
+            # range returning out-of-range removedTime or leaving in-range remaining key.
+            ({"start_time": 1.0, "end_time": 1.5}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 2], "removedTimes": [0.0, 2.0], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"start_time": 1.0, "end_time": 1.5}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.25, "value": 5.0}]}),
+            # Wrong path/slot/boolean path segment.
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": ["ADBE Transform Group", "ADBE Scale"], "matchName": "ADBE Scale", "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": ["ADBE Effect Parade", 2, "ADBE Gaussian Blur 2-0001"], "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": [True], "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            # Reconstructed timeline not strictly increasing.
+            ({"indices": [1]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0], "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 5.0}]}),
         ):
             client.call = lambda *a, _r=bad_rm, **kw: _r
             with self.assertRaises(RuntimeError):
-                layer.remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path)
+                layer.remove_keyframes(blur_path, expected_project_path=project_path, **bad_rm_kwargs)
+        # Positive receipt checks: empty list, empty range, empty remove_all, canonicalized display-name effect path.
+        client.call = lambda *a, **kw: []
+        self.assertEqual(layer.get_keyframes(blur_path), [])
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 1.0}],
+        }
+        self.assertEqual(layer.remove_keyframes(blur_path, start_time=1.0, end_time=1.5, expected_project_path=project_path)["removedCount"], 0)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(layer.remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path)["removedCount"], 0)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+            "matchName": "ADBE Gaussian Blur 2-0001",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Effect Parade", "BlurA", "ADBE Gaussian Blur 2-0001"], remove_all=True, expected_project_path=project_path)["removedCount"],
+            0,
+        )
         client.call = orig_call
 
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.
@@ -1568,6 +1652,23 @@ class FacadeTests(unittest.TestCase):
             layer.set_keyframes("opacity", [{"time": 0, "value": 1}], expected_project_path=project_path)
         with self.assertRaises(CapabilityError):
             layer.remove_keyframes("opacity", remove_all=True, expected_project_path=project_path)
+        # P2-10: 6 native Transform matchNames remain usable unguarded on older bridges without removeKeyframes.
+        for native_mn, native_val in (
+            ("ADBE Rotate X", 15.0),
+            ("ADBE Rotate Y", 25.0),
+            ("ADBE Orientation", [10.0, 20.0, 30.0]),
+            ("ADBE Position_0", 100.0),
+            ("ADBE Position_1", 200.0),
+            ("ADBE Position_2", 300.0),
+        ):
+            layer.get_keyframes(native_mn)
+            self.assertEqual(client.calls[-1]["args"], [201, 21, native_mn])
+            layer.set_keyframes(native_mn, [{"time": 0, "value": native_val}])
+            self.assertEqual(client.calls[-1]["method"], "setKeyframes")
+            self.assertEqual(client.calls[-1]["options"], {"modal": False})
+        for new_alias in ("x_rotation", "y_rotation", "z_rotation", "orientation", "x_position", "y_position", "z_position"):
+            with self.assertRaises(ValueError):
+                layer.set_keyframes(new_alias, [{"time": 0, "value": 1}])
         # Capability switch mid-flight must still fail closed on the single snapshot.
         cap_calls = 0
 

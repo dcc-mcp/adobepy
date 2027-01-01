@@ -131,8 +131,14 @@ export function startCepBridge(config: CepConfig): void {
       const requestLiteral = JSON.stringify(JSON.stringify(request))
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029");
+      const idLiteral = JSON.stringify(request.id ?? null)
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
+      const dispatchScript = (config.runtimeChecks && config.runtimeChecks.length > 0)
+        ? `(function(){if(!(${config.runtimeChecks.join(" && ")})){return JSON.stringify({jsonrpc:"2.0",id:${idLiteral},error:{code:${ERROR_CODES.ERROR_HOST_SCRIPT},message:"Adobe CEP host dispatcher runtime mismatch; refusing dispatch"}});}return adobepyDispatch(${requestLiteral});})()`
+        : `adobepyDispatch(${requestLiteral})`;
       try {
-        cep.evalScript(`adobepyDispatch(${requestLiteral})`, (raw: string) => {
+        cep.evalScript(dispatchScript, (raw: string) => {
           try {
             if (typeof raw !== "string" || raw.trim() === "") {
               throw new Error("Adobe CEP evalScript returned no JSON response");

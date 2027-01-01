@@ -133,7 +133,7 @@
         if (typeof socket.close === "function") socket.close();
       };
       socket.onmessage = (event) => {
-        var _a3;
+        var _a3, _b3;
         let message;
         try {
           message = JSON.parse(event.data);
@@ -153,8 +153,10 @@
         if (message.type !== "request") return;
         const request = message.request;
         const requestLiteral = JSON.stringify(JSON.stringify(request)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+        const idLiteral = JSON.stringify((_b3 = request.id) != null ? _b3 : null).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+        const dispatchScript = config.runtimeChecks && config.runtimeChecks.length > 0 ? "(function(){if(!(".concat(config.runtimeChecks.join(" && "), ')){return JSON.stringify({jsonrpc:"2.0",id:').concat(idLiteral, ",error:{code:").concat(ERROR_CODES.ERROR_HOST_SCRIPT, ',message:"Adobe CEP host dispatcher runtime mismatch; refusing dispatch"}});}return adobepyDispatch(').concat(requestLiteral, ");})()") : "adobepyDispatch(".concat(requestLiteral, ")");
         try {
-          cep.evalScript("adobepyDispatch(".concat(requestLiteral, ")"), (raw) => {
+          cep.evalScript(dispatchScript, (raw) => {
             var _a4;
             try {
               if (typeof raw !== "string" || raw.trim() === "") {

@@ -52,10 +52,10 @@ async function main() {
     getSystemPath() { return "file:///C:/extension"; },
     evalScript(script, callback) {
       if (script.startsWith("$.evalFile(")) { loadedScripts.push(script); callback("true"); return; }
-      if (script.includes("typeof adobepyDispatch")) { runtimeChecks.push(script); callback("ready"); return; }
+      if (script.endsWith('? "ready" : "missing"')) { runtimeChecks.push(script); callback("ready"); return; }
       if (script.includes("typeof app === \"object\"")) { callback("25.0.0"); return; }
       evalScripts.push(script);
-      const match = script.match(/^adobepyDispatch\((.*)\)$/);
+      const match = script.match(/^adobepyDispatch\((.*)\)$/) || script.match(/return adobepyDispatch\((.*)\);\}\)\(\)$/);
       assert.ok(match, `unexpected evalScript payload: ${script}`);
       const request = JSON.parse(JSON.parse(match[1]));
       if (request.namespace === "empty") {
@@ -147,7 +147,7 @@ async function main() {
   testExtendScriptDispatchers();
   testAfterEffectsPropertiesAndEffects();
   testAfterEffectsDiscovery();
-  testAfterEffectsPropertyPathKeyframes();
+  await testAfterEffectsPropertyPathKeyframes();
   testAfterEffectsFontsAndTextStyles();
   testAfterEffectsProjectEdits();
   console.log("CEP bridge protocol test passed");
@@ -3581,7 +3581,7 @@ function loadDispatcher(file, globals) {
   return context;
 }
 
-function testAfterEffectsPropertyPathKeyframes() {
+async function testAfterEffectsPropertyPathKeyframes() {
   for (const rel of [
     "bridges/cep/after-effects/host/dispatcher.jsx",
     "bridges/cep/after-effects/dist/json.jsx",
@@ -4257,6 +4257,315 @@ function testAfterEffectsPropertyPathKeyframes() {
     assert.strictEqual(sentHello, false, `${scenario} must not send hello`);
     void status;
   }
+
+  // R3 regressions (5 blocking groups: P1-02, P2-05, P2-07, P2-09/P2-10).
+  // P1-02: stale adobepyAfterEffectsRemoveKeyframes left behind while adobepyDispatch is replaced by old dispatcher.
+  for (const mode of ["init_overwrite", "post_hello_overwrite"]) {
+    const sentMsgs = [];
+    const evalCtx = {
+      console: { log() {}, error() {} },
+      JSON,
+      adobepyDomHasMethod() { return true; },
+      adobepyAfterEffectsRemoveKeyframes() {},
+      adobepyDispatch() { return JSON.stringify({ jsonrpc: "2.0", id: "old", result: { id: 101, compId: 501 } }); },
+      __r3OldWriteCount: 0,
+    };
+    const oldDispatch = evalCtx.adobepyDispatch;
+    evalCtx.adobepyDispatch = function (raw) {
+      const req = JSON.parse(raw);
+      evalCtx.__r3OldWriteCount += 1;
+      return JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { id: 101, compId: 501 } });
+    };
+    const postHelloOldDispatch = evalCtx.adobepyDispatch;
+    const panelCtx = {
+      console: { log() {}, error() {} },
+      setTimeout(fn) { fn(); return 1; },
+      clearTimeout() {},
+      setImmediate,
+      WebSocket: class {
+        constructor() { this.readyState = 1; panelCtx.__ws = this; }
+        send(data) { sentMsgs.push(JSON.parse(data)); }
+        close() {}
+      },
+      __ADOBEPY_BROKER_URL: "ws://127.0.0.1:47499/v1/bridge/after-effects/ws",
+      __ADOBEPY_TOKEN: "test-token",
+      __ADOBEPY_TARGET: "test",
+      __adobe_cep__: {
+        getSystemPath() { return "file:///C:/extension"; },
+        evalScript(script, cb) {
+          if (script.startsWith("$.evalFile(")) {
+            if (script.includes("dispatcher.jsx") && mode === "init_overwrite") {
+              // Simulate R2 global left behind while old dispatcher replaces adobepyDispatch.
+              evalCtx.adobepyDispatch = postHelloOldDispatch;
+            } else if (script.includes("dispatcher.jsx") && mode === "post_hello_overwrite") {
+              const r2Fn = function () { return "{}"; };
+              r2Fn.__adobepyAeKeyframesA2a = true;
+              evalCtx.adobepyDispatch = r2Fn;
+            }
+            cb("true");
+            return;
+          }
+          const res = vm.runInNewContext(script, evalCtx);
+          cb(typeof res === "string" ? res : String(res));
+        },
+      },
+      document: { getElementById() { return null; }, createElement() { return { style: {}, setAttribute() {}, appendChild() {}, textContent: "" }; }, body: { appendChild() {} }, currentScript: { src: "file:///C:/extension/dist/main.js" } },
+      navigator: {},
+      location: { href: "file:///C:/extension/index.html" },
+      process: undefined,
+    };
+    panelCtx.globalThis = panelCtx;
+    panelCtx.window = panelCtx;
+    void oldDispatch;
+    const bundle = path.join(root, "bridges", "cep", "after-effects", "dist", "main.js");
+    runCepPanel(bundle, panelCtx);
+    await waitForMicrotasks();
+    await waitForMicrotasks();
+    if (mode === "init_overwrite") {
+      assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), false, "init_overwrite must not send hello");
+      assert.strictEqual(evalCtx.__r3OldWriteCount, 0);
+    } else {
+      assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), true, "post_hello_overwrite must greet when R2 active");
+      // Replace adobepyDispatch with old dispatcher AFTER hello.
+      evalCtx.adobepyDispatch = postHelloOldDispatch;
+      sentMsgs.length = 0;
+      panelCtx.__ws.onmessage({
+        data: JSON.stringify({
+          type: "request",
+          request: {
+            jsonrpc: "2.0",
+            id: "direct_1",
+            namespace: "layer",
+            method: "setKeyframesWithOptions",
+            args: [501, 101, {
+              property: "scale",
+              expectedProjectPath: otherPath,
+              keyframes: [{ time: 0, value: [90, 90, 90] }],
+            }],
+          },
+        }),
+      });
+      assert.strictEqual(evalCtx.__r3OldWriteCount, 0, "post_hello_overwrite must block old dispatcher call");
+      assert.strictEqual(sentMsgs.length, 1);
+      assert.strictEqual(sentMsgs[0].type, "error");
+      assert.match(sentMsgs[0].error.error.message, /dispatcher runtime mismatch/i);
+    }
+  }
+  // Illustrator panel still connects cleanly without runtimeChecks.
+  {
+    const ilMsgs = [];
+    const ilCtx = {
+      console: { log() {}, error() {} },
+      setTimeout(fn) { fn(); return 1; },
+      clearTimeout() {},
+      setImmediate,
+      WebSocket: class {
+        constructor() { this.readyState = 1; ilCtx.__ws = this; }
+        send(data) { ilMsgs.push(JSON.parse(data)); }
+        close() {}
+      },
+      __ADOBEPY_BROKER_URL: "ws://127.0.0.1:47499/v1/bridge/illustrator/ws",
+      __ADOBEPY_TOKEN: "test-token",
+      __ADOBEPY_TARGET: "test",
+      __adobe_cep__: {
+        getSystemPath() { return "file:///C:/il-ext"; },
+        evalScript(script, cb) {
+          if (script.startsWith("$.evalFile(")) { cb("undefined"); return; }
+          if (script.includes("typeof adobepyDispatch")) { cb("ready"); return; }
+          if (script.startsWith("adobepyDispatch(")) { cb(JSON.stringify({ jsonrpc: "2.0", id: "il_1", result: "28.0" })); return; }
+          cb("28.0");
+        },
+      },
+      document: { getElementById() { return null; }, createElement() { return { style: {}, setAttribute() {}, appendChild() {}, textContent: "" }; }, body: { appendChild() {} }, currentScript: { src: "file:///C:/il-ext/dist/main.js" } },
+      navigator: {},
+      location: { href: "file:///C:/il-ext/index.html" },
+      process: undefined,
+    };
+    ilCtx.globalThis = ilCtx;
+    ilCtx.window = ilCtx;
+    runCepPanel(path.join(root, "bridges", "cep", "illustrator", "dist", "main.js"), ilCtx);
+    await waitForMicrotasks();
+    await waitForMicrotasks();
+    assert.strictEqual(ilMsgs.some((m) => m.type === "hello"), true);
+    ilCtx.__ws.onmessage({ data: JSON.stringify({ type: "request", request: { jsonrpc: "2.0", id: "il_1", namespace: "app", method: "getVersion", args: [] } }) });
+    assert.strictEqual(ilMsgs[ilMsgs.length - 1].response.result, "28.0");
+  }
+
+  // P2-05: in-batch planned time tie, missing read methods/null numKeys, preserved-side faults, pipe field bypass.
+  const envP205 = makeEnv({ threeDLayer: true, separated: true });
+  assert.match(dispatch(envP205.ctx, "r3_batch_tie", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1 }, { time: 0.00015, value: 2 }, { time: 0.000075, outInterpolation: "HOLD" }],
+  }]).error.message, /ambiguous/i);
+  assert.strictEqual(envP205.props.blur1Param.numKeys, 0);
+  assert.strictEqual(envP205.undoLog.length, 0);
+
+  assert.match(dispatch(envP205.ctx, "r3_pipe_field", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: blurPath, expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: 1 }, { time: 1, value: 2, "inInterpolation|in_interpolation": "HOLD" }],
+  }]).error.message, /unsupported.*field/i);
+  assert.strictEqual(envP205.props.blur1Param.numKeys, 0);
+
+  for (const faultKind of ["no_keyValue", "no_keyTime", "null_numKeys"]) {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    if (faultKind === "no_keyValue") e.props.blur1Param.keyValue = undefined;
+    if (faultKind === "no_keyTime") e.props.blur1Param.keyTime = undefined;
+    if (faultKind === "null_numKeys") Object.defineProperty(e.props.blur1Param, "numKeys", { get() { return null; } });
+    assert.strictEqual(dispatch(e.ctx, `r3_pref_${faultKind}`, "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 31 }, { time: 1, value: 32 }],
+    }]).error.code, -32004, faultKind);
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), 0, faultKind);
+    assert.strictEqual(e.undoLog.length, 0, faultKind);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(1, 10);
+    e.props.blur1Param.setValueAtTime(2, 20);
+    const origIn = e.props.blur1Param.keyInInterpolationType;
+    e.props.blur1Param.keyInInterpolationType = (idx) => { if (idx === 2) throw new Error("missing in-side"); return origIn(idx); };
+    assert.match(dispatch(e.ctx, "r3_pres_in_err", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 31 }, { time: 2, outInterpolation: "HOLD" }],
+    }]).error.message, /missing in-side/i);
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), 2);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(1, 10);
+    e.props.blur1Param.setValueAtTime(2, 20);
+    const origInEase = e.props.blur1Param.keyInTemporalEase;
+    e.props.blur1Param.keyInTemporalEase = (idx) => (idx === 2 ? [] : origInEase(idx));
+    assert.match(dispatch(e.ctx, "r3_pres_ease_empty", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 31 }, { time: 2, outEase: { influence: 70 } }],
+    }]).error.message, /ease/i);
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), 2);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    e.props.blur1Param.keyValue = undefined;
+    assert.match(dispatch(e.ctx, "r3_rm_no_keyvalue", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath, indices: [1], expectedProjectPath: expectedPath,
+    }]).error.message, /keyValue unavailable/i);
+    assert.strictEqual(e.props.blur1Param._removeCalls.length, 0);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
+
+  // P2-07: silent ease no-op, close neighbor wrong delete, undefined/null/NaN keyValue, dropped unrelated key,
+  // post-delete null numKeys wrapping, and endUndoGroup-only failure reporting exact stage & values=2/2.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setTemporalEaseAtKey = () => {};
+    assert.match(dispatch(e.ctx, "r3_noop_ease", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 10, outInterpolation: "BEZIER", outEase: { influence: 70 } }],
+    }]).error.message, /outEase readback mismatch/i);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param._keys.push(
+      { time: 0, value: 10, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 0.00005, value: 20, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 2, value: 30, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+    );
+    const origRm = e.props.blur1Param.removeKey;
+    e.props.blur1Param.removeKey = function () { return origRm.call(this, 2); };
+    assert.match(dispatch(e.ctx, "r3_close_wrong_rm", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath, startTime: 0, endTime: 0, expectedProjectPath: expectedPath,
+    }]).error.message, /time mismatch|value mismatch/i);
+    e.props.blur1Param.removeKey = origRm;
+  }
+  for (const badVal of [undefined, null, NaN]) {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    const origKv = e.props.blur1Param.keyValue;
+    e.props.blur1Param.keyValue = () => badVal;
+    assert.match(dispatch(e.ctx, `r3_bad_kv_get_${String(badVal)}`, "layer", "getKeyframes", [501, 101, blurPath]).error.message, /value unavailable or invalid/i);
+    assert.match(dispatch(e.ctx, `r3_bad_kv_rm_${String(badVal)}`, "layer", "removeKeyframes", [501, 101, {
+      path: blurPath, indices: [1], expectedProjectPath: expectedPath,
+    }]).error.message, /value unavailable or invalid/i);
+    e.props.blur1Param.keyValue = origKv;
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(2, 99);
+    const origSet = e.props.blur1Param.setValueAtTime;
+    e.props.blur1Param.setValueAtTime = function (t, v) {
+      const idx = this._keys.findIndex((k) => k.time === 2);
+      if (idx >= 0) this._keys.splice(idx, 1);
+      return origSet.call(this, t, v);
+    };
+    assert.match(dispatch(e.ctx, "r3_drop_unrelated", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 1 }, { time: 1, value: 2 }],
+    }]).error.message, /count mismatch/i);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param.setValueAtTime(0, 10);
+    e.props.blur1Param.setValueAtTime(1, 20);
+    let postDelete = false;
+    const origRm = e.props.blur1Param.removeKey;
+    e.props.blur1Param.removeKey = function (idx) { postDelete = true; return origRm.call(this, idx); };
+    Object.defineProperty(e.props.blur1Param, "numKeys", {
+      get() { return postDelete ? null : this._keys.length; },
+    });
+    const postErr = dispatch(e.ctx, "r3_rm_post_null_numkeys", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath, indices: [1], expectedProjectPath: expectedPath,
+    }]).error.message;
+    assert.match(postErr, /removed=1\/1/i);
+    assert.match(postErr, /partial changes may remain/i);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const realEnd = e.ctx.app.endUndoGroup;
+    e.ctx.app.endUndoGroup = () => { throw new Error("close boom"); };
+    const closeErr = dispatch(e.ctx, "r3_end_only", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath, expectedProjectPath: expectedPath, undoName: "TwoKeys",
+      keyframes: [{ time: 0, value: 1 }, { time: 1, value: 2 }],
+    }]).error.message;
+    e.ctx.app.endUndoGroup = realEnd;
+    assert.match(closeErr, /failed during endUndoGroup/i);
+    assert.match(closeErr, /values=2\/2/i);
+    assert.match(closeErr, /verified=2\/2/i);
+    assert.match(closeErr, /endUndoGroup failed: close boom/i);
+  }
+
+  // P2-09/P2-10: 6 native matchNames stay legacy-compatible; legacy camel+snake keeps camelCase precedence.
+  const envCompat = makeEnv({ threeDLayer: true, separated: true });
+  for (const [mn, val] of [
+    ["ADBE Rotate X", 15],
+    ["ADBE Rotate Y", 25],
+    ["ADBE Orientation", [10, 20, 30]],
+    ["ADBE Position_0", 100],
+    ["ADBE Position_1", 200],
+    ["ADBE Position_2", 300],
+  ]) {
+    assert.ok(!dispatch(envCompat.ctx, `r3_nat_set_${mn}`, "layer", "setKeyframes", [501, 101, {
+      property: mn, keyframes: [{ time: 0, value: val }],
+    }]).error, mn);
+    const got = dispatch(envCompat.ctx, `r3_nat_get_${mn}`, "layer", "getKeyframes", [501, 101, mn]);
+    assert.ok(!got.error, mn);
+    assert.strictEqual(got.result.length, 1, mn);
+  }
+  const envPrec = makeEnv({ threeDLayer: true, separated: false });
+  assert.ok(!dispatch(envPrec.ctx, "r3_legacy_camel_prec", "layer", "setKeyframesWithOptions", [501, 101, {
+    property: "scale",
+    keyframes: [{ time: 0, value: [50, 50, 100], inInterpolation: "LINEAR", in_interpolation: "HOLD" }],
+  }]).error);
+  const precGot = dispatch(envPrec.ctx, "r3_legacy_camel_prec_get", "layer", "getKeyframes", [501, 101, "scale"]).result;
+  assert.strictEqual(precGot[0].inInterpolation, "LINEAR");
+  assert.match(dispatch(envPrec.ctx, "r3_prot_dup_reject", "layer", "setKeyframesWithOptions", [501, 101, {
+    path: ["ADBE Transform Group", "ADBE Scale"],
+    expectedProjectPath: expectedPath,
+    keyframes: [{ time: 0, value: [50, 50, 100], inInterpolation: "LINEAR", in_interpolation: "HOLD" }],
+  }]).error.message, /Duplicate keyframe field/i);
 }
 
 function runCepPanel(bundle, context) {
