@@ -4957,6 +4957,138 @@ async function testAfterEffectsPropertyPathKeyframes() {
     assert.strictEqual(emptyRes.retimedRemainingKeys, undefined);
     assert.strictEqual(e.undoLog.length, 0);
   }
+
+  // PR #191 Codex P2 (discussion_r5119584933): O(N log N) cached keyTime binary search on large protected batches.
+  {
+    const N = 6000;
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const param = e.props.blur1Param;
+    param._keys.length = 0;
+    const batch = [];
+    for (let i = 0; i < N; i += 1) {
+      const t = i / 24;
+      param._keys.push({
+        time: t,
+        value: i % 100,
+        inInterpolation: "LINEAR",
+        outInterpolation: "LINEAR",
+        inEase: [{ speed: 0, influence: 33.333 }],
+        outEase: [{ speed: 0, influence: 33.333 }],
+      });
+      batch.push({ time: t, outInterpolation: i % 2 === 0 ? "HOLD" : "LINEAR" });
+    }
+    let keyTimeCalls = 0;
+    const origKeyTime = param.keyTime;
+    param.keyTime = function (idx) {
+      keyTimeCalls += 1;
+      return origKeyTime.call(this, idx);
+    };
+    const t0 = Date.now();
+    const res = dispatch(e.ctx, "perf_6k_curve_only", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath,
+      expectedProjectPath: expectedPath,
+      keyframes: batch,
+    }]);
+    const elapsedMs = Date.now() - t0;
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.strictEqual(param._keys[0].outInterpolation, "HOLD");
+    assert.strictEqual(param._keys[1].outInterpolation, "LINEAR");
+    assert.strictEqual(param._keys[N - 2].outInterpolation, "HOLD");
+    assert.strictEqual(param._keys[N - 1].outInterpolation, "LINEAR");
+    assert.ok(keyTimeCalls <= N * 2 + 500, `6k curve-only keyTimeCalls must stay O(N), got ${keyTimeCalls}`);
+    assert.ok(elapsedMs < 5000, `6k curve-only must finish well under 30s timeout, got ${elapsedMs}ms`);
+  }
+  {
+    const N = 6000;
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const param = e.props.blur1Param;
+    param._keys.length = 0;
+    const batch = [];
+    for (let i = 0; i < N; i += 1) {
+      const t = i / 24;
+      param._keys.push({
+        time: t,
+        value: 1,
+        inInterpolation: "LINEAR",
+        outInterpolation: "LINEAR",
+        inEase: [{ speed: 0, influence: 33.333 }],
+        outEase: [{ speed: 0, influence: 33.333 }],
+      });
+      batch.push({ time: t, value: (i % 50) + 2, outInterpolation: "HOLD" });
+    }
+    let keyTimeCalls = 0;
+    const origKeyTime = param.keyTime;
+    param.keyTime = function (idx) {
+      keyTimeCalls += 1;
+      return origKeyTime.call(this, idx);
+    };
+    const t0 = Date.now();
+    const res = dispatch(e.ctx, "perf_6k_val_curve", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath,
+      expectedProjectPath: expectedPath,
+      keyframes: batch,
+    }]);
+    const elapsedMs = Date.now() - t0;
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.strictEqual(param._keys[0].value, 2);
+    assert.strictEqual(param._keys[0].outInterpolation, "HOLD");
+    assert.strictEqual(param._keys[N - 1].value, ((N - 1) % 50) + 2);
+    assert.strictEqual(param._keys[N - 1].outInterpolation, "HOLD");
+    assert.ok(keyTimeCalls <= N * 3 + 500, `6k value+curve keyTimeCalls must stay O(N), got ${keyTimeCalls}`);
+    assert.ok(elapsedMs < 5000, `6k value+curve must finish well under 30s timeout, got ${elapsedMs}ms`);
+  }
+  // Ambiguity, exact tolerance boundary, and non-increasing host times preflight zero-write checks.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param._keys.push(
+      { time: 0, value: 10, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 0.00015, value: 20, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 1.0, value: 30, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+    );
+    e.undoLog.length = 0;
+    const ambigRes = dispatch(e.ctx, "bsearch_ambig", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0.000075, outInterpolation: "HOLD" }],
+    }]);
+    assert.match(ambigRes.error.message, /Ambiguous keyframe time/i);
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), 0);
+    assert.strictEqual(e.undoLog.length, 0);
+
+    const exactTolOk = dispatch(e.ctx, "bsearch_tol_ok", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 1.0 + 1e-4, outInterpolation: "HOLD" }],
+    }]);
+    assert.ok(!exactTolOk.error, exactTolOk.error && exactTolOk.error.message);
+    assert.strictEqual(e.props.blur1Param._keys[2].outInterpolation, "HOLD");
+
+    e.undoLog.length = 0;
+    const exactTolMiss = dispatch(e.ctx, "bsearch_tol_miss", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 1.0 + 1.0001e-4, outInterpolation: "LINEAR" }],
+    }]);
+    assert.match(exactTolMiss.error.message, /Unable to locate keyframe/i);
+    assert.strictEqual(e.props.blur1Param._keys[2].outInterpolation, "HOLD");
+    assert.strictEqual(e.undoLog.length, 0);
+  }
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param._keys.push(
+      { time: 1.0, value: 10, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 0.5, value: 20, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+    );
+    e.undoLog.length = 0;
+    const unsortRes = dispatch(e.ctx, "bsearch_unsorted_host", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: blurPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 1.0, outInterpolation: "HOLD" }],
+    }]);
+    assert.match(unsortRes.error.message, /not strictly increasing/i);
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), 0);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
 }
 
 function runCepPanel(bundle, context) {
