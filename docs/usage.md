@@ -268,11 +268,16 @@ opacity_meta = controls.list_properties(["ADBE Transform Group", "ADBE Opacity"]
 `include_hidden=False`. Elided property groups (such as text animators) are
 always traversed by default; `NO_VALUE` leaves and non-toggleable inactive
 properties are filtered unless `include_hidden=True`. Always inspect
-`truncated` and `truncatedReason` (`"maxDepth"`, `"maxNodes"`, or
-`"maxDepth,maxNodes"`) before treating the returned tree as complete. Returned
-`path` arrays use unique `matchName` segments or explicit 1-based indices for
-duplicate siblings, so they can be passed directly back into `get_property`,
-`get_expression`, or `list_properties`. Static writes
+`truncated` and `truncatedReason` (`"maxDepth"`, `"maxNodes"`, `"readError"`, or
+a comma-separated combination) before treating the returned tree as complete.
+Returned `path` arrays use unique `matchName` segments (checked against both
+`matchName` and display `name` of siblings) or explicit 1-based indices when
+names collide or enumeration is incomplete. They can be passed directly back
+into `list_properties`, or into `get_property` / `get_expression` for property
+types supported by those existing methods (numeric/vector/color/index values
+for `get_property`, expression-capable properties for `get_expression`; complex
+native properties such as Source Text, Shape, and Marker can be discovered here
+but stay outside the static value interface). Static writes
 support finite scalar/vector/color values, including AE Layer/Mask Control
 indices; they reject keyed or separated properties instead of changing
 animation. The return reports the effective `value` at the current

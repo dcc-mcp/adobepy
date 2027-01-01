@@ -2442,6 +2442,177 @@ function testAfterEffectsDiscovery() {
   assert.strictEqual(dispatch(ae, "lp_bad_opt", "layer", "listProperties", [201, 21, [], { extra: 1 }]).error.code, -32004);
   assert.strictEqual(dispatch(ae, "lp_bad_comp", "layer", "listProperties", ["Discovery Comp", 21, []]).error.code, -32004);
   assert.strictEqual(dispatch(ae, "lp_bad_layer", "layer", "listProperties", [201, 1, []]).error.code, -32004);
+
+  // --- P2-1: cross-collision between display name and another effect's matchName ---
+  const crossParamA = makeProp("Slider", "A-0001", types.OneD, { value: 42, valueAtTime() { return 42; } });
+  const crossParamB = makeProp("Slider", "B-0001", types.OneD, { value: 99, valueAtTime() { return 99; } });
+  const crossA = makeGroup("Blur", "ADBE Gaussian Blur 2", propertyTypes.NAMED_GROUP, [crossParamA]);
+  const crossB = makeGroup("ADBE Gaussian Blur 2", "ADBE Glo2", propertyTypes.NAMED_GROUP, [crossParamB]);
+  const crossEffects = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [crossA, crossB]);
+  const crossLayer = {
+    id: 31, name: "Cross Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Effect Parade" || key === "Effects") ? crossEffects : null; },
+  };
+  const crossComp = { id: 301, name: "Cross Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return crossLayer; } };
+  const aeCross = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return crossComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const crossTree = dispatch(aeCross, "p2_1_tree", "layer", "listProperties", [301, 31, ["ADBE Effect Parade"], { maxDepth: 3 }]).result;
+  assert.deepStrictEqual(crossTree.properties[0].path, ["ADBE Effect Parade", 1]);
+  assert.deepStrictEqual(crossTree.properties[0].children[0].path, ["ADBE Effect Parade", 1, "A-0001"]);
+  assert.deepStrictEqual(crossTree.properties[1].path, ["ADBE Effect Parade", 2].map((v, i) => i === 0 ? v : "ADBE Glo2"));
+  const roundtripGet = dispatch(aeCross, "p2_1_get", "layer", "getProperty", [301, 31, crossTree.properties[0].children[0].path]);
+  assert.ok(!roundtripGet.error, JSON.stringify(roundtripGet.error));
+  assert.strictEqual(roundtripGet.result.value, 42);
+  const roundtripList = dispatch(aeCross, "p2_1_list", "layer", "listProperties", [301, 31, crossTree.properties[0].children[0].path, {}]);
+  assert.ok(!roundtripList.error, JSON.stringify(roundtripList.error));
+  assert.strictEqual(roundtripList.result.properties[0].matchName, "A-0001");
+  assert.match(dispatch(aeCross, "p2_1_ambig_list", "layer", "listProperties", [301, 31, ["ADBE Effect Parade", "ADBE Gaussian Blur 2"]]).error.message, /Ambiguous/);
+  assert.match(dispatch(aeCross, "p2_1_ambig_get", "layer", "getProperty", [301, 31, ["ADBE Effect Parade", "ADBE Gaussian Blur 2", "A-0001"]]).error.message, /Ambiguous/);
+
+  // --- P2-2: bounded property() work under wide groups and many depth boundaries ---
+  let wideCalls = 0;
+  const wideGroup = {
+    name: "Wide", matchName: "ADBE Wide Group", propertyType: propertyTypes.INDEXED_GROUP, propertyIndex: 1,
+    elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: 10000,
+    property(key) {
+      if (typeof key === "number") {
+        wideCalls += 1;
+        return makeProp("Item " + key, "ADBE Item " + key, types.OneD, { propertyIndex: key });
+      }
+      return null;
+    },
+  };
+  const wideLayer = {
+    id: 41, name: "Wide Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Wide Group") ? wideGroup : null; },
+  };
+  const wideComp = { id: 401, name: "Wide Comp", typeName: "Composition", numLayers: 1, layer() { return wideLayer; } };
+  const aeWide = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return wideComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  wideCalls = 0;
+  const wideRes = dispatch(aeWide, "p2_2_wide", "layer", "listProperties", [401, 41, [1], { maxDepth: 2, maxNodes: 1 }]).result;
+  assert.strictEqual(wideRes.visitedCount, 1);
+  assert.strictEqual(wideRes.returnedCount, 1);
+  assert.strictEqual(wideRes.truncated, true);
+  assert.strictEqual(wideRes.truncatedReason, "maxNodes");
+  assert.deepStrictEqual(wideRes.properties[0].path, [1, 1], "partial enumeration must emit index path");
+  assert.ok(wideCalls <= 2, "wide group must not scan 10000 slots, got " + wideCalls);
+
+  wideCalls = 0;
+  const wideIndexRes = dispatch(aeWide, "p2_2_idx", "layer", "listProperties", [401, 41, [1, 9999], {}]).result;
+  assert.strictEqual(wideIndexRes.properties[0].matchName, "ADBE Item 9999");
+  assert.ok(wideCalls <= 2, "explicit index lookup must be O(1), got " + wideCalls);
+
+  wideCalls = 0;
+  const wideStrErr = dispatch(aeWide, "p2_2_str_cap", "layer", "listProperties", [401, 41, [1, "ADBE Item 9999"], {}]);
+  assert.strictEqual(wideStrErr.error.code, -32004);
+  assert.match(wideStrErr.error.message, /bounded string lookup limit/);
+  assert.strictEqual(wideCalls, 0, "oversized string lookup must fail closed without scanning");
+
+  let depthProbeCalls = 0;
+  const manySubgroups = [];
+  for (let gi = 1; gi <= 30; gi += 1) {
+    manySubgroups.push({
+      name: "Sub " + gi, matchName: "ADBE Sub " + gi, propertyType: propertyTypes.NAMED_GROUP, propertyIndex: gi,
+      elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: 1000,
+      property(key) {
+        if (typeof key === "number") {
+          depthProbeCalls += 1;
+          return makeProp("Hidden " + key, "ADBE Hidden " + key, types.NO_VALUE, { propertyIndex: key });
+        }
+        return null;
+      },
+    });
+  }
+  const deepParent = makeGroup("DeepParent", "ADBE Deep Parent", propertyTypes.INDEXED_GROUP, manySubgroups);
+  const deepLayer = {
+    id: 42, name: "Deep Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Deep Parent") ? deepParent : null; },
+  };
+  const deepComp = { id: 402, name: "Deep Comp", typeName: "Composition", numLayers: 1, layer() { return deepLayer; } };
+  const aeDeep = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return deepComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  depthProbeCalls = 0;
+  const deepProbeRes = dispatch(aeDeep, "p2_2_probe_budget", "layer", "listProperties", [402, 42, [1], { maxDepth: 1, maxNodes: 40 }]).result;
+  assert.strictEqual(deepProbeRes.truncated, true);
+  assert.match(deepProbeRes.truncatedReason, /maxNodes/);
+  assert.ok(depthProbeCalls <= 40, "depth-limit probing must share maxNodes budget, got " + depthProbeCalls);
+
+  // --- P2-3: declared enumerated slot failure must surface readError and not claim complete ---
+  const slotA = makeProp("Alpha", "ADBE Alpha", types.OneD, { propertyIndex: 1 });
+  const slotC = makeProp("Gamma", "ADBE Gamma", types.OneD, { propertyIndex: 3 });
+  const flakyGroup = {
+    name: "Flaky", matchName: "ADBE Flaky", propertyType: propertyTypes.INDEXED_GROUP, propertyIndex: 1,
+    elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: 3,
+    property(key) {
+      if (key === 1) return slotA;
+      if (key === 2) throw new Error("Host property inaccessible");
+      if (key === 3) return slotC;
+      return null;
+    },
+  };
+  const flakyLayer = {
+    id: 51, name: "Flaky Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Flaky") ? flakyGroup : null; },
+  };
+  const flakyComp = { id: 501, name: "Flaky Comp", typeName: "Composition", numLayers: 1, layer() { return flakyLayer; } };
+  const aeFlaky = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return flakyComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const flakyRes = dispatch(aeFlaky, "p2_3_flaky", "layer", "listProperties", [501, 51, [1], { maxDepth: 2, maxNodes: 20 }]).result;
+  assert.deepStrictEqual(flakyRes.properties.map((n) => n.matchName), ["ADBE Alpha", "ADBE Gamma"]);
+  assert.deepStrictEqual(flakyRes.properties.map((n) => n.path), [[1, 1], [1, 3]]);
+  assert.strictEqual(flakyRes.truncated, true);
+  assert.strictEqual(flakyRes.truncatedReason, "readError");
+  assert.strictEqual(flakyRes.root.childrenTruncated, true);
+  assert.match(flakyRes.root.metadataErrors["slot:2"], /Host property inaccessible/);
+  const flakyLookup = dispatch(aeFlaky, "p2_3_lookup", "layer", "listProperties", [501, 51, [1, "ADBE Alpha"], {}]);
+  assert.strictEqual(flakyLookup.error.code, -32004);
+  assert.match(flakyLookup.error.message, /child unavailable: 2/);
+
+  // --- G1: huge error.source must be omitted from JSON-RPC error responses ---
+  const hugeErrApp = {
+    get effects() {
+      const e = new Error("boom with huge source");
+      e.line = 77;
+      e.fileName = "C:/ext/host/dispatcher.jsx";
+      e.source = "x".repeat(200000);
+      throw e;
+    },
+    project: { numItems: 0 },
+  };
+  const aeHugeErr = loadDispatcher(afterEffectsDispatcherPath, { app: hugeErrApp, PropertyType: propertyTypes, PropertyValueType: types });
+  const hugeRaw = aeHugeErr.adobepyDispatch(JSON.stringify({ jsonrpc: "2.0", id: "g1_huge", namespace: "app", method: "getEffects", args: [] }));
+  assert.ok(hugeRaw.length < 1024, "error response must drop huge source, got " + hugeRaw.length + " bytes");
+  const hugeParsed = JSON.parse(hugeRaw);
+  assert.strictEqual(hugeParsed.error.code, -32004);
+  assert.strictEqual(hugeParsed.error.message, "After Effects app.effects unavailable");
+  // Trigger an uncaught throw inside dispatch directly to verify catch path too.
+  const hugeDirectApp = {
+    get version() {
+      const e = new Error("direct huge source error");
+      e.line = 42;
+      e.fileName = "C:/ext/host/dispatcher.jsx";
+      e.source = "s".repeat(200000);
+      throw e;
+    },
+  };
+  const aeHugeDirect = loadDispatcher(afterEffectsDispatcherPath, { app: hugeDirectApp, PropertyType: propertyTypes, PropertyValueType: types });
+  const hugeDirectRaw = aeHugeDirect.adobepyDispatch(JSON.stringify({ jsonrpc: "2.0", id: "g1_direct", namespace: "app", method: "getVersion", args: [] }));
+  assert.ok(hugeDirectRaw.length < 1024, "direct catch must drop huge source, got " + hugeDirectRaw.length + " bytes");
+  const hugeDirectParsed = JSON.parse(hugeDirectRaw);
+  assert.strictEqual(hugeDirectParsed.error.code, -32004);
+  assert.strictEqual(hugeDirectParsed.error.message, "direct huge source error");
+  assert.strictEqual(hugeDirectParsed.error.data.line, 42);
+  assert.strictEqual(hugeDirectParsed.error.data.fileName, "dispatcher.jsx");
+  assert.strictEqual(hugeDirectParsed.error.data.source, undefined);
 }
 
 function testAfterEffectsFontsAndTextStyles() {
