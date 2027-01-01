@@ -1609,22 +1609,30 @@ function adobepyAfterEffectsIsPlainObject(value) {
 function adobepyAfterEffectsAvailableEffects(filter) {
   var queryFilter = null;
   var categoryFilter = null;
+  var limitFilter = null;
   if (filter !== null && typeof filter !== "undefined") {
     if (!adobepyAfterEffectsIsPlainObject(filter)) {
       throw new Error("After Effects effects filter must be an object");
     }
     for (var key in filter) {
       if (!Object.prototype.hasOwnProperty.call(filter, key)) continue;
-      if (key !== "query" && key !== "category") {
+      if (key !== "query" && key !== "category" && key !== "limit") {
         throw new Error("Unsupported After Effects effects filter key: " + key);
       }
       var val = filter[key];
       if (val !== null && typeof val !== "undefined") {
-        if (typeof val !== "string") {
-          throw new Error("After Effects effects filter " + key + " must be a string");
+        if (key === "limit") {
+          if (typeof val !== "number" || !isFinite(val) || val < 0 || Math.floor(val) !== val) {
+            throw new Error("After Effects effects filter limit must be a non-negative integer");
+          }
+          limitFilter = val;
+        } else {
+          if (typeof val !== "string") {
+            throw new Error("After Effects effects filter " + key + " must be a string");
+          }
+          if (key === "query") queryFilter = val.toLowerCase();
+          if (key === "category") categoryFilter = val.toLowerCase();
         }
-        if (key === "query") queryFilter = val.toLowerCase();
-        if (key === "category") categoryFilter = val.toLowerCase();
       }
     }
   }
@@ -1640,6 +1648,7 @@ function adobepyAfterEffectsAvailableEffects(filter) {
   var categorySeen = {};
   var categories = [];
   for (var index = 0; index < total; index += 1) {
+    if (limitFilter !== null && matched.length >= limitFilter) break;
     var item = catalog[index];
     if (!item || typeof item !== "object") continue;
     var displayNameRaw = adobepySafeValue(item, "displayName");
@@ -1689,7 +1698,9 @@ function adobepyAfterEffectsParseListPropertiesOptions(rawOptions) {
     maxNodes: ADOBEPY_AE_LIST_PROPS_DEFAULT_MAX_NODES,
     onlyAnimated: false,
     includeExpressions: true,
-    includeHidden: false
+    includeHidden: false,
+    includeValues: false,
+    time: null
   };
   if (rawOptions === null || typeof rawOptions === "undefined") return options;
   if (!adobepyAfterEffectsIsPlainObject(rawOptions)) {
@@ -1711,11 +1722,16 @@ function adobepyAfterEffectsParseListPropertiesOptions(rawOptions) {
         throw new Error("After Effects listProperties maxNodes must be an integer within [1, " + ADOBEPY_AE_LIST_PROPS_MAX_NODES_LIMIT + "]");
       }
       options.maxNodes = val;
-    } else if (key === "onlyAnimated" || key === "includeExpressions" || key === "includeHidden") {
+    } else if (key === "onlyAnimated" || key === "includeExpressions" || key === "includeHidden" || key === "includeValues") {
       if (typeof val !== "boolean") {
         throw new Error("After Effects listProperties " + key + " must be a boolean");
       }
       options[key] = val;
+    } else if (key === "time") {
+      if (typeof val !== "number" || !isFinite(val) || val < 0) {
+        throw new Error("After Effects listProperties time must be a non-negative finite number");
+      }
+      options.time = val;
     } else {
       throw new Error("Unsupported After Effects listProperties option: " + key);
     }
@@ -2335,8 +2351,62 @@ function adobepyAfterEffectsIsHiddenNode(base, valueType) {
   return false;
 }
 
-function adobepyAfterEffectsSerializeLeaf(node, base, options, errors) {
+function adobepyAfterEffectsLeafValue(node, valueType, options, errors) {
+  if (!options.includeValues || valueType === "NO_VALUE" || valueType === "UNKNOWN") {
+    return { hasValue: false, value: null, valueAtTime: null };
+  }
+  var sampleTime = options.time;
+  var read = null;
+  try {
+    if (sampleTime !== null) {
+      if (typeof node.valueAtTime !== "function") {
+        throw new Error("Property does not support time-based value reads");
+      }
+      read = node.valueAtTime(sampleTime, false);
+    } else {
+      read = node.value;
+    }
+  } catch (error) {
+    errors.value = error && error.message ? String(error.message) : String(error);
+    return { hasValue: true, value: null, valueAtTime: sampleTime };
+  }
+  if (typeof read === "number") {
+    if (!isFinite(read)) {
+      errors.value = "Property value is not a finite number";
+      return { hasValue: true, value: null, valueAtTime: sampleTime };
+    }
+    return { hasValue: true, value: read, valueAtTime: sampleTime };
+  }
+  if (typeof read === "boolean" || typeof read === "string" || read === null || typeof read === "undefined") {
+    return { hasValue: true, value: read === undefined ? null : read, valueAtTime: sampleTime };
+  }
+  if (adobepyAfterEffectsIsArray(read)) {
+    var values = [];
+    for (var index = 0; index < read.length; index += 1) {
+      var item = read[index];
+      if (typeof item === "number") {
+        if (!isFinite(item)) {
+          errors.value = "Property value is not a finite number";
+          return { hasValue: true, value: null, valueAtTime: sampleTime };
+        }
+        values.push(item);
+      } else if (typeof item === "boolean" || typeof item === "string" || item === null || typeof item === "undefined") {
+        values.push(item === undefined ? null : item);
+      } else {
+        values.push(null);
+        errors.value = "Unsupported After Effects property value element";
+        return { hasValue: true, value: values, valueAtTime: sampleTime };
+      }
+    }
+    return { hasValue: true, value: values, valueAtTime: sampleTime };
+  }
+  errors.value = "Unsupported After Effects property value type";
+  return { hasValue: true, value: null, valueAtTime: sampleTime };
+}
+
+function adobepyAfterEffectsSerializeLeaf(node, base, options, errors, state) {
   var valueType = adobepyAfterEffectsAllPropertyValueType(node, errors);
+  var valueInfo = adobepyAfterEffectsLeafValue(node, valueType, options, errors);
   var numKeysRaw = adobepyAfterEffectsReadField(node, "numKeys", errors);
   var canVaryRaw = adobepyAfterEffectsReadField(node, "canVaryOverTime", errors);
   var isVaryingRaw = adobepyAfterEffectsReadField(node, "isTimeVarying", errors);
@@ -2418,17 +2488,28 @@ function adobepyAfterEffectsSerializeLeaf(node, base, options, errors) {
     out.expression = exprText;
     out.expressionError = exprError;
   }
+  if (valueInfo.hasValue) {
+    out.value = valueInfo.value;
+    out.valueAtTime = valueInfo.valueAtTime;
+  }
+  // Animation state is uncertain when numKeys or isTimeVarying could not be read;
+  // never let onlyAnimated silently drop the leaf and its diagnostics.
+  var animationUnknown = Object.prototype.hasOwnProperty.call(errors, "numKeys") ||
+    Object.prototype.hasOwnProperty.call(errors, "isTimeVarying");
   if (adobepyAfterEffectsHasOwnKeys(errors)) {
     out.metadataErrors = errors;
   }
+  if (animationUnknown) state.hitReadError = true;
   return {
     node: out,
     valueType: valueType,
-    isAnimated: (out.numKeys !== null && out.numKeys > 0) || out.isTimeVarying === true || exprEnabledForFilter
+    isAnimated: (out.numKeys !== null && out.numKeys > 0) || out.isTimeVarying === true || exprEnabledForFilter,
+    animationUnknown: animationUnknown
   };
 }
 
 function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer, options, state, parentErrors) {
+  var hasVisible = false;
   var countRes = adobepyAfterEffectsReadNumProperties(group);
   if (!countRes.ok) {
     if (parentErrors && !Object.prototype.hasOwnProperty.call(parentErrors, "numProperties")) {
@@ -2439,7 +2520,7 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
   }
   var count = countRes.count;
   if (options.includeHidden && count > 0) {
-    return true;
+    hasVisible = true;
   }
   if (count === 0 && !isRootLayer) {
     return false;
@@ -2449,7 +2530,7 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
   for (var index = 1; index <= count; index += 1) {
     if (state.probeCount >= state.probeLimit) {
       state.hitMaxNodes = true;
-      return true;
+      return hasVisible;
     }
     state.probeCount += 1;
     var slot = adobepyAfterEffectsReadSlot(group, index);
@@ -2460,6 +2541,10 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
       state.hitReadError = true;
       return true;
     }
+    if (hasVisible) {
+      seenRefs.push(slot.child);
+      continue;
+    }
     var tmpErrors = {};
     var tmpBase = adobepyAfterEffectsBuildNodeMetadata(slot.child, [], index, options, tmpErrors);
     var valueType = tmpBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(slot.child, tmpErrors) : null;
@@ -2467,12 +2552,14 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
       if (isRootLayer) {
         // Validate named-only root probes before declaring a visible descendant,
         // so a throwing lookup cannot be mistaken for a normal maxDepth truncation.
+        var validated = true;
         for (var validateIndex = 0; validateIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; validateIndex += 1) {
           var validateName = ADOBEPY_AE_ROOT_NAMED_GROUPS[validateIndex];
           if (Object.prototype.hasOwnProperty.call(seenMatchNames, validateName)) continue;
           if (state.probeCount >= state.probeLimit) {
             state.hitMaxNodes = true;
-            return true;
+            validated = false;
+            break;
           }
           state.probeCount += 1;
           var validateRes = adobepyAfterEffectsProbeNamedRoot(group, validateName);
@@ -2482,8 +2569,9 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
             return true;
           }
         }
+        if (!validated) return hasVisible;
       }
-      return true;
+      hasVisible = true;
     }
     seenRefs.push(slot.child);
     if (tmpBase.matchName) seenMatchNames[tmpBase.matchName] = true;
@@ -2494,7 +2582,7 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
       if (Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
       if (state.probeCount >= state.probeLimit) {
         state.hitMaxNodes = true;
-        return true;
+        return hasVisible;
       }
       state.probeCount += 1;
       var probeRes = adobepyAfterEffectsProbeNamedRoot(group, probeName);
@@ -2513,30 +2601,34 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
         }
       }
       if (duplicate) continue;
+      if (hasVisible) {
+        seenRefs.push(probed);
+        continue;
+      }
       var pErrors = {};
       var pBase = adobepyAfterEffectsBuildNodeMetadata(probed, [], null, options, pErrors);
       var pMatchName = pBase.matchName || probeName;
       if (Object.prototype.hasOwnProperty.call(seenMatchNames, pMatchName)) continue;
       var pValueType = pBase.propertyType === "PROPERTY" ? adobepyAfterEffectsAllPropertyValueType(probed, pErrors) : null;
       if (options.includeHidden || !adobepyAfterEffectsIsHiddenNode(pBase, pValueType)) {
-        return true;
+        hasVisible = true;
       }
       seenRefs.push(probed);
       seenMatchNames[pMatchName] = true;
     }
   }
-  return false;
+  return hasVisible;
 }
 
 function adobepyAfterEffectsVisitChild(child, childPath, slotIndex, depth, options, state, result) {
   var errors = {};
   var base = adobepyAfterEffectsBuildNodeMetadata(child, childPath, slotIndex, options, errors);
   if (base.propertyType === "PROPERTY") {
-    var leaf = adobepyAfterEffectsSerializeLeaf(child, base, options, errors);
+    var leaf = adobepyAfterEffectsSerializeLeaf(child, base, options, errors, state);
     if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, leaf.valueType)) {
       return;
     }
-    if (options.onlyAnimated && !leaf.isAnimated) {
+    if (options.onlyAnimated && !leaf.isAnimated && !leaf.animationUnknown) {
       return;
     }
     state.returnedCount += 1;
@@ -2570,9 +2662,10 @@ function adobepyAfterEffectsVisitChild(child, childPath, slotIndex, depth, optio
     groupNode.childrenTruncated = true;
     state.hitReadError = true;
   } else if (depth >= options.maxDepth) {
+    state.probeLimit = state.slotReadLimit - state.slotReads;
     if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(child, false, options, state, errors)) {
       groupNode.childrenTruncated = true;
-      state.hitMaxDepth = true;
+      if (!state.hitReadError) state.hitMaxDepth = true;
     }
   } else {
     var sub = adobepyAfterEffectsWalkChildren(child, false, childPath, depth + 1, options, state, errors);
@@ -2591,7 +2684,7 @@ function adobepyAfterEffectsVisitChild(child, childPath, slotIndex, depth, optio
 
 // Budget accounting:
 // - state.slotReads <= options.maxNodes across the entire tree (reserved BEFORE reading slots so recursion cannot double-spend).
-// - state.probeCount <= options.maxNodes for depth-limit visibility checks.
+// - state.probeCount shares the same tree-wide allowance with state.slotReads for depth-limit visibility checks.
 // - Fixed root named-group probes check at most ADOBEPY_AE_ROOT_NAMED_GROUPS.length constants.
 // - Start path resolution uses O(1) indexed lookup or a single scan bounded by ADOBEPY_AE_MAX_PATH_SCAN (2000).
 function adobepyAfterEffectsWalkChildren(group, isRootLayer, basePath, depth, options, state, parentErrors) {
@@ -2762,7 +2855,7 @@ function adobepyAfterEffectsListProperties(project, args) {
     slotReads: 0,
     slotReadLimit: options.maxNodes,
     probeCount: 0,
-    probeLimit: options.maxNodes,
+    probeLimit: 0,
     hitMaxNodes: false,
     hitMaxDepth: false,
     hitReadError: false
@@ -2805,6 +2898,7 @@ function adobepyAfterEffectsListProperties(project, args) {
       rootSummary.childrenTruncated = true;
       state.hitReadError = true;
     } else if (options.maxDepth === 0) {
+      state.probeLimit = state.slotReadLimit - state.slotReads;
       if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(resolved.target, resolved.isRoot, options, state, rootErrors)) {
         rootSummary.childrenTruncated = true;
         if (!state.hitReadError) state.hitMaxDepth = true;
