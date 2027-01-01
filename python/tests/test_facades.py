@@ -1302,6 +1302,82 @@ class FacadeTests(unittest.TestCase):
             session.app.get_fonts()
         self.assertEqual(len(client.calls), count, "older bridge must never receive an omitted text field")
 
+    def test_ae_effect_catalog_and_property_discovery(self):
+        class DiscoveryClient(CapturingClient):
+            methods = {"app": ["getEffects"], "layer": ["listProperties"]}
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {
+                    "host": "after-effects", "namespaces": list(self.methods), "methods": self.methods,
+                }}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"namespace": namespace, "method": method, "args": list(args or []), "options": options or {}})
+                if method == "getEffects":
+                    return {"totalCount": 1, "matchedCount": 1, "categories": ["Blur & Sharpen"],
+                            "effects": [{"displayName": "Gaussian Blur", "matchName": "ADBE Gaussian Blur 2", "category": "Blur & Sharpen", "version": "2.0"}]}
+                if method == "listProperties":
+                    return {"compId": args[0], "layerId": args[1], "rootPath": args[2], "properties": [],
+                            "maxDepth": args[3]["maxDepth"], "maxNodes": args[3]["maxNodes"],
+                            "visitedCount": 0, "returnedCount": 0, "truncated": False, "truncatedReason": None}
+                return super().call(host, namespace, method, args, options, target)
+
+        client = DiscoveryClient()
+        session = AfterEffects(client=client)
+        self.assertEqual(session.list_available_effects()["totalCount"], 1)
+        self.assertIsNone(client.calls[-1]["args"][0])
+        self.assertEqual(session.listAvailableEffects(query="blur", category="Blur & Sharpen", timeoutMs=250)["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"query": "blur", "category": "Blur & Sharpen"}])
+        self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 250})
+        self.assertEqual(session.app.list_available_effects(category="")["matchedCount"], 1)
+        self.assertEqual(client.calls[-1]["args"], [{"category": ""}])
+
+        layer = LayerProxy(session, {"id": 21, "compId": 201})
+        res = layer.list_properties()
+        self.assertFalse(res["truncated"])
+        self.assertEqual(client.calls[-1]["method"], "listProperties")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, [], {
+            "maxDepth": 3, "maxNodes": 200, "onlyAnimated": False,
+            "includeExpressions": True, "includeHidden": False,
+        }])
+        layer.listProperties(
+            ["ADBE Transform Group"], maxDepth=5, maxNodes=50,
+            onlyAnimated=True, includeExpressions=False, includeHidden=True, timeoutMs=400,
+        )
+        self.assertEqual(client.calls[-1]["args"], [201, 21, ["ADBE Transform Group"], {
+            "maxDepth": 5, "maxNodes": 50, "onlyAnimated": True,
+            "includeExpressions": False, "includeHidden": True,
+        }])
+        self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 400})
+
+        before = len(client.calls)
+        for bad_call in (
+            lambda: session.list_available_effects(query=123),  # type: ignore[arg-type]
+            lambda: session.list_available_effects(category=[]),  # type: ignore[arg-type]
+            lambda: layer.list_properties("Transform"),  # type: ignore[arg-type]
+            lambda: layer.list_properties([""]),
+            lambda: layer.list_properties([0]),
+            lambda: layer.list_properties([True]),  # type: ignore[list-item]
+            lambda: layer.list_properties(max_depth=True),  # type: ignore[arg-type]
+            lambda: layer.list_properties(max_depth=-1),
+            lambda: layer.list_properties(max_depth=17),
+            lambda: layer.list_properties(max_nodes=0),
+            lambda: layer.list_properties(max_nodes=2001),
+            lambda: layer.list_properties(only_animated=1),  # type: ignore[arg-type]
+            lambda: LayerProxy(session, {"index": 1, "compId": 201}).list_properties(),
+            lambda: LayerProxy(session, {"id": 21}).list_properties(),
+        ):
+            with self.assertRaises((TypeError, ValueError)):
+                bad_call()
+        self.assertEqual(len(client.calls), before)
+
+        client.methods = {"app": ["getVersion"], "layer": ["getProperty"]}
+        with self.assertRaises(CapabilityError):
+            session.list_available_effects()
+        with self.assertRaises(CapabilityError):
+            layer.list_properties()
+        self.assertEqual(len(client.calls), before)
+
     def test_all_photoshop_layer_calls_preserve_document_scope(self):
         client = CapturingClient()
         session = PhotoshopSession(client)

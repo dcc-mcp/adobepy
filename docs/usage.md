@@ -248,7 +248,36 @@ The matching JS-shaped aliases are `getProperty`, `setProperty`,
 `getExpression`, `setExpression`, `addEffect`, `removeEffect`,
 `getEffectParameter`, and `setEffectParameter`. These methods require bridge
 capabilities for the specific call and the stable composition/layer IDs from a
-fresh layer snapshot. Writes to locked layers are rejected. Static writes
+fresh layer snapshot. Writes to locked layers are rejected.
+
+For read-only discovery before reading or editing properties and effects, use
+`app.list_available_effects` (`listAvailableEffects`) to query `app.effects`
+without mutating the project, and `layer.list_properties` (`listProperties`)
+to inspect the layer's property tree and metadata with bounded traversal:
+
+```python
+catalog = app.list_available_effects(query="blur")
+tree = controls.list_properties(max_depth=3, max_nodes=200)
+if tree["truncated"]:
+    print(tree["truncatedReason"], tree["visitedCount"])
+opacity_meta = controls.list_properties(["ADBE Transform Group", "ADBE Opacity"])
+```
+
+`list_properties` defaults to `max_depth=3` (limit `0..16`), `max_nodes=200`
+(limit `1..2000`), `only_animated=False`, `include_expressions=True`, and
+`include_hidden=False`. Elided property groups (such as text animators) are
+always traversed by default; `NO_VALUE` leaves and non-toggleable inactive
+properties are filtered unless `include_hidden=True`. Always inspect
+`truncated` and `truncatedReason` (`"maxDepth"`, `"maxNodes"`, `"readError"`, or
+a comma-separated combination) before treating the returned tree as complete.
+Returned `path` arrays use unique `matchName` segments (checked against both
+`matchName` and display `name` of siblings) or explicit 1-based indices when
+names collide or enumeration is incomplete. They can be passed directly back
+into `list_properties`, or into `get_property` / `get_expression` for property
+types supported by those existing methods (numeric/vector/color/index values
+for `get_property`, expression-capable properties for `get_expression`; complex
+native properties such as Source Text, Shape, and Marker can be discovered here
+but stay outside the static value interface). Static writes
 support finite scalar/vector/color values, including AE Layer/Mask Control
 indices; they reject keyed or separated properties instead of changing
 animation. The return reports the effective `value` at the current
