@@ -2772,6 +2772,106 @@ function testAfterEffectsDiscovery() {
   assert.match(brcRes.truncatedReason, /readError/);
   assert.strictEqual(brcRes.root.childrenTruncated, true);
   assert.match(brcRes.root.metadataErrors.numProperties, /root numProperties boom/);
+
+  // --- P2-1a R4: two-phase root named-group validation, bidirectional collision, honest omission & no slotIndex crash ---
+  function makeMultiRootFixture(mutate) {
+    const fx = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [
+      makeProp("Slider", "ADBE Slider", types.OneD),
+    ]);
+    const tx = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [
+      makeProp("Opacity", "ADBE Opacity", types.OneD),
+    ], { propertyIndex: 1 });
+    const txt = makeGroup("Text", "ADBE Text Properties", propertyTypes.NAMED_GROUP, [
+      makeProp("Source Text", "ADBE Text Document", types.TEXT_DOCUMENT),
+    ], { propertyIndex: 2 });
+    const lyr = {
+      id: 91, name: "MultiRoot", index: 1, locked: false, numProperties: 1,
+      property(key) {
+        if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return fx;
+        if (key === "ADBE Transform Group" || key === "Transform") return tx;
+        if (key === "ADBE Text Properties" || key === "Text") return txt;
+        return null;
+      },
+    };
+    if (mutate) mutate({ fx, tx, txt, lyr });
+    const cmp = { id: 901, name: "MultiRoot Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return lyr; } };
+    return loadDispatcher(afterEffectsDispatcherPath, {
+      app: { project: { numItems: 1, item() { return cmp; } }, effects: effectsCatalog },
+      PropertyType: propertyTypes, PropertyValueType: types,
+    });
+  }
+  function assertEveryEmittedRootRoundtrips(ctx, res, label) {
+    for (const node of res.properties) {
+      const rt = dispatch(ctx, label + "_rt", "layer", "listProperties", [901, 91, node.path, { maxDepth: 0 }]);
+      assert.ok(!rt.error, label + " roundtrip failed for " + JSON.stringify(node.path) + ": " + JSON.stringify(rt.error));
+      assert.strictEqual(rt.result.root.matchName, node.matchName, label + " roundtrip mismatch for " + JSON.stringify(node.path));
+    }
+  }
+
+  // Case 1: later named-only textGroup.name = null
+  const aeTextNull = makeMultiRootFixture(({ txt }) => { txt.name = null; });
+  const textNullRes = dispatch(aeTextNull, "r4_text_null", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(textNullRes.truncated, true);
+  assert.strictEqual(textNullRes.truncatedReason, "readError");
+  assert.ok(!textNullRes.properties.some((n) => n.matchName === "ADBE Transform Group"), "must omit unverified named-only roots when another root lacks identity");
+  assert.ok(textNullRes.root.metadataErrors["namedGroup:ADBE Text Properties"]);
+  assertEveryEmittedRootRoundtrips(aeTextNull, textNullRes, "r4_text_null");
+  const textNullLookup = dispatch(aeTextNull, "r4_text_null_tx", "layer", "listProperties", [901, 91, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.strictEqual(textNullLookup.error.code, -32004);
+  assert.match(textNullLookup.error.message, /identity unavailable/);
+  assert.ok(!/slotIndex/.test(textNullLookup.error.message));
+
+  // Case 2: later named-only textGroup.name collides with Transform matchName
+  const aeCrossRoot = makeMultiRootFixture(({ txt }) => { txt.name = "ADBE Transform Group"; });
+  const crossRootRes = dispatch(aeCrossRoot, "r4_cross_root", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(crossRootRes.truncated, true);
+  assert.strictEqual(crossRootRes.truncatedReason, "readError");
+  assert.ok(!crossRootRes.properties.some((n) => n.matchName === "ADBE Transform Group"), "colliding named-only Transform must be omitted");
+  assert.match(crossRootRes.root.metadataErrors["namedGroup:ADBE Transform Group"], /Ambiguous/);
+  assertEveryEmittedRootRoundtrips(aeCrossRoot, crossRootRes, "r4_cross_root");
+  const crossRootLookup = dispatch(aeCrossRoot, "r4_cross_root_tx", "layer", "listProperties", [901, 91, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.strictEqual(crossRootLookup.error.code, -32004);
+  assert.match(crossRootLookup.error.message, /Ambiguous/);
+
+  // Case 3: declared Effects.name = null must NOT silently omit Transform/Text and claim complete
+  const aeFxNull = makeMultiRootFixture(({ fx }) => { fx.name = null; });
+  const fxNullRes = dispatch(aeFxNull, "r4_fx_null", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(fxNullRes.truncated, true);
+  assert.strictEqual(fxNullRes.truncatedReason, "readError");
+  assert.strictEqual(fxNullRes.root.childrenTruncated, true);
+  assert.match(fxNullRes.root.metadataErrors.rootNamedGroups, /Skipped named-only root groups/);
+  assert.deepStrictEqual(fxNullRes.properties.map((n) => n.path), [[1]]);
+  assertEveryEmittedRootRoundtrips(aeFxNull, fxNullRes, "r4_fx_null");
+
+  // Case 4: later named-only reference lookup mismatch (returns fresh object every time) — no failedSlots[0] crash
+  const aeFreshRef = makeMultiRootFixture(({ lyr, fx, tx }) => {
+    lyr.property = (key) => {
+      if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return fx;
+      if (key === "ADBE Transform Group" || key === "Transform") return tx;
+      if (key === "ADBE Text Properties" || key === "Text") {
+        return makeGroup("Text", "ADBE Text Properties", propertyTypes.NAMED_GROUP, []);
+      }
+      return null;
+    };
+  });
+  const freshRefRes = dispatch(aeFreshRef, "r4_fresh_ref", "layer", "listProperties", [901, 91, [], { maxDepth: 2, maxNodes: 50 }]).result;
+  assert.strictEqual(freshRefRes.truncated, true);
+  assert.strictEqual(freshRefRes.truncatedReason, "readError");
+  assert.ok(!freshRefRes.properties.some((n) => n.matchName === "ADBE Transform Group"));
+  assert.match(freshRefRes.root.metadataErrors["namedGroup:ADBE Text Properties"], /lookup mismatch/);
+  assertEveryEmittedRootRoundtrips(aeFreshRef, freshRefRes, "r4_fresh_ref");
+  const freshRefLookup = dispatch(aeFreshRef, "r4_fresh_ref_tx", "layer", "listProperties", [901, 91, ["ADBE Transform Group"], { maxDepth: 0 }]);
+  assert.strictEqual(freshRefLookup.error.code, -32004);
+  assert.match(freshRefLookup.error.message, /validation failed/);
+  assert.ok(!/reading 'slotIndex'/.test(freshRefLookup.error.message));
+  assert.ok(!/TypeError/.test(freshRefLookup.error.message));
+
+  // Ensure R3 small-budget checks still stay consistent on multi-root fixture
+  for (const budget of [2, 3, 4]) {
+    const aeSmall = makeMultiRootFixture();
+    const smallRes = dispatch(aeSmall, "r4_small_" + budget, "layer", "listProperties", [901, 91, [], { maxDepth: 1, maxNodes: budget }]).result;
+    assertEveryEmittedRootRoundtrips(aeSmall, smallRes, "r4_small_" + budget);
+  }
 }
 
 function testAfterEffectsFontsAndTextStyles() {
