@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.24.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.23.0...adobepy-v0.24.0) (2027-01-01)
+
+
+### Features
+
+* **after-effects:** add read-only effect catalog and property tree discovery ([43c5eb0](https://github.com/dcc-mcp/adobepy/commit/43c5eb0a305c81c22cf2df1af1d57b9fad8c228c))
+* **after-effects:** expose discovery options and generated app declarations ([48bcde8](https://github.com/dcc-mcp/adobepy/commit/48bcde857a11788b6bc3610239c0aba4fab50af0))
+
+
+### Bug Fixes
+
+* **ae-discovery:** require verifiedNamedSegment for named root canonical path ([3896dc5](https://github.com/dcc-mcp/adobepy/commit/3896dc5ca581cf957a803af937f34d680b4b17ef))
+* **after-effects:** bound discovery enumeration, detect slot errors, and cap error source ([a39d64c](https://github.com/dcc-mcp/adobepy/commit/a39d64cc2c7b728a79546699cbb78ed3c1d1eb18))
+* **after-effects:** complete optional discovery filters and shared read budget ([e9bd242](https://github.com/dcc-mcp/adobepy/commit/e9bd242ded0fb1f95d1d8491a07b5fd8921803e4))
+* **after-effects:** deduplicate get_effects and bound depth-limit probes ([3343d24](https://github.com/dcc-mcp/adobepy/commit/3343d24986e19ee1a1b117a77a9816ced4ef7b31))
+* **after-effects:** discover extrusion options and surface named-root probe errors ([c39d888](https://github.com/dcc-mcp/adobepy/commit/c39d8883cdd410e65023e52d1be8405949f0d2cf))
+* **after-effects:** enforce tree-wide read budget, strict identities, and verified root paths ([599f8e2](https://github.com/dcc-mcp/adobepy/commit/599f8e20a6abc187a5d1b8b518c9f2066913b185))
+* **after-effects:** validate all root named-group probes before emitting paths ([7fdf8ce](https://github.com/dcc-mcp/adobepy/commit/7fdf8ce43a1d076eb35879e8707c8830e3b4161b))
+
 ## [0.23.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.22.0...adobepy-v0.23.0) (2026-12-31)
 
 
