@@ -2613,6 +2613,165 @@ function testAfterEffectsDiscovery() {
   assert.strictEqual(hugeDirectParsed.error.data.line, 42);
   assert.strictEqual(hugeDirectParsed.error.data.fileName, "dispatcher.jsx");
   assert.strictEqual(hugeDirectParsed.error.data.source, undefined);
+
+  // --- P2-1a: named-only root probe propertyIndex must never collide with verified numeric slot 1 ---
+  const fxOnlyGroup = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [
+    makeProp("Slider", "ADBE Slider", types.OneD),
+  ]);
+  const txNamedOnly = makeGroup("Transform", "ADBE Transform Group", propertyTypes.NAMED_GROUP, [
+    makeProp("Opacity", "ADBE Opacity", types.OneD),
+  ], { propertyIndex: 1 }); // Native AE can report propertyIndex=1 on named-only Transform!
+  const probeLayer = {
+    id: 61, name: "Probe Layer", index: 1, locked: false, numProperties: 1,
+    property(key) {
+      if (key === 1 || key === "ADBE Effect Parade" || key === "Effects") return fxOnlyGroup;
+      if (key === "ADBE Transform Group" || key === "Transform") return txNamedOnly;
+      return null;
+    },
+  };
+  const probeComp = { id: 601, name: "Probe Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return probeLayer; } };
+  const aeProbe = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return probeComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  for (const budget of [2, 3, 4]) {
+    const res = dispatch(aeProbe, "p2_1a_b" + budget, "layer", "listProperties", [601, 61, [], { maxDepth: 1, maxNodes: budget }]).result;
+    const seenPaths = new Set();
+    for (const node of res.properties) {
+      const pathKey = JSON.stringify(node.path);
+      assert.ok(!seenPaths.has(pathKey), "duplicate path emitted at maxNodes=" + budget + ": " + pathKey);
+      seenPaths.add(pathKey);
+      const rt = dispatch(aeProbe, "p2_1a_rt_" + budget, "layer", "listProperties", [601, 61, node.path, { maxDepth: 0 }]);
+      assert.ok(!rt.error, "roundtrip failed for " + pathKey + ": " + JSON.stringify(rt.error));
+      assert.strictEqual(rt.result.root.matchName, node.matchName, "roundtrip mismatch for " + pathKey);
+    }
+  }
+  // When a declared root slot fails to read, named-only root probes must NOT emit unresolvable string paths.
+  const brokenRootLayer = {
+    id: 62, name: "Broken Root", index: 1, locked: false, numProperties: 2,
+    property(key) {
+      if (key === 1) return fxOnlyGroup;
+      if (key === 2) throw new Error("root slot 2 boom");
+      if (key === "ADBE Transform Group") return txNamedOnly;
+      return null;
+    },
+  };
+  const brokenRootComp = { id: 602, name: "Broken Root Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return brokenRootLayer; } };
+  const aeBrokenRoot = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return brokenRootComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const brokenRootRes = dispatch(aeBrokenRoot, "p2_1a_broken_root", "layer", "listProperties", [602, 62, [], { maxDepth: 1, maxNodes: 10 }]).result;
+  assert.strictEqual(brokenRootRes.truncated, true);
+  assert.match(brokenRootRes.truncatedReason, /readError/);
+  assert.ok(!brokenRootRes.properties.some((n) => n.matchName === "ADBE Transform Group"), "unverified named-only root must be omitted when declared root slot failed");
+
+  // --- P2-1b: strict dual-string sibling identity (null/undefined/non-string/throw -> index path) ---
+  for (const [label, badName] of [["null", null], ["undefined", undefined], ["number", 123]]) {
+    const goodParam = makeProp("GoodVal", "ADBE Good-0001", types.OneD, { value: 7, valueAtTime() { return 7; } });
+    const goodFx = makeGroup("Good", "ADBE Good", propertyTypes.NAMED_GROUP, [goodParam]);
+    const badSibling = makeGroup("Bad", "ADBE Bad", propertyTypes.NAMED_GROUP, []);
+    badSibling.name = badName;
+    const mixedFx = makeGroup("Effects", "ADBE Effect Parade", propertyTypes.INDEXED_GROUP, [goodFx, badSibling]);
+    const mixedLayer = {
+      id: 63, name: "Mixed", index: 1, locked: false, numProperties: 1,
+      property(key) { return (key === 1 || key === "ADBE Effect Parade") ? mixedFx : null; },
+    };
+    const mixedComp = { id: 603, name: "Mixed Comp", typeName: "Composition", numLayers: 1, time: 0, layer() { return mixedLayer; } };
+    const aeMixed = loadDispatcher(afterEffectsDispatcherPath, {
+      app: { project: { numItems: 1, item() { return mixedComp; } }, effects: effectsCatalog },
+      PropertyType: propertyTypes, PropertyValueType: types,
+    });
+    const mixedTree = dispatch(aeMixed, "p2_1b_" + label, "layer", "listProperties", [603, 63, ["ADBE Effect Parade"], { maxDepth: 3 }]).result;
+    assert.deepStrictEqual(mixedTree.properties[0].path, ["ADBE Effect Parade", 1], "bad sibling name=" + label + " must force index path");
+    const gp = dispatch(aeMixed, "p2_1b_gp_" + label, "layer", "getProperty", [603, 63, mixedTree.properties[0].children[0].path]);
+    assert.ok(!gp.error, "getProperty failed for bad sibling name=" + label + ": " + JSON.stringify(gp.error));
+    assert.strictEqual(gp.result.value, 7);
+  }
+
+  // --- P2-2: nested wide groups must NOT double-spend property(index) reads across recursion ---
+  function makeNestedWide(maxLevels, width) {
+    let calls = 0;
+    function levelGroup(lvl) {
+      return {
+        name: "L" + lvl, matchName: "ADBE L" + lvl, propertyType: propertyTypes.INDEXED_GROUP, propertyIndex: 1,
+        elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false, numProperties: width,
+        property(key) {
+          if (typeof key === "number") {
+            calls += 1;
+            if (key === 1 && lvl < maxLevels) return levelGroup(lvl + 1);
+            return makeProp("Leaf " + lvl + "_" + key, "ADBE Leaf " + lvl + "_" + key, types.OneD, { propertyIndex: key });
+          }
+          return null;
+        },
+      };
+    }
+    const rootG = levelGroup(1);
+    const lyr = {
+      id: 71, name: "Nested", index: 1, locked: false, numProperties: 1,
+      property(key) { return key === 1 ? rootG : null; },
+    };
+    const cmp = { id: 701, name: "Nested Comp", typeName: "Composition", numLayers: 1, layer() { return lyr; } };
+    const ctx = loadDispatcher(afterEffectsDispatcherPath, {
+      app: { project: { numItems: 1, item() { return cmp; } }, effects: effectsCatalog },
+      PropertyType: propertyTypes, PropertyValueType: types,
+    });
+    return { ctx, getCalls: () => calls, resetCalls: () => { calls = 0; } };
+  }
+  const nested3 = makeNestedWide(3, 10000);
+  const n3Res = dispatch(nested3.ctx, "p2_2_n3", "layer", "listProperties", [701, 71, [1], { maxDepth: 3, maxNodes: 40 }]).result;
+  assert.strictEqual(n3Res.truncated, true);
+  assert.ok(nested3.getCalls() <= 40, "3x10000 maxNodes=40 must stay <= 40 reads, got " + nested3.getCalls());
+
+  const nested16 = makeNestedWide(16, 10000);
+  const n16Res = dispatch(nested16.ctx, "p2_2_n16", "layer", "listProperties", [701, 71, [1], { maxDepth: 16, maxNodes: 2000 }]).result;
+  assert.strictEqual(n16Res.truncated, true);
+  assert.ok(nested16.getCalls() <= 2000, "16x10000 maxNodes=2000 must stay <= 2000 reads, got " + nested16.getCalls());
+
+  const nestedMid = makeNestedWide(3, 20);
+  const nmRes = dispatch(nestedMid.ctx, "p2_2_mid", "layer", "listProperties", [701, 71, [1], { maxDepth: 3, maxNodes: 40 }]).result;
+  assert.strictEqual(nmRes.truncated, true);
+  assert.ok(nestedMid.getCalls() <= 40, "3x20 maxNodes=40 must stay <= 40 reads, got " + nestedMid.getCalls());
+
+  // --- P2-3: throwing/unreadable numProperties at zero remaining budget and at root ---
+  const badCountChild = {
+    name: "BadCount", matchName: "ADBE Bad Count", propertyType: propertyTypes.NAMED_GROUP, propertyIndex: 1,
+    elided: false, active: true, enabled: true, canSetEnabled: false, isModified: false,
+    get numProperties() { throw new Error("numProperties boom"); },
+    property() { return null; },
+  };
+  const badCountParent = makeGroup("Parent", "ADBE Parent", propertyTypes.INDEXED_GROUP, [badCountChild]);
+  const badCountLayer = {
+    id: 81, name: "BadCount Layer", index: 1, locked: false, numProperties: 1,
+    property(key) { return (key === 1 || key === "ADBE Parent") ? badCountParent : null; },
+  };
+  const badCountComp = { id: 801, name: "BadCount Comp", typeName: "Composition", numLayers: 1, layer() { return badCountLayer; } };
+  const aeBadCount = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return badCountComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const bcRes = dispatch(aeBadCount, "p2_3_zero_budget", "layer", "listProperties", [801, 81, [1], { maxDepth: 2, maxNodes: 1 }]).result;
+  assert.strictEqual(bcRes.properties[0].numProperties, null);
+  assert.strictEqual(bcRes.properties[0].childrenTruncated, true);
+  assert.match(bcRes.properties[0].metadataErrors.numProperties, /numProperties boom/);
+  assert.strictEqual(bcRes.truncated, true);
+  assert.match(bcRes.truncatedReason, /readError/);
+
+  const badRootCountLayer = {
+    id: 82, name: "BadRootCount", index: 1, locked: false,
+    get numProperties() { throw new Error("root numProperties boom"); },
+    property(key) { return key === "ADBE Transform Group" ? txNamedOnly : null; },
+  };
+  const badRootCountComp = { id: 802, name: "BadRootCount Comp", typeName: "Composition", numLayers: 1, layer() { return badRootCountLayer; } };
+  const aeBadRootCount = loadDispatcher(afterEffectsDispatcherPath, {
+    app: { project: { numItems: 1, item() { return badRootCountComp; } }, effects: effectsCatalog },
+    PropertyType: propertyTypes, PropertyValueType: types,
+  });
+  const brcRes = dispatch(aeBadRootCount, "p2_3_bad_root_count", "layer", "listProperties", [802, 82, [], { maxDepth: 2, maxNodes: 10 }]).result;
+  assert.strictEqual(brcRes.truncated, true);
+  assert.match(brcRes.truncatedReason, /readError/);
+  assert.strictEqual(brcRes.root.childrenTruncated, true);
+  assert.match(brcRes.root.metadataErrors.numProperties, /root numProperties boom/);
 }
 
 function testAfterEffectsFontsAndTextStyles() {

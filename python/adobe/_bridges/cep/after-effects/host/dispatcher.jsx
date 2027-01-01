@@ -1791,15 +1791,37 @@ function adobepyAfterEffectsReadSlot(group, index) {
   return { ok: true, child: child, error: null };
 }
 
+function adobepyAfterEffectsReadNumProperties(group) {
+  if (!group) {
+    return { ok: false, count: 0, error: "After Effects property group unavailable" };
+  }
+  var rawCount;
+  try {
+    rawCount = group.numProperties;
+  } catch (error) {
+    return {
+      ok: false,
+      count: 0,
+      error: error && error.message ? String(error.message) : String(error)
+    };
+  }
+  if (typeof rawCount === "number" && isFinite(rawCount) && rawCount >= 0 && Math.floor(rawCount) === rawCount) {
+    return { ok: true, count: rawCount, error: null };
+  }
+  return { ok: false, count: 0, error: "After Effects property group numProperties unavailable" };
+}
+
 function adobepyAfterEffectsReadIdentityField(node, key) {
-  var value = null;
+  var value;
   try {
     value = node ? node[key] : undefined;
   } catch (error) {
     return { ok: false, value: null };
   }
-  if (typeof value === "undefined" || value === null) return { ok: true, value: null };
-  return { ok: true, value: String(value) };
+  if (typeof value !== "string") {
+    return { ok: false, value: null };
+  }
+  return { ok: true, value: value };
 }
 
 function adobepyAfterEffectsHasRootNamedGroup(group, seenRefs, seenMatchNames) {
@@ -1819,11 +1841,73 @@ function adobepyAfterEffectsHasRootNamedGroup(group, seenRefs, seenMatchNames) {
       }
     }
     if (duplicate) continue;
-    var probedMatchName = adobepyStringOrNull(adobepySafeValue(probed, "matchName")) || probeName;
+    var pMnRes = adobepyAfterEffectsReadIdentityField(probed, "matchName");
+    var probedMatchName = pMnRes.ok && pMnRes.value ? pMnRes.value : probeName;
     if (seenMatchNames && Object.prototype.hasOwnProperty.call(seenMatchNames, probedMatchName)) continue;
     return true;
   }
   return false;
+}
+
+function adobepyAfterEffectsCollectNamedRootProbes(group, items, seenRefs, seenMatchNames, seenSelectors, remainingSlots) {
+  var truncated = false;
+  var readError = false;
+  var identitiesIncomplete = false;
+  var remaining = remainingSlots < 0 ? 0 : remainingSlots;
+  if (typeof group.property !== "function") {
+    return { truncated: false, readError: false, identitiesIncomplete: false };
+  }
+  for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
+    var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
+    if (Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
+    var probed = adobepyPropertyGroup(group, probeName);
+    if (!probed) continue;
+    var duplicate = false;
+    for (var refIndex = 0; refIndex < seenRefs.length; refIndex += 1) {
+      if (seenRefs[refIndex] === probed) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
+    var pMnRes = adobepyAfterEffectsReadIdentityField(probed, "matchName");
+    var pNmRes = adobepyAfterEffectsReadIdentityField(probed, "name");
+    var probedMatchName = (pMnRes.ok && pMnRes.value) ? pMnRes.value : probeName;
+    if (Object.prototype.hasOwnProperty.call(seenMatchNames, probedMatchName)) continue;
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    if (!pMnRes.ok || !pNmRes.ok || !probedMatchName) {
+      identitiesIncomplete = true;
+      truncated = true;
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(seenSelectors, probedMatchName)) {
+      truncated = true;
+      continue;
+    }
+    // Verify native lookup by matchName actually resolves back to this exact object.
+    if (adobepyPropertyGroup(group, probedMatchName) !== probed) {
+      readError = true;
+      truncated = true;
+      continue;
+    }
+    items.push({
+      child: probed,
+      slotIndex: null,
+      fromNamedProbe: true,
+      verifiedNamedSegment: probedMatchName,
+      matchName: probedMatchName,
+      name: pNmRes.value
+    });
+    seenRefs.push(probed);
+    seenMatchNames[probedMatchName] = true;
+    seenSelectors[probedMatchName] = true;
+    if (pNmRes.value) seenSelectors[pNmRes.value] = true;
+    remaining -= 1;
+  }
+  return { truncated: truncated, readError: readError, identitiesIncomplete: identitiesIncomplete };
 }
 
 function adobepyAfterEffectsCollectChildrenBounded(group, isRootLayer, maxSlots) {
@@ -1831,16 +1915,23 @@ function adobepyAfterEffectsCollectChildrenBounded(group, isRootLayer, maxSlots)
   var failedSlots = [];
   var seenRefs = [];
   var seenMatchNames = {};
+  var seenSelectors = {};
   var hasReadError = false;
   var identitiesIncomplete = false;
   var enumeratedAll = true;
-  var rawCount = adobepySafeValue(group, "numProperties");
-  var count = 0;
-  if (typeof rawCount === "number" && isFinite(rawCount) && rawCount >= 0 && Math.floor(rawCount) === rawCount) {
-    count = rawCount;
-  } else if (!isRootLayer) {
-    throw new Error("After Effects property group children unavailable");
+  var countRes = adobepyAfterEffectsReadNumProperties(group);
+  if (!countRes.ok) {
+    return {
+      items: items,
+      failedSlots: failedSlots,
+      enumeratedAll: false,
+      hasReadError: true,
+      identitiesIncomplete: true,
+      declaredCount: 0,
+      countError: countRes.error
+    };
   }
+  var count = countRes.count;
   var budget = maxSlots < 0 ? 0 : maxSlots;
   var enumLimit = count < budget ? count : budget;
   if (count > enumLimit) enumeratedAll = false;
@@ -1858,48 +1949,31 @@ function adobepyAfterEffectsCollectChildrenBounded(group, isRootLayer, maxSlots)
       child: slot.child,
       slotIndex: index,
       fromNamedProbe: false,
+      verifiedNamedSegment: null,
       matchName: mnRes.value,
       name: nmRes.value
     });
     seenRefs.push(slot.child);
-    if (mnRes.value) seenMatchNames[mnRes.value] = true;
-  }
-  if (isRootLayer && typeof group.property === "function") {
-    var remaining = budget - (items.length + failedSlots.length);
-    for (var groupIndex = 0; groupIndex < ADOBEPY_AE_ROOT_NAMED_GROUPS.length; groupIndex += 1) {
-      var probeName = ADOBEPY_AE_ROOT_NAMED_GROUPS[groupIndex];
-      if (Object.prototype.hasOwnProperty.call(seenMatchNames, probeName)) continue;
-      var probed = adobepyPropertyGroup(group, probeName);
-      if (!probed) continue;
-      var duplicate = false;
-      for (var refIndex = 0; refIndex < seenRefs.length; refIndex += 1) {
-        if (seenRefs[refIndex] === probed) {
-          duplicate = true;
-          break;
-        }
-      }
-      if (duplicate) continue;
-      var pMnRes = adobepyAfterEffectsReadIdentityField(probed, "matchName");
-      var probedMatchName = pMnRes.value || probeName;
-      if (Object.prototype.hasOwnProperty.call(seenMatchNames, probedMatchName)) continue;
-      if (remaining <= 0) {
-        enumeratedAll = false;
-        break;
-      }
-      var pNmRes = adobepyAfterEffectsReadIdentityField(probed, "name");
-      if (!pMnRes.ok || !pNmRes.ok) identitiesIncomplete = true;
-      var probedIndex = adobepyNumberOrNull(adobepySafeValue(probed, "propertyIndex"));
-      items.push({
-        child: probed,
-        slotIndex: probedIndex !== null && probedIndex >= 1 ? probedIndex : null,
-        fromNamedProbe: true,
-        matchName: probedMatchName,
-        name: pNmRes.value
-      });
-      seenRefs.push(probed);
-      seenMatchNames[probedMatchName] = true;
-      remaining -= 1;
+    if (mnRes.value) {
+      seenMatchNames[mnRes.value] = true;
+      seenSelectors[mnRes.value] = true;
     }
+    if (nmRes.value) seenSelectors[nmRes.value] = true;
+  }
+  // Named-only root groups can only be verified and emitted when all declared
+  // enumerated slots were read completely with strict string identities.
+  if (isRootLayer && enumeratedAll && !hasReadError && !identitiesIncomplete) {
+    var probeRes = adobepyAfterEffectsCollectNamedRootProbes(
+      group,
+      items,
+      seenRefs,
+      seenMatchNames,
+      seenSelectors,
+      budget - (items.length + failedSlots.length)
+    );
+    if (probeRes.truncated) enumeratedAll = false;
+    if (probeRes.readError) hasReadError = true;
+    if (probeRes.identitiesIncomplete) identitiesIncomplete = true;
   }
   return {
     items: items,
@@ -1907,7 +1981,8 @@ function adobepyAfterEffectsCollectChildrenBounded(group, isRootLayer, maxSlots)
     enumeratedAll: enumeratedAll,
     hasReadError: hasReadError,
     identitiesIncomplete: identitiesIncomplete,
-    declaredCount: count
+    declaredCount: count,
+    countError: null
   };
 }
 
@@ -1927,14 +2002,13 @@ function adobepyAfterEffectsSelectorCounts(items) {
 }
 
 function adobepyAfterEffectsChildSegment(childInfo, selectorCounts, canProveUnique) {
+  if (childInfo.fromNamedProbe === true) {
+    return childInfo.verifiedNamedSegment;
+  }
   var mn = childInfo.matchName;
   if (canProveUnique && selectorCounts && mn && selectorCounts[mn] === 1) {
     return mn;
   }
-  if (childInfo.slotIndex !== null && childInfo.slotIndex >= 1) {
-    return childInfo.slotIndex;
-  }
-  if (mn) return mn;
   return childInfo.slotIndex;
 }
 
@@ -1991,13 +2065,11 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
       var indexedGroup = typeof PropertyType !== "undefined" &&
         typeof PropertyType.INDEXED_GROUP !== "undefined" &&
         adobepySafeValue(current, "propertyType") === PropertyType.INDEXED_GROUP;
-      var rawCount = adobepySafeValue(current, "numProperties");
-      var count = 0;
-      if (typeof rawCount === "number" && isFinite(rawCount) && rawCount >= 0 && Math.floor(rawCount) === rawCount) {
-        count = rawCount;
-      } else if (!isRoot) {
-        throw new Error("After Effects property group children unavailable");
+      var countRes = adobepyAfterEffectsReadNumProperties(current);
+      if (!countRes.ok) {
+        throw new Error(countRes.error);
       }
+      var count = countRes.count;
       if (count > ADOBEPY_AE_MAX_PATH_SCAN) {
         throw new Error(
           "After Effects property group exceeds bounded string lookup limit (" +
@@ -2005,6 +2077,9 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
         );
       }
       var collected = adobepyAfterEffectsCollectChildrenBounded(current, isRoot, ADOBEPY_AE_MAX_PATH_SCAN + ADOBEPY_AE_ROOT_NAMED_GROUPS.length);
+      if (collected.countError) {
+        throw new Error(collected.countError);
+      }
       var foundInfo = null;
       var hints = [];
       for (var sIndex = 0; sIndex < collected.items.length; sIndex += 1) {
@@ -2040,11 +2115,11 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
       } else if (!indexedGroup && !collected.hasReadError && !collected.identitiesIncomplete && collected.enumeratedAll) {
         var named = adobepyPropertyGroup(current, segment);
         if (named) {
-          var namedMn = adobepyStringOrNull(adobepySafeValue(named, "matchName"));
-          var namedNm = adobepyStringOrNull(adobepySafeValue(named, "name"));
-          if (namedMn === segment || namedNm === segment) {
+          var namedMn = adobepyAfterEffectsReadIdentityField(named, "matchName");
+          var namedNm = adobepyAfterEffectsReadIdentityField(named, "name");
+          if (namedMn.ok && namedNm.ok && (namedMn.value === segment || namedNm.value === segment)) {
             nextNode = named;
-            nextSeg = namedMn || segment;
+            nextSeg = namedMn.value || segment;
           }
         }
       }
@@ -2194,15 +2269,16 @@ function adobepyAfterEffectsSerializeLeaf(node, base, options, errors) {
   };
 }
 
-function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer, options, state) {
-  var rawCount = adobepySafeValue(group, "numProperties");
-  var count = 0;
-  if (typeof rawCount === "number" && isFinite(rawCount) && rawCount >= 0 && Math.floor(rawCount) === rawCount) {
-    count = rawCount;
-  } else if (!isRootLayer) {
+function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer, options, state, parentErrors) {
+  var countRes = adobepyAfterEffectsReadNumProperties(group);
+  if (!countRes.ok) {
+    if (parentErrors && !Object.prototype.hasOwnProperty.call(parentErrors, "numProperties")) {
+      parentErrors.numProperties = countRes.error;
+    }
     state.hitReadError = true;
     return true;
   }
+  var count = countRes.count;
   if (options.includeHidden && count > 0) {
     return true;
   }
@@ -2219,6 +2295,9 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
     state.probeCount += 1;
     var slot = adobepyAfterEffectsReadSlot(group, index);
     if (!slot.ok) {
+      if (parentErrors) {
+        parentErrors["slot:" + index] = slot.error;
+      }
       state.hitReadError = true;
       return true;
     }
@@ -2265,98 +2344,197 @@ function adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(group, isRootLayer,
   return false;
 }
 
+function adobepyAfterEffectsVisitChild(child, childPath, slotIndex, depth, options, state, result) {
+  var errors = {};
+  var base = adobepyAfterEffectsBuildNodeMetadata(child, childPath, slotIndex, options, errors);
+  if (base.propertyType === "PROPERTY") {
+    var leaf = adobepyAfterEffectsSerializeLeaf(child, base, options, errors);
+    if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, leaf.valueType)) {
+      return;
+    }
+    if (options.onlyAnimated && !leaf.isAnimated) {
+      return;
+    }
+    state.returnedCount += 1;
+    result.children.push(leaf.node);
+    return;
+  }
+  if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, null)) {
+    return;
+  }
+  var numPropsRes = adobepyAfterEffectsReadNumProperties(child);
+  var numProps = numPropsRes.ok ? numPropsRes.count : null;
+  if (!numPropsRes.ok) {
+    errors.numProperties = numPropsRes.error;
+  }
+  var groupNode = {
+    name: base.name,
+    matchName: base.matchName,
+    propertyIndex: base.propertyIndex,
+    propertyType: base.propertyType,
+    path: base.path,
+    elided: base.elided,
+    active: base.active,
+    enabled: base.enabled,
+    canSetEnabled: base.canSetEnabled,
+    isModified: base.isModified,
+    numProperties: numProps,
+    children: [],
+    childrenTruncated: false
+  };
+  if (!numPropsRes.ok) {
+    groupNode.childrenTruncated = true;
+    state.hitReadError = true;
+  } else if (depth >= options.maxDepth) {
+    if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(child, false, options, state, errors)) {
+      groupNode.childrenTruncated = true;
+      state.hitMaxDepth = true;
+    }
+  } else {
+    var sub = adobepyAfterEffectsWalkChildren(child, false, childPath, depth + 1, options, state, errors);
+    groupNode.children = sub.children;
+    groupNode.childrenTruncated = sub.truncated;
+  }
+  if (adobepyAfterEffectsHasOwnKeys(errors)) {
+    groupNode.metadataErrors = errors;
+  }
+  if (options.onlyAnimated && groupNode.children.length === 0 && !groupNode.childrenTruncated) {
+    return;
+  }
+  state.returnedCount += 1;
+  result.children.push(groupNode);
+}
+
+// Budget accounting:
+// - state.slotReads <= options.maxNodes across the entire tree (reserved BEFORE reading slots so recursion cannot double-spend).
+// - state.probeCount <= options.maxNodes for depth-limit visibility checks.
+// - Fixed root named-group probes check at most ADOBEPY_AE_ROOT_NAMED_GROUPS.length constants.
+// - Start path resolution uses O(1) indexed lookup or a single scan bounded by ADOBEPY_AE_MAX_PATH_SCAN (2000).
 function adobepyAfterEffectsWalkChildren(group, isRootLayer, basePath, depth, options, state, parentErrors) {
   var result = { children: [], truncated: false };
-  var remaining = options.maxNodes - state.visitedCount;
-  if (remaining <= 0) {
-    var rawCount = adobepySafeValue(group, "numProperties");
-    var hasDeclared = typeof rawCount === "number" && isFinite(rawCount) && rawCount > 0;
-    if (hasDeclared || (isRootLayer && adobepyAfterEffectsHasRootNamedGroup(group, null, null))) {
+  var countRes = adobepyAfterEffectsReadNumProperties(group);
+  if (!countRes.ok) {
+    if (parentErrors && !Object.prototype.hasOwnProperty.call(parentErrors, "numProperties")) {
+      parentErrors.numProperties = countRes.error;
+    }
+    state.hitReadError = true;
+    result.truncated = true;
+    return result;
+  }
+  var count = countRes.count;
+  var remainingNodes = options.maxNodes - state.visitedCount;
+  var remainingReads = state.slotReadLimit - state.slotReads;
+  if (remainingNodes <= 0 || remainingReads <= 0) {
+    if (count > 0 || (isRootLayer && adobepyAfterEffectsHasRootNamedGroup(group, null, null))) {
       state.hitMaxNodes = true;
       result.truncated = true;
     }
     return result;
   }
-  var collected = adobepyAfterEffectsCollectChildrenBounded(group, isRootLayer, remaining);
-  if (collected.failedSlots.length > 0) {
-    state.hitReadError = true;
-    result.truncated = true;
-    for (var fIndex = 0; fIndex < collected.failedSlots.length; fIndex += 1) {
-      var fail = collected.failedSlots[fIndex];
-      state.visitedCount += 1;
-      if (parentErrors) {
-        parentErrors["slot:" + fail.slotIndex] = fail.error;
+  // Mode 1: all declared slots fit within remaining tree budgets — reserve them up front
+  // so uniqueness can be proven without any child recursion double-spending those reads.
+  if (count <= remainingNodes && count <= remainingReads) {
+    state.slotReads += count;
+    var items = [];
+    var failedSlots = [];
+    var seenRefs = [];
+    var seenMatchNames = {};
+    var seenSelectors = {};
+    var hasReadError = false;
+    var identitiesIncomplete = false;
+    var enumeratedAll = true;
+    for (var sIdx = 1; sIdx <= count; sIdx += 1) {
+      var slot = adobepyAfterEffectsReadSlot(group, sIdx);
+      if (!slot.ok) {
+        failedSlots.push({ slotIndex: sIdx, error: slot.error });
+        hasReadError = true;
+        continue;
+      }
+      var mnRes = adobepyAfterEffectsReadIdentityField(slot.child, "matchName");
+      var nmRes = adobepyAfterEffectsReadIdentityField(slot.child, "name");
+      if (!mnRes.ok || !nmRes.ok) identitiesIncomplete = true;
+      items.push({
+        child: slot.child,
+        slotIndex: sIdx,
+        fromNamedProbe: false,
+        verifiedNamedSegment: null,
+        matchName: mnRes.value,
+        name: nmRes.value
+      });
+      seenRefs.push(slot.child);
+      if (mnRes.value) {
+        seenMatchNames[mnRes.value] = true;
+        seenSelectors[mnRes.value] = true;
+      }
+      if (nmRes.value) seenSelectors[nmRes.value] = true;
+    }
+    if (isRootLayer && !hasReadError && !identitiesIncomplete) {
+      var probeRes = adobepyAfterEffectsCollectNamedRootProbes(
+        group,
+        items,
+        seenRefs,
+        seenMatchNames,
+        seenSelectors,
+        remainingNodes - count
+      );
+      if (probeRes.truncated) enumeratedAll = false;
+      if (probeRes.readError) hasReadError = true;
+      if (probeRes.identitiesIncomplete) identitiesIncomplete = true;
+    }
+    if (failedSlots.length > 0) {
+      state.hitReadError = true;
+      result.truncated = true;
+      for (var fIndex = 0; fIndex < failedSlots.length; fIndex += 1) {
+        var fail = failedSlots[fIndex];
+        state.visitedCount += 1;
+        if (parentErrors) {
+          parentErrors["slot:" + fail.slotIndex] = fail.error;
+        }
       }
     }
+    if (!enumeratedAll) {
+      state.hitMaxNodes = true;
+      result.truncated = true;
+    }
+    var canProveUnique = enumeratedAll && !hasReadError && !identitiesIncomplete;
+    var selectorCounts = canProveUnique ? adobepyAfterEffectsSelectorCounts(items) : null;
+    for (var index = 0; index < items.length; index += 1) {
+      if (state.visitedCount >= options.maxNodes) {
+        state.hitMaxNodes = true;
+        result.truncated = true;
+        break;
+      }
+      state.visitedCount += 1;
+      var childInfo = items[index];
+      var childSeg = adobepyAfterEffectsChildSegment(childInfo, selectorCounts, canProveUnique);
+      var childPath = basePath.slice(0);
+      childPath.push(childSeg);
+      adobepyAfterEffectsVisitChild(childInfo.child, childPath, childInfo.slotIndex, depth, options, state, result);
+    }
+    return result;
   }
-  if (!collected.enumeratedAll) {
-    state.hitMaxNodes = true;
-    result.truncated = true;
-  }
-  var canProveUnique = collected.enumeratedAll && !collected.hasReadError && !collected.identitiesIncomplete;
-  var selectorCounts = canProveUnique ? adobepyAfterEffectsSelectorCounts(collected.items) : null;
-  for (var index = 0; index < collected.items.length; index += 1) {
-    if (state.visitedCount >= options.maxNodes) {
+  // Mode 2: wide group exceeds remaining budget — stream slots on demand with verified
+  // 1-based integer indices so total property(index) reads never exceed options.maxNodes.
+  for (var wIndex = 1; wIndex <= count; wIndex += 1) {
+    if (state.visitedCount >= options.maxNodes || state.slotReads >= state.slotReadLimit) {
       state.hitMaxNodes = true;
       result.truncated = true;
       break;
     }
+    state.slotReads += 1;
     state.visitedCount += 1;
-    var childInfo = collected.items[index];
-    var childSeg = adobepyAfterEffectsChildSegment(childInfo, selectorCounts, canProveUnique);
-    var childPath = basePath.slice(0);
-    childPath.push(childSeg);
-    var errors = {};
-    var base = adobepyAfterEffectsBuildNodeMetadata(childInfo.child, childPath, childInfo.slotIndex, options, errors);
-    if (base.propertyType === "PROPERTY") {
-      var leaf = adobepyAfterEffectsSerializeLeaf(childInfo.child, base, options, errors);
-      if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, leaf.valueType)) {
-        continue;
+    var wSlot = adobepyAfterEffectsReadSlot(group, wIndex);
+    if (!wSlot.ok) {
+      state.hitReadError = true;
+      result.truncated = true;
+      if (parentErrors) {
+        parentErrors["slot:" + wIndex] = wSlot.error;
       }
-      if (options.onlyAnimated && !leaf.isAnimated) {
-        continue;
-      }
-      state.returnedCount += 1;
-      result.children.push(leaf.node);
-    } else {
-      if (!options.includeHidden && adobepyAfterEffectsIsHiddenNode(base, null)) {
-        continue;
-      }
-      var numProps = adobepyNumberOrNull(adobepyAfterEffectsReadField(childInfo.child, "numProperties", errors));
-      var groupNode = {
-        name: base.name,
-        matchName: base.matchName,
-        propertyIndex: base.propertyIndex,
-        propertyType: base.propertyType,
-        path: base.path,
-        elided: base.elided,
-        active: base.active,
-        enabled: base.enabled,
-        canSetEnabled: base.canSetEnabled,
-        isModified: base.isModified,
-        numProperties: numProps,
-        children: [],
-        childrenTruncated: false
-      };
-      if (depth >= options.maxDepth) {
-        if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(childInfo.child, false, options, state)) {
-          groupNode.childrenTruncated = true;
-          state.hitMaxDepth = true;
-        }
-      } else {
-        var sub = adobepyAfterEffectsWalkChildren(childInfo.child, false, childPath, depth + 1, options, state, errors);
-        groupNode.children = sub.children;
-        groupNode.childrenTruncated = sub.truncated;
-      }
-      if (adobepyAfterEffectsHasOwnKeys(errors)) {
-        groupNode.metadataErrors = errors;
-      }
-      if (options.onlyAnimated && groupNode.children.length === 0 && !groupNode.childrenTruncated) {
-        continue;
-      }
-      state.returnedCount += 1;
-      result.children.push(groupNode);
+      continue;
     }
+    var wPath = basePath.slice(0);
+    wPath.push(wIndex);
+    adobepyAfterEffectsVisitChild(wSlot.child, wPath, wIndex, depth, options, state, result);
   }
   return result;
 }
@@ -2376,6 +2554,8 @@ function adobepyAfterEffectsListProperties(project, args) {
   var state = {
     visitedCount: 0,
     returnedCount: 0,
+    slotReads: 0,
+    slotReadLimit: options.maxNodes,
     probeCount: 0,
     probeLimit: options.maxNodes,
     hitMaxNodes: false,
@@ -2397,7 +2577,11 @@ function adobepyAfterEffectsListProperties(project, args) {
       properties = [rootLeaf.node];
     }
   } else {
-    var rootNumProps = adobepyNumberOrNull(adobepyAfterEffectsReadField(resolved.target, "numProperties", rootErrors));
+    var rootCountRes = adobepyAfterEffectsReadNumProperties(resolved.target);
+    var rootNumProps = rootCountRes.ok ? rootCountRes.count : null;
+    if (!rootCountRes.ok) {
+      rootErrors.numProperties = rootCountRes.error;
+    }
     rootSummary = {
       name: rootBase.name,
       matchName: rootBase.matchName,
@@ -2412,8 +2596,11 @@ function adobepyAfterEffectsListProperties(project, args) {
       numProperties: rootNumProps,
       childrenTruncated: false
     };
-    if (options.maxDepth === 0) {
-      if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(resolved.target, resolved.isRoot, options, state)) {
+    if (!rootCountRes.ok) {
+      rootSummary.childrenTruncated = true;
+      state.hitReadError = true;
+    } else if (options.maxDepth === 0) {
+      if (adobepyAfterEffectsHasVisibleDescendantAtDepthLimit(resolved.target, resolved.isRoot, options, state, rootErrors)) {
         rootSummary.childrenTruncated = true;
         state.hitMaxDepth = true;
       }
