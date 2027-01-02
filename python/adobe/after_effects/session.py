@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
 from typing import Any
 
 from adobe.core import BrokerClient
+from adobe.core.errors import CapabilityError
 from adobe.core.session import HostSession
 
 _UNSET = object()
@@ -1659,10 +1661,41 @@ class LayerProxy:
 
     def get_keyframes(
         self,
-        property_name: str,
+        property_name: str | list[str | int],
         *,
         timeout_ms: int | None = None,
     ) -> list[dict[str, Any]]:
+        if isinstance(property_name, list):
+            validated_path = _validate_property_keyframe_path(property_name)
+            layer_id = _require_stable_id(self.id, "layer")
+            comp_id = _require_stable_id(self.comp_id, "composition")
+            # Path-mode keyframe reads require an A2a bridge; check on one capability snapshot
+            # so older bridges fail closed instead of coercing the path array to a string.
+            _require_methods(self._session, "layer", "removeKeyframes", "getKeyframes")
+            payload = self._session.invoke(
+                "layer",
+                "getKeyframes",
+                comp_id,
+                layer_id,
+                validated_path,
+                options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+            )
+            return _validate_keyframe_list_receipt(payload)
+        if not isinstance(property_name, str) or not property_name:
+            raise ValueError("property_name must be a non-empty string or non-empty property path list")
+        if property_name in _EXTENDED_TRANSFORM_MAP:
+            layer_id = _require_stable_id(self.id, "layer")
+            comp_id = _require_stable_id(self.comp_id, "composition")
+            _require_methods(self._session, "layer", "removeKeyframes", "getKeyframes")
+            payload = self._session.invoke(
+                "layer",
+                "getKeyframes",
+                comp_id,
+                layer_id,
+                ["ADBE Transform Group", _EXTENDED_TRANSFORM_MAP[property_name]],
+                options={"timeoutMs": timeout_ms} if timeout_ms is not None else None,
+            )
+            return _validate_keyframe_list_receipt(payload)
         payload = self._session.invoke(
             "layer",
             "getKeyframes",
@@ -1675,7 +1708,7 @@ class LayerProxy:
 
     def getKeyframes(
         self,
-        propertyName: str,
+        propertyName: str | list[str | int],
         *,
         timeoutMs: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -1683,13 +1716,59 @@ class LayerProxy:
 
     def set_keyframes(
         self,
-        property_name: str,
+        property_name: str | list[str | int],
         keyframes: list[dict[str, Any]],
         *,
+        expected_project_path: str | None = None,
+        undo_name: str | None = None,
         timeout_ms: int | None = None,
     ) -> "LayerProxy":
-        # Only curve fields require the extended dispatcher method. Ignore
-        # compatibility metadata such as ``index`` for value-only writes.
+        is_list_path = isinstance(property_name, list)
+        if not is_list_path and (not isinstance(property_name, str) or not property_name):
+            raise ValueError("property_name must be a non-empty string or non-empty property path list")
+        if expected_project_path is not None and (not isinstance(expected_project_path, str) or not expected_project_path.strip()):
+            raise ValueError("expected_project_path must be a non-empty string or None")
+        if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
+            raise ValueError("undo_name must be a non-empty string or None")
+        is_new_alias = (not is_list_path) and (property_name in _EXTENDED_TRANSFORM_MAP)
+        is_protected = is_list_path or expected_project_path is not None or undo_name is not None or is_new_alias
+        if is_protected:
+            if is_list_path:
+                validated_path = _validate_property_keyframe_path(property_name)
+            else:
+                match_name = _LEGACY_TRANSFORM_MAP.get(property_name) or _EXTENDED_TRANSFORM_MAP.get(property_name) or property_name
+                validated_path = ["ADBE Transform Group", match_name]
+            if not isinstance(keyframes, list) or not keyframes:
+                raise ValueError("keyframes must be a non-empty list for protected keyframe writes")
+            if len(keyframes) > 10000:
+                raise ValueError("keyframes batch exceeds maximum size of 10000")
+            if not isinstance(expected_project_path, str) or not expected_project_path.strip():
+                raise ValueError("expected_project_path is required for protected keyframe writes")
+            layer_id = _require_stable_id(self.id, "layer")
+            comp_id = _require_stable_id(self.comp_id, "composition")
+            _require_methods(self._session, "layer", "removeKeyframes", "setKeyframesWithOptions")
+            # Always emit `path` without legacy `property` so older dispatchers cannot ignore guards.
+            request_payload: dict[str, Any] = {
+                "path": validated_path,
+                "keyframes": keyframes,
+                "expectedProjectPath": expected_project_path,
+            }
+            if undo_name is not None:
+                request_payload["undoName"] = undo_name
+            payload = self._session.invoke(
+                "layer",
+                "setKeyframesWithOptions",
+                comp_id,
+                layer_id,
+                request_payload,
+                options=_modal_options(
+                    command_name=undo_name,
+                    default_command_name="Set property keyframes",
+                    timeout_ms=timeout_ms,
+                ),
+            )
+            return LayerProxy(self._session, _validate_layer_receipt(payload, comp_id, layer_id, "set_keyframes"))
+        # Legacy unguarded Transform path: preserve original compatibility (no 10,000 cap, modal=False).
         curve_fields = (
             "interpolation",
             "inInterpolation",
@@ -1723,12 +1802,173 @@ class LayerProxy:
 
     def setKeyframes(
         self,
-        propertyName: str,
+        propertyName: str | list[str | int],
         keyframes: list[dict[str, Any]],
         *,
+        expectedProjectPath: str | None = None,
+        undoName: str | None = None,
         timeoutMs: int | None = None,
     ) -> "LayerProxy":
-        return self.set_keyframes(propertyName, keyframes, timeout_ms=timeoutMs)
+        return self.set_keyframes(
+            propertyName,
+            keyframes,
+            expected_project_path=expectedProjectPath,
+            undo_name=undoName,
+            timeout_ms=timeoutMs,
+        )
+
+    def remove_keyframes(
+        self,
+        target: str | list[str | int],
+        *,
+        indices: list[int] | None = None,
+        times: list[float] | None = None,
+        start_time: float | None = None,
+        end_time: float | None = None,
+        remove_all: bool = False,
+        time_tolerance: float | None = None,
+        expected_project_path: str | None = None,
+        undo_name: str | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Remove keyframes in descending index order inside a single undo group."""
+        if not isinstance(expected_project_path, str) or not expected_project_path.strip():
+            raise ValueError("expected_project_path is required for remove_keyframes")
+        if undo_name is not None and (not isinstance(undo_name, str) or not undo_name.strip()):
+            raise ValueError("undo_name must be a non-empty string or None")
+        if not isinstance(remove_all, bool):
+            raise TypeError("remove_all must be a bool")
+        if (start_time is None) != (end_time is None):
+            raise ValueError("start_time and end_time must be provided together")
+        has_range = start_time is not None and end_time is not None
+        selector_count = sum(
+            (
+                indices is not None,
+                times is not None,
+                has_range,
+                remove_all,
+            )
+        )
+        if selector_count != 1:
+            raise ValueError("Specify exactly one selector: indices, times, start_time/end_time, or remove_all=True")
+        if time_tolerance is not None and times is None:
+            raise ValueError("time_tolerance is only supported with the times selector")
+        request_payload: dict[str, Any] = {"expectedProjectPath": expected_project_path}
+        if isinstance(target, list):
+            request_payload["path"] = _validate_property_keyframe_path(target)
+        elif isinstance(target, str) and target:
+            request_payload["property"] = target
+        else:
+            raise ValueError("target must be a non-empty string or non-empty property path list")
+        if undo_name is not None:
+            request_payload["undoName"] = undo_name
+        if time_tolerance is not None:
+            if isinstance(time_tolerance, bool) or not isinstance(time_tolerance, (int, float)) or not math.isfinite(float(time_tolerance)):
+                raise ValueError("time_tolerance must be a finite number within [0, 0.5]")
+            tol = float(time_tolerance)
+            if tol < 0.0 or tol > 0.5:
+                raise ValueError("time_tolerance must be a finite number within [0, 0.5]")
+            request_payload["timeTolerance"] = tol
+        validated_indices: list[int] | None = None
+        validated_times: list[float] | None = None
+        start_f: float | None = None
+        end_f: float | None = None
+        selector_kind: str
+        if indices is not None:
+            selector_kind = "indices"
+            if not isinstance(indices, list) or not indices:
+                raise ValueError("indices must be a non-empty list of 1-based positive integers")
+            seen_indices: set[int] = set()
+            validated_indices = []
+            for idx in indices:
+                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1:
+                    raise ValueError("indices must contain 1-based positive integers")
+                if idx in seen_indices:
+                    raise ValueError(f"duplicate keyframe index: {idx}")
+                seen_indices.add(idx)
+                validated_indices.append(idx)
+            request_payload["indices"] = validated_indices
+        elif times is not None:
+            selector_kind = "times"
+            if not isinstance(times, list) or not times:
+                raise ValueError("times must be a non-empty list of finite numbers")
+            validated_times = []
+            for value in times:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    raise ValueError("times must contain finite numbers")
+                validated_times.append(float(value))
+            request_payload["times"] = validated_times
+        elif has_range:
+            selector_kind = "range"
+            if isinstance(start_time, bool) or not isinstance(start_time, (int, float)) or not math.isfinite(float(start_time)):
+                raise ValueError("start_time must be a finite number")
+            if isinstance(end_time, bool) or not isinstance(end_time, (int, float)) or not math.isfinite(float(end_time)):
+                raise ValueError("end_time must be a finite number")
+            start_f = float(start_time)
+            end_f = float(end_time)
+            if start_f > end_f:
+                raise ValueError("start_time must be less than or equal to end_time")
+            request_payload["startTime"] = start_f
+            request_payload["endTime"] = end_f
+        elif remove_all:
+            selector_kind = "all"
+            request_payload["all"] = True
+        else:
+            raise ValueError("Specify exactly one selector: indices, times, start_time/end_time, or remove_all=True")
+        layer_id = _require_stable_id(self.id, "layer")
+        comp_id = _require_stable_id(self.comp_id, "composition")
+        _require_methods(self._session, "layer", "removeKeyframes")
+        payload = self._session.invoke(
+            "layer",
+            "removeKeyframes",
+            comp_id,
+            layer_id,
+            request_payload,
+            options=_modal_options(
+                command_name=undo_name,
+                default_command_name="Remove property keyframes",
+                timeout_ms=timeout_ms,
+            ),
+        )
+        return _validate_remove_keyframes_receipt(
+            payload,
+            comp_id,
+            layer_id,
+            target=request_payload["path"] if "path" in request_payload else target,
+            selector_kind=selector_kind,
+            indices=validated_indices,
+            times=validated_times,
+            start_time=start_f,
+            end_time=end_f,
+            time_tolerance=float(time_tolerance) if time_tolerance is not None else 1e-4,
+        )
+
+    def removeKeyframes(
+        self,
+        target: str | list[str | int],
+        *,
+        indices: list[int] | None = None,
+        times: list[float] | None = None,
+        startTime: float | None = None,
+        endTime: float | None = None,
+        removeAll: bool = False,
+        timeTolerance: float | None = None,
+        expectedProjectPath: str | None = None,
+        undoName: str | None = None,
+        timeoutMs: int | None = None,
+    ) -> dict[str, Any]:
+        return self.remove_keyframes(
+            target,
+            indices=indices,
+            times=times,
+            start_time=startTime,
+            end_time=endTime,
+            remove_all=removeAll,
+            time_tolerance=timeTolerance,
+            expected_project_path=expectedProjectPath,
+            undo_name=undoName,
+            timeout_ms=timeoutMs,
+        )
 
     def move_to_beginning(self, *, timeout_ms: int | None = None) -> "LayerProxy":
         return self._move("moveToBeginning", timeout_ms=timeout_ms)
@@ -2658,6 +2898,499 @@ def _validate_layer_time(value: Any, name: str) -> float:
 
 _LIST_PROPERTIES_MAX_DEPTH_LIMIT = 16
 _LIST_PROPERTIES_MAX_NODES_LIMIT = 2000
+
+
+_LEGACY_TRANSFORM_MAP: dict[str, str] = {
+    "anchor_point": "ADBE Anchor Point",
+    "position": "ADBE Position",
+    "scale": "ADBE Scale",
+    "rotation": "ADBE Rotate Z",
+    "opacity": "ADBE Opacity",
+    "ADBE Anchor Point": "ADBE Anchor Point",
+    "ADBE Position": "ADBE Position",
+    "ADBE Scale": "ADBE Scale",
+    "ADBE Rotate Z": "ADBE Rotate Z",
+    "ADBE Opacity": "ADBE Opacity",
+}
+
+_EXTENDED_TRANSFORM_MAP: dict[str, str] = {
+    "x_rotation": "ADBE Rotate X",
+    "y_rotation": "ADBE Rotate Y",
+    "z_rotation": "ADBE Rotate Z",
+    "orientation": "ADBE Orientation",
+    "x_position": "ADBE Position_0",
+    "y_position": "ADBE Position_1",
+    "z_position": "ADBE Position_2",
+}
+
+_NON_SPATIAL_TRANSFORM_MATCH_NAMES = {
+    "ADBE Scale",
+    "ADBE Orientation",
+    "ADBE Rotate X",
+    "ADBE Rotate Y",
+    "ADBE Rotate Z",
+    "ADBE Opacity",
+    "ADBE Position_0",
+    "ADBE Position_1",
+    "ADBE Position_2",
+}
+
+
+def _is_known_non_spatial_keyframe_target(
+    target: str | list[str | int],
+    path: list[str | int],
+    receipt_match_name: str | None,
+    resolved_segments: list[dict[str, Any]] | None,
+    receipt_prop_name: str | None = None,
+) -> bool:
+    root_mn: str | None = None
+    seg_leaf_mn: str | None = None
+    seg_leaf_nm: str | None = None
+    if resolved_segments:
+        raw_root_mn = resolved_segments[0].get("matchName")
+        if isinstance(raw_root_mn, str) and raw_root_mn:
+            root_mn = raw_root_mn
+        raw_leaf_mn = resolved_segments[-1].get("matchName")
+        if isinstance(raw_leaf_mn, str) and raw_leaf_mn:
+            seg_leaf_mn = raw_leaf_mn
+        raw_leaf_nm = resolved_segments[-1].get("name")
+        if isinstance(raw_leaf_nm, str) and raw_leaf_nm:
+            seg_leaf_nm = raw_leaf_nm
+    if root_mn is None and isinstance(path[0], str) and path[0]:
+        root_mn = path[0]
+    leaf_mns: set[str] = set()
+    if receipt_match_name:
+        leaf_mns.add(receipt_match_name)
+    if seg_leaf_mn:
+        leaf_mns.add(seg_leaf_mn)
+    if isinstance(path[-1], str) and path[-1]:
+        leaf_mns.add(path[-1])
+    if isinstance(target, str):
+        alias_mn = _LEGACY_TRANSFORM_MAP.get(target) or _EXTENDED_TRANSFORM_MAP.get(target)
+        if alias_mn:
+            leaf_mns.add(alias_mn)
+    if leaf_mns & _NON_SPATIAL_TRANSFORM_MATCH_NAMES:
+        return True
+    if (
+        len(path) == 2
+        and root_mn == "ADBE Transform Group"
+        and not receipt_match_name
+        and not seg_leaf_mn
+    ):
+        leaf_display_names: set[str] = set()
+        if isinstance(path[1], str) and path[1]:
+            leaf_display_names.add(path[1])
+        if seg_leaf_nm:
+            leaf_display_names.add(seg_leaf_nm)
+        if isinstance(receipt_prop_name, str) and receipt_prop_name:
+            leaf_display_names.add(receipt_prop_name)
+        if leaf_display_names & {"Scale", "Orientation"}:
+            return True
+    return False
+
+
+def _require_stable_id(value: Any, label: str) -> int | str:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"LayerProxy requires a valid stable {label} id")
+    text = str(value)
+    if not text.isdigit() or text.startswith("0") or int(text) > 9007199254740991:
+        raise ValueError(f"LayerProxy requires a positive stable {label} id")
+    return value
+
+
+def _require_methods(session: AfterEffectsSession, namespace: str, *methods: str) -> None:
+    capabilities = session.capabilities()
+    if capabilities is None:
+        raise CapabilityError(
+            f"no bridge capabilities are available for host '{session.host}' "
+            f"target '{getattr(session.client, 'target', 'default')}'"
+        )
+    if not capabilities.supports_namespace(namespace):
+        raise CapabilityError(
+            f"host '{session.host}' bridge does not support namespace '{namespace}'",
+            data={"host": session.host, "namespace": namespace, "target": capabilities.target},
+        )
+    for method in methods:
+        if not capabilities.supports_method(namespace, method):
+            raise CapabilityError(
+                f"host '{session.host}' bridge does not support method '{namespace}.{method}'",
+                data={"host": session.host, "namespace": namespace, "method": method, "target": capabilities.target},
+            )
+
+
+def _same_id(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) or not isinstance(actual, (int, str)):
+        return False
+    return str(actual) == str(expected)
+
+
+def _is_valid_keyframe_value(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return math.isfinite(float(value))
+    if isinstance(value, list) and len(value) > 0:
+        return all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v))
+            for v in value
+        )
+    return False
+
+
+_VALID_KEYFRAME_INTERPS = {"LINEAR", "BEZIER", "HOLD"}
+
+
+def _validate_keyframe_list_receipt(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, list):
+        raise RuntimeError("After Effects get_keyframes returned an invalid receipt (expected list)")
+    prev_time: float | None = None
+    for idx, item in enumerate(payload):
+        if not isinstance(item, dict):
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] must be a dict")
+        key_index = item.get("index")
+        key_time = item.get("time")
+        if isinstance(key_index, bool) or not isinstance(key_index, int) or key_index != idx + 1:
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid or non-contiguous index")
+        if isinstance(key_time, bool) or not isinstance(key_time, (int, float)) or not math.isfinite(float(key_time)):
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid time")
+        key_time_f = float(key_time)
+        if prev_time is not None and key_time_f <= prev_time:
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has non-increasing time")
+        prev_time = key_time_f
+        if "value" not in item or not _is_valid_keyframe_value(item["value"]):
+            raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has missing or invalid value")
+        for interp_key in ("inInterpolation", "outInterpolation"):
+            interp_val = item.get(interp_key)
+            if interp_val is not None and (not isinstance(interp_val, str) or interp_val not in _VALID_KEYFRAME_INTERPS):
+                raise RuntimeError(f"After Effects get_keyframes receipt item[{idx}] has invalid {interp_key}")
+    return list(payload)
+
+
+def _validate_layer_receipt(payload: Any, expected_comp_id: Any, expected_layer_id: Any, op_name: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"After Effects {op_name} returned an invalid or empty receipt; inspect the layer before retrying")
+    actual_comp = _payload_value(payload, "compId", "comp_id")
+    actual_layer = payload.get("id")
+    if not _same_id(actual_comp, expected_comp_id) or not _same_id(actual_layer, expected_layer_id):
+        raise RuntimeError(
+            f"After Effects {op_name} receipt target mismatch "
+            f"(expected comp={expected_comp_id} layer={expected_layer_id}, "
+            f"got comp={actual_comp} layer={actual_layer}); inspect the layer before retrying"
+        )
+    return payload
+
+
+_KNOWN_AE_ROOT_GROUPS = {
+    "ADBE Effect Parade",
+    "ADBE Transform Group",
+    "ADBE Root Vectors Group",
+    "ADBE Mask Parade",
+    "ADBE Text Properties",
+    "ADBE Camera Options Group",
+    "ADBE Light Options Group",
+    "ADBE Material Options Group",
+    "ADBE Audio Group",
+    "ADBE Layer Styles",
+    "ADBE Extrsn Options Group",
+}
+
+
+def _validate_remove_keyframes_receipt(
+    payload: Any,
+    expected_comp_id: Any,
+    expected_layer_id: Any,
+    *,
+    target: str | list[str | int],
+    selector_kind: str,
+    indices: list[int] | None = None,
+    times: list[float] | None = None,
+    start_time: float | None = None,
+    end_time: float | None = None,
+    time_tolerance: float = 1e-4,
+) -> dict[str, Any]:
+    hint = "removal may have occurred; inspect the layer before retrying"
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"After Effects remove_keyframes returned an invalid or empty receipt; {hint}")
+    if not _same_id(payload.get("compId"), expected_comp_id) or not _same_id(payload.get("layerId"), expected_layer_id):
+        raise RuntimeError(f"After Effects remove_keyframes receipt target mismatch; {hint}")
+    path = payload.get("path")
+    if not isinstance(path, list) or not path:
+        raise RuntimeError(f"After Effects remove_keyframes receipt missing path; {hint}")
+    for seg in path:
+        if isinstance(seg, str):
+            if not seg:
+                raise RuntimeError(f"After Effects remove_keyframes receipt contains empty path segment; {hint}")
+        elif isinstance(seg, int) and not isinstance(seg, bool):
+            if seg < 1:
+                raise RuntimeError(f"After Effects remove_keyframes receipt contains invalid path index; {hint}")
+        else:
+            raise RuntimeError(f"After Effects remove_keyframes receipt contains invalid path segment; {hint}")
+    receipt_match_name = payload.get("matchName")
+    if receipt_match_name is not None and not isinstance(receipt_match_name, str):
+        raise RuntimeError(f"After Effects remove_keyframes receipt has invalid matchName; {hint}")
+    receipt_prop_name = payload.get("propertyName")
+    if receipt_prop_name is not None and not isinstance(receipt_prop_name, str):
+        raise RuntimeError(f"After Effects remove_keyframes receipt has invalid propertyName; {hint}")
+    resolved_segments = payload.get("resolvedSegments")
+    if resolved_segments is not None:
+        if not isinstance(resolved_segments, list) or len(resolved_segments) != len(path):
+            raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments; {hint}")
+        for idx, seg_info in enumerate(resolved_segments):
+            if not isinstance(seg_info, dict):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments entry; {hint}")
+            matched_by = seg_info.get("matchedBy")
+            if not isinstance(matched_by, str) or matched_by not in {"index", "matchName", "name"}:
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments matchedBy; {hint}")
+            seg_mn = seg_info.get("matchName")
+            seg_nm = seg_info.get("name")
+            if seg_mn is not None and not isinstance(seg_mn, str):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments matchName; {hint}")
+            if seg_nm is not None and not isinstance(seg_nm, str):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid resolvedSegments name; {hint}")
+            rec_seg = path[idx]
+            if isinstance(rec_seg, str):
+                if seg_mn:
+                    if rec_seg != seg_mn:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt path segment conflicts with resolvedSegments matchName; {hint}")
+                elif seg_nm:
+                    if rec_seg != seg_nm:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt path segment conflicts with resolvedSegments name; {hint}")
+                else:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt path segment uncorroborated by resolvedSegments; {hint}")
+    # Cross-check canonical leaf path against top-level matchName even when resolvedSegments is absent.
+    if isinstance(path[-1], str) and receipt_match_name and path[-1] != receipt_match_name:
+        raise RuntimeError(f"After Effects remove_keyframes receipt path leaf conflicts with matchName; {hint}")
+    if resolved_segments is not None:
+        leaf_seg = resolved_segments[-1]
+        leaf_mn = leaf_seg.get("matchName")
+        leaf_nm = leaf_seg.get("name")
+        if receipt_match_name and leaf_mn and receipt_match_name != leaf_mn:
+            raise RuntimeError(f"After Effects remove_keyframes receipt matchName conflicts with resolvedSegments leaf; {hint}")
+        if receipt_prop_name and leaf_nm and receipt_prop_name != leaf_nm:
+            raise RuntimeError(f"After Effects remove_keyframes receipt propertyName conflicts with resolvedSegments leaf; {hint}")
+    if isinstance(target, str):
+        if len(path) != 2 or path[0] != "ADBE Transform Group":
+            raise RuntimeError(f"After Effects remove_keyframes receipt path mismatch for Transform target; {hint}")
+        is_alias_or_known = target in _LEGACY_TRANSFORM_MAP or target in _EXTENDED_TRANSFORM_MAP
+        if is_alias_or_known:
+            expected_mn = _LEGACY_TRANSFORM_MAP.get(target) or _EXTENDED_TRANSFORM_MAP.get(target)
+            if path[1] != expected_mn:
+                raise RuntimeError(f"After Effects remove_keyframes receipt Transform matchName mismatch; {hint}")
+            if receipt_match_name and receipt_match_name != expected_mn:
+                raise RuntimeError(f"After Effects remove_keyframes receipt matchName mismatch; {hint}")
+            if resolved_segments is not None:
+                if resolved_segments[0].get("matchedBy") != "matchName" or resolved_segments[0].get("matchName") != "ADBE Transform Group":
+                    raise RuntimeError(f"After Effects remove_keyframes receipt Transform root segment mismatch; {hint}")
+                if resolved_segments[1].get("matchedBy") != "matchName" or resolved_segments[1].get("matchName") != expected_mn:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf segment mismatch; {hint}")
+        else:
+            if resolved_segments is not None:
+                if resolved_segments[0].get("matchedBy") != "matchName" or resolved_segments[0].get("matchName") != "ADBE Transform Group":
+                    raise RuntimeError(f"After Effects remove_keyframes receipt Transform root segment mismatch; {hint}")
+                leaf_seg = resolved_segments[1]
+                leaf_by = leaf_seg.get("matchedBy")
+                if leaf_by == "matchName":
+                    if leaf_seg.get("matchName") != target:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf matchName mismatch; {hint}")
+                elif leaf_by == "name":
+                    if leaf_seg.get("name") != target:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf name mismatch; {hint}")
+                else:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt unexpected matchedBy for Transform target; {hint}")
+            leaf_candidates = {
+                v for v in (
+                    path[-1] if isinstance(path[-1], str) else None,
+                    receipt_match_name or None,
+                    receipt_prop_name or None,
+                )
+                if v
+            }
+            if target not in leaf_candidates:
+                raise RuntimeError(f"After Effects remove_keyframes receipt Transform leaf mismatch; {hint}")
+    elif isinstance(target, list):
+        if len(path) != len(target):
+            raise RuntimeError(f"After Effects remove_keyframes receipt path length mismatch; {hint}")
+        for idx, req_seg in enumerate(target):
+            rec_seg = path[idx]
+            if isinstance(req_seg, int) and not isinstance(req_seg, bool):
+                if isinstance(rec_seg, bool) or not isinstance(rec_seg, int) or rec_seg != req_seg:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt path index mismatch; {hint}")
+                if resolved_segments is not None and resolved_segments[idx].get("matchedBy") != "index":
+                    raise RuntimeError(f"After Effects remove_keyframes receipt resolvedSegments index mismatch; {hint}")
+            elif isinstance(req_seg, str):
+                if resolved_segments is not None:
+                    seg_info = resolved_segments[idx]
+                    matched_by = seg_info.get("matchedBy")
+                    if matched_by == "matchName":
+                        if seg_info.get("matchName") != req_seg:
+                            raise RuntimeError(f"After Effects remove_keyframes receipt segment matchName mismatch; {hint}")
+                        if isinstance(rec_seg, str) and rec_seg != req_seg:
+                            raise RuntimeError(f"After Effects remove_keyframes receipt path matchName mismatch; {hint}")
+                    elif matched_by == "name":
+                        if seg_info.get("name") != req_seg:
+                            raise RuntimeError(f"After Effects remove_keyframes receipt segment name mismatch; {hint}")
+                    else:
+                        raise RuntimeError(f"After Effects remove_keyframes receipt unexpected matchedBy for string segment; {hint}")
+                elif idx == 0 and req_seg in _KNOWN_AE_ROOT_GROUPS and isinstance(rec_seg, str) and rec_seg != req_seg:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt root group mismatch; {hint}")
+        if isinstance(target[-1], str):
+            if resolved_segments is not None:
+                leaf_by = resolved_segments[-1].get("matchedBy")
+                if leaf_by == "matchName" and receipt_match_name and receipt_match_name != target[-1]:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt leaf matchName mismatch; {hint}")
+                if leaf_by == "name" and receipt_prop_name and receipt_prop_name != target[-1]:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt leaf propertyName mismatch; {hint}")
+            leaf_candidates = {
+                v for v in (
+                    path[-1] if isinstance(path[-1], str) else None,
+                    receipt_match_name or None,
+                    receipt_prop_name or None,
+                )
+                if v
+            }
+            if target[-1] not in leaf_candidates:
+                raise RuntimeError(f"After Effects remove_keyframes receipt leaf identity mismatch; {hint}")
+    removed_count = payload.get("removedCount")
+    remaining_count = payload.get("remainingCount")
+    if isinstance(removed_count, bool) or not isinstance(removed_count, int) or removed_count < 0:
+        raise RuntimeError(f"After Effects remove_keyframes receipt has invalid removedCount; {hint}")
+    if isinstance(remaining_count, bool) or not isinstance(remaining_count, int) or remaining_count < 0:
+        raise RuntimeError(f"After Effects remove_keyframes receipt has invalid remainingCount; {hint}")
+    total_before = removed_count + remaining_count
+    removed_indices = payload.get("removedIndices")
+    removed_times = payload.get("removedTimes")
+    remaining_keyframes = payload.get("remainingKeyframes")
+    if not isinstance(removed_indices, list) or len(removed_indices) != removed_count:
+        raise RuntimeError(f"After Effects remove_keyframes receipt has invalid removedIndices; {hint}")
+    prev_idx = 0
+    for idx in removed_indices:
+        if isinstance(idx, bool) or not isinstance(idx, int) or idx < 1 or idx > total_before or idx <= prev_idx:
+            raise RuntimeError(f"After Effects remove_keyframes receipt contains invalid, duplicate, out-of-range, or unsorted removedIndex; {hint}")
+        prev_idx = idx
+    if not isinstance(removed_times, list) or len(removed_times) != removed_count:
+        raise RuntimeError(f"After Effects remove_keyframes receipt has invalid removedTimes; {hint}")
+    removed_times_f: list[float] = []
+    prev_rt: float | None = None
+    for value in removed_times:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise RuntimeError(f"After Effects remove_keyframes receipt contains invalid removedTime; {hint}")
+        rt = float(value)
+        if prev_rt is not None and rt <= prev_rt:
+            raise RuntimeError(f"After Effects remove_keyframes receipt contains non-increasing removedTimes; {hint}")
+        prev_rt = rt
+        removed_times_f.append(rt)
+    try:
+        validated_remaining = _validate_keyframe_list_receipt(remaining_keyframes)
+    except RuntimeError as exc:
+        raise RuntimeError(f"After Effects remove_keyframes receipt remainingKeyframes invalid ({exc}); {hint}") from exc
+    if len(validated_remaining) != remaining_count:
+        raise RuntimeError(f"After Effects remove_keyframes receipt remainingKeyframes length mismatch; {hint}")
+    retimed_prev_by_remaining_idx: dict[int, float] = {}
+    if "retimedRemainingKeys" in payload and payload.get("retimedRemainingKeys") is not None:
+        retimed_raw = payload.get("retimedRemainingKeys")
+        if not isinstance(retimed_raw, list):
+            raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimedRemainingKeys; {hint}")
+        if retimed_raw and removed_count == 0:
+            raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys with zero removals; {hint}")
+        if retimed_raw and _is_known_non_spatial_keyframe_target(
+            target, path, receipt_match_name, resolved_segments, receipt_prop_name
+        ):
+            raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed keys on non-spatial property; {hint}")
+        prev_retimed_idx = 0
+        for entry in retimed_raw:
+            if not isinstance(entry, dict) or set(entry.keys()) != {"index", "previousTime", "time"}:
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimedRemainingKeys entry; {hint}")
+            rem_idx = entry["index"]
+            prev_t = entry["previousTime"]
+            new_t = entry["time"]
+            if isinstance(rem_idx, bool) or not isinstance(rem_idx, int) or rem_idx < 1 or rem_idx > remaining_count or rem_idx <= prev_retimed_idx:
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid, duplicate, or unsorted retimed index; {hint}")
+            if isinstance(prev_t, bool) or not isinstance(prev_t, (int, float)) or not math.isfinite(float(prev_t)):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimed previousTime; {hint}")
+            if isinstance(new_t, bool) or not isinstance(new_t, (int, float)) or not math.isfinite(float(new_t)):
+                raise RuntimeError(f"After Effects remove_keyframes receipt has invalid retimed time; {hint}")
+            prev_t_f = float(prev_t)
+            new_t_f = float(new_t)
+            rem_item = validated_remaining[rem_idx - 1]
+            if new_t_f != float(rem_item["time"]) or prev_t_f == new_t_f:
+                raise RuntimeError(f"After Effects remove_keyframes receipt retimedRemainingKeys conflicts with remainingKeyframes; {hint}")
+            rem_val = rem_item["value"]
+            if not isinstance(rem_val, list) or len(rem_val) not in (2, 3):
+                raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed non-spatial keyframe; {hint}")
+            prev_retimed_idx = rem_idx
+            retimed_prev_by_remaining_idx[rem_idx] = prev_t_f
+    # Verify reconstructed pre-removal timeline is strictly increasing.
+    rm_pos = 0
+    rem_pos = 0
+    prev_slot_time: float | None = None
+    slot_times: list[float] = []
+    pre_removal_remaining_times: list[float] = []
+    for slot in range(1, total_before + 1):
+        if rm_pos < removed_count and removed_indices[rm_pos] == slot:
+            slot_time = removed_times_f[rm_pos]
+            rm_pos += 1
+        elif rem_pos < remaining_count:
+            rem_index_1based = rem_pos + 1
+            if rem_index_1based in retimed_prev_by_remaining_idx:
+                if slot <= 1 or slot >= total_before:
+                    raise RuntimeError(f"After Effects remove_keyframes receipt reports retimed boundary keyframe; {hint}")
+                slot_time = retimed_prev_by_remaining_idx[rem_index_1based]
+            else:
+                slot_time = float(validated_remaining[rem_pos]["time"])
+            pre_removal_remaining_times.append(slot_time)
+            rem_pos += 1
+        else:
+            raise RuntimeError(f"After Effects remove_keyframes receipt timeline reconstruction mismatch; {hint}")
+        if prev_slot_time is not None and slot_time <= prev_slot_time:
+            raise RuntimeError(f"After Effects remove_keyframes receipt timeline is inconsistent with removed/remaining keys; {hint}")
+        prev_slot_time = slot_time
+        slot_times.append(slot_time)
+    if rm_pos != removed_count or rem_pos != remaining_count:
+        raise RuntimeError(f"After Effects remove_keyframes receipt timeline count mismatch; {hint}")
+    if selector_kind == "indices":
+        if indices is None or removed_indices != sorted(indices):
+            raise RuntimeError(f"After Effects remove_keyframes receipt removedIndices do not match requested indices; {hint}")
+    elif selector_kind == "times":
+        if times is None or removed_count != len(times):
+            raise RuntimeError(f"After Effects remove_keyframes receipt removedCount does not match requested times; {hint}")
+        matched_indices: set[int] = set()
+        n_slots = len(slot_times)
+        for req_t in times:
+            pivot = bisect.bisect_left(slot_times, req_t)
+            left = pivot
+            while left > 0 and abs(slot_times[left - 1] - req_t) <= time_tolerance:
+                left -= 1
+            right = pivot
+            while right < n_slots and abs(slot_times[right] - req_t) <= time_tolerance:
+                right += 1
+            if right - left != 1:
+                raise RuntimeError(f"After Effects remove_keyframes receipt times selector is missing or ambiguous against timeline; {hint}")
+            hit_idx = left + 1
+            if hit_idx in matched_indices:
+                raise RuntimeError(f"After Effects remove_keyframes receipt times selector matched duplicate index; {hint}")
+            matched_indices.add(hit_idx)
+        if sorted(matched_indices) != removed_indices:
+            raise RuntimeError(f"After Effects remove_keyframes receipt removedIndices do not match unique times matches; {hint}")
+    elif selector_kind == "range":
+        if start_time is None or end_time is None:
+            raise RuntimeError("After Effects remove_keyframes missing range bounds for receipt verification")
+        for rt in removed_times_f:
+            if rt < start_time or rt > end_time:
+                raise RuntimeError(f"After Effects remove_keyframes receipt removedTime lies outside requested range; {hint}")
+        for rkt in pre_removal_remaining_times:
+            if start_time <= rkt <= end_time:
+                raise RuntimeError(f"After Effects remove_keyframes receipt remaining key lies inside requested range; {hint}")
+    elif selector_kind == "all":
+        if remaining_count != 0 or len(validated_remaining) != 0:
+            raise RuntimeError(f"After Effects remove_keyframes receipt still has remaining keys after remove_all; {hint}")
+    return payload
+
+
+def _validate_property_keyframe_path(path: list[str | int]) -> list[str | int]:
+    validated = _validate_property_discovery_path(path)
+    if not validated:
+        raise ValueError("property path must be a non-empty list")
+    return validated
 
 
 def _validate_property_discovery_path(path: list[str | int] | None) -> list[str | int]:

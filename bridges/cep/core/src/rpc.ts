@@ -9,6 +9,7 @@ export interface CepConfig {
   token: string;
   target: string;
   capabilities: Capabilities;
+  runtimeChecks?: string[];
   identityProvider?: () => Promise<BridgeIdentityClaim | undefined> | BridgeIdentityClaim | undefined;
   onStatus?: (status: BridgeStatus) => void;
 }
@@ -130,8 +131,14 @@ export function startCepBridge(config: CepConfig): void {
       const requestLiteral = JSON.stringify(JSON.stringify(request))
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029");
+      const idLiteral = JSON.stringify(request.id ?? null)
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
+      const dispatchScript = (config.runtimeChecks && config.runtimeChecks.length > 0)
+        ? `(function(){if(!(${config.runtimeChecks.join(" && ")})){return JSON.stringify({jsonrpc:"2.0",id:${idLiteral},error:{code:${ERROR_CODES.ERROR_HOST_SCRIPT},message:"Adobe CEP host dispatcher runtime mismatch; refusing dispatch"}});}return adobepyDispatch(${requestLiteral});})()`
+        : `adobepyDispatch(${requestLiteral})`;
       try {
-        cep.evalScript(`adobepyDispatch(${requestLiteral})`, (raw: string) => {
+        cep.evalScript(dispatchScript, (raw: string) => {
           try {
             if (typeof raw !== "string" || raw.trim() === "") {
               throw new Error("Adobe CEP evalScript returned no JSON response");
@@ -162,6 +169,7 @@ export function startCepBridge(config: CepConfig): void {
       'typeof JSON === "object"',
       'typeof JSON.parse === "function"',
       'typeof JSON.stringify === "function"',
+      ...(config.runtimeChecks || []),
     ].join(" && ");
     cep.evalScript(`${probe} ? "ready" : "missing"`, (status: string) => {
       if (status === "ready") void connect();
@@ -171,13 +179,23 @@ export function startCepBridge(config: CepConfig): void {
       }
     });
   };
+  const evalHostScript = (scriptPath: string, next: () => void) => {
+    cep.evalScript(`$.evalFile(${JSON.stringify(scriptPath)})`, (result: string) => {
+      if (typeof result === "string" && result.trim() === "EvalScript error.") {
+        config.onStatus?.("error");
+        console.error("adobepy CEP host script failed to load", scriptPath, result);
+        return;
+      }
+      next();
+    });
+  };
   const loadDispatcher = () => {
-    cep.evalScript(`$.evalFile(${JSON.stringify(`${extensionPath}/host/dispatcher.jsx`)})`, verifyRuntime);
+    evalHostScript(`${extensionPath}/host/dispatcher.jsx`, verifyRuntime);
   };
   const loadDomRuntime = () => {
-    cep.evalScript(`$.evalFile(${JSON.stringify(`${extensionPath}/dist/dom.jsx`)})`, loadDispatcher);
+    evalHostScript(`${extensionPath}/dist/dom.jsx`, loadDispatcher);
   };
-  cep.evalScript(`$.evalFile(${JSON.stringify(`${extensionPath}/dist/json.jsx`)})`, loadDomRuntime);
+  evalHostScript(`${extensionPath}/dist/json.jsx`, loadDomRuntime);
 }
 
 function boundedBootstrapNonce(value: unknown): string | undefined {

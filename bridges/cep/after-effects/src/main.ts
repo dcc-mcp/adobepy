@@ -9,6 +9,11 @@ startCepBridge({
   token: (globalThis as any).__ADOBEPY_TOKEN || "",
   target: (globalThis as any).__ADOBEPY_TARGET || "default",
   identityProvider: afterEffectsRuntimeIdentity,
+  runtimeChecks: [
+    'typeof adobepyDispatch === "function"',
+    'adobepyDispatch.__adobepyAeKeyframesA2a === true',
+    'typeof adobepyAfterEffectsRemoveKeyframes === "function"'
+  ],
   capabilities: {
     host: "after-effects",
     bridgeKind: "cep",
@@ -42,6 +47,7 @@ startCepBridge({
         "getKeyframes",
         "setKeyframes",
         "setKeyframesWithOptions",
+        "removeKeyframes",
         "moveToBeginning",
         "moveToEnd",
         "moveBefore",

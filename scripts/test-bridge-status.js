@@ -38,9 +38,9 @@ async function loadPanel(host, options = {}) {
     getSystemPath() { return "C:/extension"; },
     evalScript(script, callback) {
       if (script.startsWith("$.evalFile(")) return callback("true");
-      if (script.includes("typeof adobepyDispatch")) return callback(options.runtimeMissing ? "missing" : "ready");
+      if (script.endsWith('? "ready" : "missing"')) return callback(options.runtimeMissing ? "missing" : "ready");
       if (script.includes("typeof app === \"object\"")) return callback("25.0.0");
-      const match = script.match(/^adobepyDispatch\((.*)\)$/);
+      const match = script.match(/^adobepyDispatch\((.*)\)$/) || script.match(/return adobepyDispatch\((.*)\);\}\)\(\)$/);
       assert.ok(match, `unexpected host script: ${script}`);
       const request = JSON.parse(JSON.parse(match[1]));
       callback(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: "25.0.0" }));

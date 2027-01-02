@@ -1398,6 +1398,1063 @@ class FacadeTests(unittest.TestCase):
             layer.list_properties()
         self.assertEqual(len(client.calls), before)
 
+    def test_after_effects_property_path_keyframes_and_remove(self):
+        class PathKeyframeClient:
+            target = "default"
+
+            def __init__(self):
+                self.calls = []
+                self.methods = {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions", "removeKeyframes"]}
+
+            def capabilities(self):
+                return [{
+                    "target": "default",
+                    "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": self.methods},
+                }]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                call_args = list(args or [])
+                self.calls.append({"host": host, "namespace": namespace, "method": method, "args": call_args, "options": options})
+                if method == "getKeyframes":
+                    return [{"index": 1, "time": 0.0, "value": 12.0, "inInterpolation": "LINEAR", "outInterpolation": "LINEAR", "inEase": [], "outEase": []}]
+                if method == "removeKeyframes":
+                    req = call_args[2]
+                    if req.get("property") == "opacity" and "times" in req:
+                        return {
+                            "compId": 201,
+                            "layerId": 21,
+                            "path": ["ADBE Transform Group", "ADBE Opacity"],
+                            "propertyName": "Opacity",
+                            "matchName": "ADBE Opacity",
+                            "removedCount": 2,
+                            "removedIndices": [1, 2],
+                            "removedTimes": [0.0, 1.0],
+                            "remainingCount": 0,
+                            "remainingKeyframes": [],
+                        }
+                    if req.get("property") == "opacity" and "startTime" in req:
+                        return {
+                            "compId": 201,
+                            "layerId": 21,
+                            "path": ["ADBE Transform Group", "ADBE Opacity"],
+                            "propertyName": "Opacity",
+                            "matchName": "ADBE Opacity",
+                            "removedCount": 2,
+                            "removedIndices": [1, 2],
+                            "removedTimes": [0.0, 1.0],
+                            "remainingCount": 0,
+                            "remainingKeyframes": [],
+                        }
+                    return {
+                        "compId": 201,
+                        "layerId": 21,
+                        "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+                        "propertyName": "Blurriness",
+                        "matchName": "ADBE Gaussian Blur 2-0001",
+                        "removedCount": 2,
+                        "removedIndices": [1, 2],
+                        "removedTimes": [0.0, 1.0],
+                        "remainingCount": 0,
+                        "remainingKeyframes": [],
+                    }
+                return {"id": 21, "compId": 201, "name": "Layer"}
+
+        client = PathKeyframeClient()
+        ae = AfterEffects(client=client)
+        layer = LayerProxy(ae, {"id": 21, "compId": 201})
+        blur_path = ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"]
+        project_path = "C:/work/a2a.aep"
+
+        keys = layer.get_keyframes(blur_path, timeout_ms=300)
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(client.calls[-1]["method"], "getKeyframes")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, blur_path])
+        self.assertEqual(client.calls[-1]["options"], {"timeoutMs": 300})
+        self.assertEqual(len(layer.getKeyframes(blur_path)), 1)
+
+        layer.set_keyframes(
+            blur_path,
+            [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 24.0, "interpolation": "BEZIER"}],
+            expected_project_path=project_path,
+            undo_name="Key blur",
+            timeout_ms=500,
+        )
+        self.assertEqual(client.calls[-1]["method"], "setKeyframesWithOptions")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, {
+            "path": blur_path,
+            "keyframes": [{"time": 0.0, "value": 0.0}, {"time": 1.0, "value": 24.0, "interpolation": "BEZIER"}],
+            "expectedProjectPath": project_path,
+            "undoName": "Key blur",
+        }])
+        self.assertEqual(client.calls[-1]["options"]["timeoutMs"], 500)
+
+        # P1-02: guarded string writes emit `path` without legacy `property` field.
+        layer.set_keyframes(
+            "scale",
+            [{"time": 0.0, "value": [90, 90, 90]}],
+            expected_project_path=project_path,
+        )
+        self.assertEqual(client.calls[-1]["method"], "setKeyframesWithOptions")
+        self.assertEqual(client.calls[-1]["args"][2]["path"], ["ADBE Transform Group", "ADBE Scale"])
+        self.assertNotIn("property", client.calls[-1]["args"][2])
+
+        # P1-03: extended aliases use path + stable IDs on get and require expected_project_path on set.
+        layer.get_keyframes("x_rotation")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, ["ADBE Transform Group", "ADBE Rotate X"]])
+
+        layer.setKeyframes(
+            blur_path,
+            [{"time": 0.5, "value": 10.0}],
+            expectedProjectPath=project_path,
+            undoName="Key blur camel",
+        )
+        self.assertEqual(client.calls[-1]["args"][2]["undoName"], "Key blur camel")
+
+        rm = layer.remove_keyframes(blur_path, indices=[2, 1], expected_project_path=project_path, undo_name="Rm blur")
+        self.assertEqual(rm["removedCount"], 2)
+        self.assertEqual(client.calls[-1]["method"], "removeKeyframes")
+        self.assertEqual(client.calls[-1]["args"], [201, 21, {
+            "expectedProjectPath": project_path,
+            "path": blur_path,
+            "undoName": "Rm blur",
+            "indices": [2, 1],
+        }])
+        layer.removeKeyframes("opacity", times=[0.0, 1.0], timeTolerance=0.01, expectedProjectPath=project_path)
+        self.assertEqual(client.calls[-1]["args"][2], {
+            "expectedProjectPath": project_path,
+            "property": "opacity",
+            "timeTolerance": 0.01,
+            "times": [0.0, 1.0],
+        })
+        layer.remove_keyframes("opacity", start_time=0.0, end_time=1.0, expected_project_path=project_path)
+        self.assertEqual(client.calls[-1]["args"][2]["startTime"], 0.0)
+        self.assertEqual(client.calls[-1]["args"][2]["endTime"], 1.0)
+        layer.remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path)
+        self.assertTrue(client.calls[-1]["args"][2]["all"])
+
+        before = len(client.calls)
+        for bad_call in (
+            lambda: layer.get_keyframes([]),
+            lambda: layer.get_keyframes([""]),
+            lambda: layer.get_keyframes([0]),
+            lambda: layer.get_keyframes([True]),  # type: ignore[list-item]
+            lambda: layer.get_keyframes(""),
+            lambda: layer.set_keyframes(blur_path, [], expected_project_path=project_path),
+            lambda: layer.set_keyframes(blur_path, [{"time": 0, "value": 1}]),
+            lambda: layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path="  "),
+            lambda: layer.set_keyframes("opacity", [{"time": 0, "value": 1}], undo_name=" "),
+            lambda: layer.set_keyframes("x_rotation", [{"time": 0, "value": 1}]),
+            lambda: layer.set_keyframes("opacity", [{"time": 0, "value": 1}], undo_name="NoProj"),
+            lambda: layer.remove_keyframes(blur_path, indices=[1]),
+            lambda: layer.remove_keyframes(blur_path, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, indices=[1], remove_all=True, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, indices=[1, 1], expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, indices=[True], expected_project_path=project_path),  # type: ignore[list-item]
+            lambda: layer.remove_keyframes(blur_path, indices=[0], expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, times=[], expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, start_time=1.0, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, start_time=2.0, end_time=1.0, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, start_time=0.0, end_time=1.0, time_tolerance=0.1, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, remove_all=True, time_tolerance=0.9, expected_project_path=project_path),
+            lambda: layer.remove_keyframes(blur_path, remove_all=1, expected_project_path=project_path),  # type: ignore[arg-type]
+            lambda: LayerProxy(ae, {"index": 1, "compId": 201}).get_keyframes(blur_path),
+            lambda: LayerProxy(ae, {"index": 1, "compId": 201}).get_keyframes("x_rotation"),
+            lambda: LayerProxy(ae, {"id": 21}).remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path),
+        ):
+            with self.assertRaises((TypeError, ValueError)):
+                bad_call()
+        self.assertEqual(len(client.calls), before)
+
+        # P2-08: strict receipt validation rejects null, wrong type, wrong target IDs, and request-contradicting receipts.
+        orig_call = client.call
+        for bad_get in (
+            None,
+            {},
+            True,
+            [{}],
+            [{"index": 1, "time": 0.0}],
+            [{"index": 1, "time": 0.0, "value": None}],
+            [{"index": 1, "time": 0.0, "value": 1.0}, {"index": 1, "time": 1.0, "value": 2.0}],
+            [{"index": 1, "time": 1.0, "value": 1.0}, {"index": 2, "time": 1.0, "value": 2.0}],
+            [{"index": 1, "time": 2.0, "value": 1.0}, {"index": 2, "time": 1.0, "value": 2.0}],
+        ):
+            client.call = lambda *a, _r=bad_get, **kw: _r
+            with self.assertRaises(RuntimeError):
+                layer.get_keyframes(blur_path)
+        for bad_set in (None, {}, {"id": 999, "compId": 777}):
+            client.call = lambda *a, _r=bad_set, **kw: _r
+            with self.assertRaises(RuntimeError):
+                layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path=project_path)
+        for bad_rm_kwargs, bad_rm in (
+            ({"remove_all": True}, None),
+            ({"remove_all": True}, {}),
+            ({"remove_all": True}, {"compId": 777, "layerId": 999, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 1, "removedIndices": [1], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            # Explicit indices returning 0 removed, wrong indices, duplicate indices, out-of-range index.
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [2, 4], "removedTimes": [1.0, 3.0], "remainingCount": 2, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 0.0}, {"index": 2, "time": 2.0, "value": 2.0}]}),
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 1], "removedTimes": [0.0, 1.0], "remainingCount": 2, "remainingKeyframes": [{"index": 1, "time": 2.0, "value": 2.0}, {"index": 2, "time": 3.0, "value": 3.0}]}),
+            ({"indices": [1, 3]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 7], "removedTimes": [0.0, 7.0], "remainingCount": 2, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 1.0}, {"index": 2, "time": 2.0, "value": 2.0}]}),
+            # remove_all=True with remaining keys.
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 0.0}]}),
+            # times outside tolerance.
+            ({"times": [1.0, 3.0], "time_tolerance": 0.0}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 2], "removedTimes": [0.0, 2.0], "remainingCount": 0, "remainingKeyframes": []}),
+            # range returning out-of-range removedTime or leaving in-range remaining key.
+            ({"start_time": 1.0, "end_time": 1.5}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 2, "removedIndices": [1, 2], "removedTimes": [0.0, 2.0], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"start_time": 1.0, "end_time": 1.5}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.25, "value": 5.0}]}),
+            # Wrong path/slot/boolean path segment.
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": ["ADBE Transform Group", "ADBE Scale"], "matchName": "ADBE Scale", "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": ["ADBE Effect Parade", 2, "ADBE Gaussian Blur 2-0001"], "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            ({"remove_all": True}, {"compId": 201, "layerId": 21, "path": [True], "removedCount": 0, "removedIndices": [], "removedTimes": [], "remainingCount": 0, "remainingKeyframes": []}),
+            # Reconstructed timeline not strictly increasing.
+            ({"indices": [1]}, {"compId": 201, "layerId": 21, "path": blur_path, "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0], "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 5.0}]}),
+        ):
+            client.call = lambda *a, _r=bad_rm, **kw: _r
+            with self.assertRaises(RuntimeError):
+                layer.remove_keyframes(blur_path, expected_project_path=project_path, **bad_rm_kwargs)
+        # Positive receipt checks: empty list, empty range, empty remove_all, canonicalized display-name effect path.
+        client.call = lambda *a, **kw: []
+        self.assertEqual(layer.get_keyframes(blur_path), [])
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.0, "value": 1.0}],
+        }
+        self.assertEqual(layer.remove_keyframes(blur_path, start_time=1.0, end_time=1.5, expected_project_path=project_path)["removedCount"], 0)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(layer.remove_keyframes(blur_path, remove_all=True, expected_project_path=project_path)["removedCount"], 0)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+            "matchName": "ADBE Gaussian Blur 2-0001",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Effect Parade", "BlurA", "ADBE Gaussian Blur 2-0001"], remove_all=True, expected_project_path=project_path)["removedCount"],
+            0,
+        )
+        # R4 P2-08: effect display name starting with "ADBE " is accepted with or without resolvedSegments.
+        adbe_red_path = ["ADBE Effect Parade", "ADBE red", "ADBE Fill-0002"]
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                {"matchName": "ADBE Fill", "name": "ADBE red", "matchedBy": "name"},
+                {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Fill-0002",
+            "propertyName": "Color",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)["removedCount"], 1)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "matchName": "ADBE Fill-0002",
+            "propertyName": "Color",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)["removedCount"], 1)
+        # Unordered unique times request succeeds.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 2, "removedIndices": [1, 3], "removedTimes": [0.0, 2.0],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 10.0}],
+        }
+        self.assertEqual(layer.remove_keyframes(blur_path, times=[2.0, 0.0], expected_project_path=project_path)["removedCount"], 2)
+        # R4 P2-08 negative cases: bogus leaf, wrong resolvedSegments name, ambiguous/duplicate times, wrapped remainingKeyframes error.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0002"],
+            "matchName": "ADBE Gaussian Blur 2-0002",
+            "propertyName": "Blur Dimensions",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "removal may have occurred"):
+            layer.remove_keyframes(["ADBE Effect Parade", 1, "Blurriness"], remove_all=True, expected_project_path=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                {"matchName": "ADBE Fill", "name": "WrongName", "matchedBy": "name"},
+                {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Fill-0002",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "removal may have occurred"):
+            layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [1.0],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.25, "value": 20.0}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.remove_keyframes(blur_path, times=[1.125], time_tolerance=0.25, expected_project_path=project_path)
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.removeKeyframes(blur_path, times=[1.125], timeTolerance=0.25, expectedProjectPath=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 2, "removedIndices": [1, 2], "removedTimes": [1.0, 1.25],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.remove_keyframes(blur_path, times=[1.125, 1.125], time_tolerance=0.25, expected_project_path=project_path)
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 10.0, "inInterpolation": "UNKNOWN"}],
+        }
+        with self.assertRaisesRegex(RuntimeError, r"removal may have occurred; inspect the layer before retrying"):
+            layer.remove_keyframes(blur_path, indices=[1], expected_project_path=project_path)
+        # R5 P2-08a: exact boundary parity with dispatcher.jsx (no +1e-12 widening).
+        for boundary_times, req_t, tol, rem_t in (
+            ([2.0, 2.0001], [2.0], None, 2.0001),
+            ([0.3, 0.4], [0.3], 0.1, 0.4),
+            ([1.0, 1.1000000000005], [1.0], 0.1, 1.1000000000005),
+        ):
+            client.call = lambda *a, _bt=boundary_times, _rt=rem_t, **kw: {
+                "compId": 201, "layerId": 21, "path": blur_path,
+                "removedCount": 1, "removedIndices": [1], "removedTimes": [_bt[0]],
+                "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": _rt, "value": 20.0}],
+            }
+            self.assertEqual(
+                layer.remove_keyframes(blur_path, times=req_t, time_tolerance=tol, expected_project_path=project_path)["removedCount"],
+                1,
+            )
+            self.assertEqual(
+                layer.removeKeyframes(blur_path, times=req_t, timeTolerance=tol, expectedProjectPath=project_path)["removedCount"],
+                1,
+            )
+        # Zero tolerance rejects 1.0000000000005 for requested 1.0.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [1.0000000000005],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+            layer.remove_keyframes(blur_path, times=[1.0], time_tolerance=0.0, expected_project_path=project_path)
+        # Genuine ambiguity [0.3, 0.375] with tol=0.1 is rejected.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.3],
+            "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 0.375, "value": 20.0}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "ambiguous"):
+            layer.remove_keyframes(blur_path, times=[0.3], time_tolerance=0.1, expected_project_path=project_path)
+        # R5 P2-08b: contradictory leaf/top-level/path/resolvedSegments fields are rejected (both with & without resolvedSegments).
+        for conflict_with_segs in (True, False):
+            def _conflict_call(*a, _with=conflict_with_segs, **kw):
+                res = {
+                    "compId": 201, "layerId": 21,
+                    "path": blur_path,
+                    "matchName": "ADBE Gaussian Blur 2-0002",
+                    "propertyName": "Blur Dimensions",
+                    "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+                    "remainingCount": 1, "remainingKeyframes": [{"index": 1, "time": 1.0, "value": 20.0}],
+                }
+                if _with:
+                    res["resolvedSegments"] = [
+                        {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                        {"matchName": "ADBE Gaussian Blur 2", "name": "Gaussian Blur", "matchedBy": "index"},
+                        {"matchName": "ADBE Gaussian Blur 2-0001", "name": "Blurriness", "matchedBy": "matchName"},
+                    ]
+                return res
+            client.call = _conflict_call
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.remove_keyframes(blur_path, indices=[1], expected_project_path=project_path)
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.removeKeyframes(blur_path, indices=[1], expectedProjectPath=project_path)
+        # Contradictory intermediate segment matchName vs path[1] on display-name match ("ADBE red").
+        for seg_mn, p_seg in (("ADBE Other", "ADBE Fill"), ("ADBE Fill", "ADBE Other")):
+            client.call = lambda *a, _sm=seg_mn, _ps=p_seg, **kw: {
+                "compId": 201, "layerId": 21,
+                "path": ["ADBE Effect Parade", _ps, "ADBE Fill-0002"],
+                "resolvedSegments": [
+                    {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                    {"matchName": _sm, "name": "ADBE red", "matchedBy": "name"},
+                    {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+                ],
+                "matchName": "ADBE Fill-0002",
+                "propertyName": "Color",
+                "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+                "remainingCount": 0, "remainingKeyframes": [],
+            }
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)
+        # Unhashable non-string matchedBy raises RuntimeError (not TypeError).
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", "ADBE Fill", "ADBE Fill-0002"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": []},
+                {"matchName": "ADBE Fill", "name": "ADBE red", "matchedBy": "name"},
+                {"matchName": "ADBE Fill-0002", "name": "Color", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Fill-0002",
+            "propertyName": "Color",
+            "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+            layer.remove_keyframes(adbe_red_path, indices=[1], expected_project_path=project_path)
+        # Positive compatibility checks: display name -> numeric slot, numeric index leaf, legacy receipt without resolvedSegments.
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, "ADBE Gaussian Blur 2-0001"],
+            "resolvedSegments": [
+                {"matchName": "ADBE Effect Parade", "name": "Effects", "matchedBy": "matchName"},
+                {"matchName": "ADBE Gaussian Blur 2", "name": "Gaussian Blur", "matchedBy": "name"},
+                {"matchName": "ADBE Gaussian Blur 2-0001", "name": "Blurriness", "matchedBy": "matchName"},
+            ],
+            "matchName": "ADBE Gaussian Blur 2-0001",
+            "propertyName": "Blurriness",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Effect Parade", "Gaussian Blur", "ADBE Gaussian Blur 2-0001"], remove_all=True, expected_project_path=project_path)["removedCount"],
+            0,
+        )
+        client.call = lambda *a, **kw: {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Effect Parade", 1, 1],
+            "matchName": "ADBE Gaussian Blur 2-0001",
+            "propertyName": "Blurriness",
+            "removedCount": 0, "removedIndices": [], "removedTimes": [],
+            "remainingCount": 0, "remainingKeyframes": [],
+        }
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Effect Parade", 1, 1], remove_all=True, expected_project_path=project_path)["removedCount"],
+            0,
+        )
+        # PR #191 Codex P2-2: retimedRemainingKeys validation for surviving roving spatial keyframes.
+        pos_path = ["ADBE Transform Group", "ADBE Position"]
+        for rm_kwargs, receipt in (
+            # indices=[3] survivor retimes past removedTime 2.0 to 2.1.
+            (
+                {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.1, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
+                },
+            ),
+            # times=[2.0] survivor lands exactly on deleted time 2.0.
+            (
+                {"times": [2.0]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.0}],
+                },
+            ),
+            # range=[1.8, 2.2] survivor started at 1.0 (outside) and retimes to 1.9 (inside).
+            (
+                {"start_time": 1.8, "end_time": 2.2},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.9, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.9}],
+                },
+            ),
+            # 3-key tail delete where interior key (pre_slot=2) retimes.
+            (
+                {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.1, "value": [100.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.1}],
+                },
+            ),
+            # Fixed non-roving receipt without retimedRemainingKeys remains valid.
+            (
+                {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+        ):
+            client.call = lambda *a, _r=receipt, **kw: _r
+            self.assertEqual(
+                layer.remove_keyframes(pos_path, expected_project_path=project_path, **rm_kwargs)["removedCount"],
+                1,
+            )
+
+        for target_path, rm_kwargs, bad_receipt in (
+            # Missing retimedRemainingKeys when survivor crossed removedTime / entered range / collided with times.
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.1, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"start_time": 1.8, "end_time": 2.2},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.9, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"times": [2.0]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                },
+            ),
+            # Non-empty retimedRemainingKeys with removedCount == 0.
+            (
+                pos_path, {"start_time": 5.0, "end_time": 6.0},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 0, "removedIndices": [], "removedTimes": [],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.2, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 2.0, "value": [200.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.2}],
+                },
+            ),
+            # Boundary key marked retimed (pre_slot == 1 and pre_slot == total_before).
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.2, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 1, "previousTime": 0.0, "time": 0.2}],
+                },
+            ),
+            (
+                pos_path, {"indices": [1]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [1], "removedTimes": [0.0],
+                    "remainingCount": 2,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 2, "time": 2.2, "value": [200.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 2.0, "time": 2.2}],
+                },
+            ),
+            # Non-spatial scalar (OneD) value claimed as retimed.
+            (
+                blur_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": blur_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": 0.0},
+                        {"index": 2, "time": 1.2, "value": 10.0},
+                        {"index": 3, "time": 3.0, "value": 30.0},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.2}],
+                },
+            ),
+            # Mismatched time / unchanged previousTime / extra field / unsorted / duplicate / out-of-range.
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.6}],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.0}],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.5, "extra": True}],
+                },
+            ),
+            (
+                pos_path, {"indices": [4]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [4], "removedTimes": [3.0],
+                    "remainingCount": 4,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.1, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 2.1, "value": [200.0, 0.0, 0.0]},
+                        {"index": 4, "time": 4.0, "value": [400.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [
+                        {"index": 3, "previousTime": 2.0, "time": 2.1},
+                        {"index": 2, "previousTime": 1.0, "time": 1.1},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [
+                        {"index": 2, "previousTime": 1.0, "time": 1.5},
+                        {"index": 2, "previousTime": 1.0, "time": 1.5},
+                    ],
+                },
+            ),
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 5, "previousTime": 1.0, "time": 1.5}],
+                },
+            ),
+            # Reconstructed pre-removal timeline not strictly increasing / previousTime inside range / times ambiguity.
+            (
+                pos_path, {"indices": [3]},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.5, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 2.5, "time": 1.5}],
+                },
+            ),
+            (
+                pos_path, {"start_time": 1.8, "end_time": 2.2},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.2, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.9, "time": 1.2}],
+                },
+            ),
+            (
+                pos_path, {"times": [2.0], "time_tolerance": 0.1},
+                {
+                    "compId": 201, "layerId": 21, "path": pos_path,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [100.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+                    ],
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.95, "time": 1.0}],
+                },
+            ),
+        ):
+            client.call = lambda *a, _r=bad_receipt, **kw: _r
+            with self.assertRaisesRegex(RuntimeError, r"removal may have occurred"):
+                layer.remove_keyframes(target_path, expected_project_path=project_path, **rm_kwargs)
+        # PR #191 roving R2 P2: reject retimedRemainingKeys on known non-spatial properties (Scale, Orientation, etc.)
+        # across both remove_keyframes and removeKeyframes while preserving normal & spatial behavior.
+        non_spatial_targets = (
+            (["ADBE Transform Group", "ADBE Scale"], "ADBE Scale", "Scale"),
+            ("scale", "ADBE Scale", "Scale"),
+            ("orientation", "ADBE Orientation", "Orientation"),
+        )
+        non_spatial_conflicts = (
+            ({"times": [2.0]}, {"times": [2.0]}, 2.0),
+            ({"times": [2.0], "time_tolerance": 0.125}, {"times": [2.0], "timeTolerance": 0.125}, 1.9),
+            ({"start_time": 1.8, "end_time": 2.2}, {"startTime": 1.8, "endTime": 2.2}, 1.9),
+        )
+        hint_pat = r"removal may have occurred; inspect the layer before retrying"
+        for req_target, leaf_mn, leaf_nm in non_spatial_targets:
+            base_segs = [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": leaf_mn, "name": leaf_nm, "matchedBy": "matchName"},
+            ]
+            for snake_kw, camel_kw, conflict_time in non_spatial_conflicts:
+                normal_receipt = {
+                    "compId": 201, "layerId": 21,
+                    "path": ["ADBE Transform Group", leaf_mn],
+                    "resolvedSegments": base_segs,
+                    "matchName": leaf_mn,
+                    "propertyName": leaf_nm,
+                    "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                    "remainingCount": 3,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                        {"index": 2, "time": 1.0, "value": [20.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                    ],
+                }
+                client.call = lambda *a, _r=normal_receipt, **kw: _r
+                self.assertEqual(
+                    layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)["removedCount"],
+                    1,
+                )
+                self.assertEqual(
+                    layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)["removedCount"],
+                    1,
+                )
+                conflict_no_retimed = {
+                    **normal_receipt,
+                    "remainingKeyframes": [
+                        {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                        {"index": 2, "time": conflict_time, "value": [20.0, 0.0, 0.0]},
+                        {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                    ],
+                }
+                client.call = lambda *a, _r=conflict_no_retimed, **kw: _r
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+                conflict_with_retimed = {
+                    **conflict_no_retimed,
+                    "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": conflict_time}],
+                }
+                client.call = lambda *a, _r=conflict_with_retimed, **kw: _r
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                with self.assertRaisesRegex(RuntimeError, hint_pat):
+                    layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+        # Numeric-index non-spatial Transform target carrying matchName="ADBE Scale" must also be rejected.
+        indexed_scale_receipt = {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Transform Group", 6],
+            "resolvedSegments": [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": "ADBE Scale", "name": "Scale", "matchedBy": "index"},
+            ],
+            "matchName": "ADBE Scale",
+            "propertyName": "Scale",
+            "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+            "remainingCount": 3,
+            "remainingKeyframes": [
+                {"index": 1, "time": 0.0, "value": [100.0, 100.0, 100.0]},
+                {"index": 2, "time": 1.9, "value": [120.0, 120.0, 120.0]},
+                {"index": 3, "time": 3.0, "value": [140.0, 140.0, 140.0]},
+            ],
+            "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 1.9}],
+        }
+        client.call = lambda *a, _r=indexed_scale_receipt, **kw: _r
+        with self.assertRaisesRegex(RuntimeError, hint_pat):
+            layer.remove_keyframes(["ADBE Transform Group", 6], start_time=1.8, end_time=2.2, expected_project_path=project_path)
+        with self.assertRaisesRegex(RuntimeError, hint_pat):
+            layer.removeKeyframes(["ADBE Transform Group", 6], startTime=1.8, endTime=2.2, expectedProjectPath=project_path)
+        # PR #191 roving R3 P2: Transform numeric leaf without canonical matchName must still reject Scale/Orientation
+        # via verified resolvedSegments[-1].name or propertyName (paired numeric vs string path controls, dual entry).
+        for disp_name in ("Scale", "Orientation"):
+            base_segs_no_mn = [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": "", "name": disp_name, "matchedBy": "name"},
+            ]
+            base_segs_idx_no_mn = [
+                {"matchName": "ADBE Transform Group", "name": "Transform", "matchedBy": "matchName"},
+                {"matchName": "", "name": disp_name, "matchedBy": "index"},
+            ]
+            for req_target, rec_leaf, segs, top_prop in (
+                # Display-name request normalized by bridge to numeric slot 9 vs string leaf.
+                (["ADBE Transform Group", disp_name], 9, base_segs_no_mn, disp_name),
+                (["ADBE Transform Group", disp_name], disp_name, base_segs_no_mn, disp_name),
+                # Explicit numeric request with resolvedSegments + propertyName, resolvedSegments only, or propertyName only.
+                (["ADBE Transform Group", 9], 9, base_segs_idx_no_mn, disp_name),
+                (["ADBE Transform Group", 9], 9, base_segs_idx_no_mn, None),
+                (["ADBE Transform Group", 9], 9, None, disp_name),
+            ):
+                for snake_kw, camel_kw, conflict_time in non_spatial_conflicts:
+                    normal_rec: dict[str, Any] = {
+                        "compId": 201, "layerId": 21,
+                        "path": ["ADBE Transform Group", rec_leaf],
+                        "matchName": "",
+                        "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                        "remainingCount": 3,
+                        "remainingKeyframes": [
+                            {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                            {"index": 2, "time": 1.0, "value": [20.0, 0.0, 0.0]},
+                            {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                        ],
+                    }
+                    if segs is not None:
+                        normal_rec["resolvedSegments"] = segs
+                    if top_prop is not None:
+                        normal_rec["propertyName"] = top_prop
+                    client.call = lambda *a, _r=normal_rec, **kw: _r
+                    self.assertEqual(
+                        layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)["removedCount"],
+                        1,
+                    )
+                    self.assertEqual(
+                        layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)["removedCount"],
+                        1,
+                    )
+                    conflict_no_rt = {
+                        **normal_rec,
+                        "remainingKeyframes": [
+                            {"index": 1, "time": 0.0, "value": [10.0, 0.0, 0.0]},
+                            {"index": 2, "time": conflict_time, "value": [20.0, 0.0, 0.0]},
+                            {"index": 3, "time": 3.0, "value": [40.0, 0.0, 0.0]},
+                        ],
+                    }
+                    client.call = lambda *a, _r=conflict_no_rt, **kw: _r
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+                    conflict_with_rt = {
+                        **conflict_no_rt,
+                        "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": conflict_time}],
+                    }
+                    client.call = lambda *a, _r=conflict_with_rt, **kw: _r
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.remove_keyframes(req_target, expected_project_path=project_path, **snake_kw)
+                    with self.assertRaisesRegex(RuntimeError, hint_pat):
+                        layer.removeKeyframes(req_target, expectedProjectPath=project_path, **camel_kw)
+        # Pure numeric Transform leaf with NO display/canonical leaf evidence stays allowed (no hard-coded slot).
+        opaque_transform_slot_rec = {
+            "compId": 201, "layerId": 21,
+            "path": ["ADBE Transform Group", 9],
+            "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+            "remainingCount": 3,
+            "remainingKeyframes": [
+                {"index": 1, "time": 0.0, "value": [0.0, 0.0, 0.0]},
+                {"index": 2, "time": 2.1, "value": [100.0, 0.0, 0.0]},
+                {"index": 3, "time": 3.0, "value": [300.0, 0.0, 0.0]},
+            ],
+            "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
+        }
+        client.call = lambda *a, _r=opaque_transform_slot_rec, **kw: _r
+        self.assertEqual(
+            layer.remove_keyframes(["ADBE Transform Group", 9], indices=[3], expected_project_path=project_path)["removedCount"],
+            1,
+        )
+        self.assertEqual(
+            layer.removeKeyframes(["ADBE Transform Group", 9], indices=[3], expectedProjectPath=project_path)["removedCount"],
+            1,
+        )
+        # Legitimate spatial / effect (including effects named "Scale"/"Orientation") / numeric-index paths remain accepted.
+        for spatial_target, receipt_path, leaf_mn, leaf_nm in (
+            (["ADBE Transform Group", "ADBE Position"], ["ADBE Transform Group", "ADBE Position"], "ADBE Position", None),
+            ("position", ["ADBE Transform Group", "ADBE Position"], "ADBE Position", None),
+            ("anchor_point", ["ADBE Transform Group", "ADBE Anchor Point"], "ADBE Anchor Point", None),
+            (
+                ["ADBE Effect Parade", "ADBE Point Control", "ADBE Point Control-0001"],
+                ["ADBE Effect Parade", "ADBE Point Control", "ADBE Point Control-0001"],
+                "ADBE Point Control-0001",
+                None,
+            ),
+            (["ADBE Effect Parade", 1, 1], ["ADBE Effect Parade", 1, 1], "ADBE Point Control-0001", None),
+            (["ADBE Effect Parade", 1, 1], ["ADBE Effect Parade", 1, 1], "", "Scale"),
+            (["ADBE Effect Parade", "CustomFx", "Scale"], ["ADBE Effect Parade", "CustomFx", "Scale"], "", "Scale"),
+            (["ADBE Effect Parade", "CustomFx", "Orientation"], ["ADBE Effect Parade", "CustomFx", "Orientation"], "", "Orientation"),
+        ):
+            spatial_receipt = {
+                "compId": 201, "layerId": 21,
+                "path": receipt_path,
+                "matchName": leaf_mn,
+                "removedCount": 1, "removedIndices": [3], "removedTimes": [2.0],
+                "remainingCount": 3,
+                "remainingKeyframes": [
+                    {"index": 1, "time": 0.0, "value": [0.0, 0.0]},
+                    {"index": 2, "time": 2.1, "value": [100.0, 50.0]},
+                    {"index": 3, "time": 3.0, "value": [200.0, 100.0]},
+                ],
+                "retimedRemainingKeys": [{"index": 2, "previousTime": 1.0, "time": 2.1}],
+            }
+            if leaf_nm is not None:
+                spatial_receipt["propertyName"] = leaf_nm
+            client.call = lambda *a, _r=spatial_receipt, **kw: _r
+            self.assertEqual(
+                layer.remove_keyframes(spatial_target, indices=[3], expected_project_path=project_path)["removedCount"],
+                1,
+            )
+            self.assertEqual(
+                layer.removeKeyframes(spatial_target, indices=[3], expectedProjectPath=project_path)["removedCount"],
+                1,
+            )
+        # Large times selector receipt validation stays O(M log N).
+        big_total = 12000
+        big_half = 6000
+        big_receipt = {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": big_half,
+            "removedIndices": list(range(big_half + 1, big_total + 1)),
+            "removedTimes": [i / 24.0 for i in range(big_half, big_total)],
+            "remainingCount": big_half,
+            "remainingKeyframes": [
+                {"index": i + 1, "time": i / 24.0, "value": float(i % 100)}
+                for i in range(big_half)
+            ],
+        }
+        client.call = lambda *a, _r=big_receipt, **kw: _r
+        self.assertEqual(
+            layer.remove_keyframes(
+                blur_path,
+                times=[i / 24.0 for i in range(big_half, big_total)],
+                expected_project_path=project_path,
+            )["removedCount"],
+            big_half,
+        )
+        client.call = orig_call
+
+        # Older bridge without removeKeyframes fails closed for path mode and guarded writes.
+        client.methods = {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]}
+        with self.assertRaises(CapabilityError):
+            layer.get_keyframes(blur_path)
+        with self.assertRaises(CapabilityError):
+            layer.get_keyframes("x_rotation")
+        with self.assertRaises(CapabilityError):
+            layer.set_keyframes(blur_path, [{"time": 0, "value": 1}], expected_project_path=project_path)
+        with self.assertRaises(CapabilityError):
+            layer.set_keyframes("opacity", [{"time": 0, "value": 1}], expected_project_path=project_path)
+        with self.assertRaises(CapabilityError):
+            layer.remove_keyframes("opacity", remove_all=True, expected_project_path=project_path)
+        # P2-10: 6 native Transform matchNames remain usable unguarded on older bridges without removeKeyframes.
+        for native_mn, native_val in (
+            ("ADBE Rotate X", 15.0),
+            ("ADBE Rotate Y", 25.0),
+            ("ADBE Orientation", [10.0, 20.0, 30.0]),
+            ("ADBE Position_0", 100.0),
+            ("ADBE Position_1", 200.0),
+            ("ADBE Position_2", 300.0),
+        ):
+            layer.get_keyframes(native_mn)
+            self.assertEqual(client.calls[-1]["args"], [201, 21, native_mn])
+            layer.set_keyframes(native_mn, [{"time": 0, "value": native_val}])
+            self.assertEqual(client.calls[-1]["method"], "setKeyframes")
+            self.assertEqual(client.calls[-1]["options"], {"modal": False})
+        for new_alias in ("x_rotation", "y_rotation", "z_rotation", "orientation", "x_position", "y_position", "z_position"):
+            with self.assertRaises(ValueError):
+                layer.set_keyframes(new_alias, [{"time": 0, "value": 1}])
+        # Capability switch mid-flight must still fail closed on the single snapshot.
+        cap_calls = 0
+
+        def flipping_caps():
+            nonlocal cap_calls
+            cap_calls += 1
+            methods = (
+                ["getKeyframes", "setKeyframes", "setKeyframesWithOptions", "removeKeyframes"]
+                if cap_calls > 1
+                else ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]
+            )
+            return [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": methods}}}]
+
+        client.capabilities = flipping_caps
+        before_flip = len(client.calls)
+        with self.assertRaises(CapabilityError):
+            layer.set_keyframes("scale", [{"time": 0, "value": [90, 90, 90]}], expected_project_path=project_path)
+        self.assertEqual(len(client.calls), before_flip)
+
+        # Legacy unguarded string transform keyframes keep original shape (modal=False, no 10,000 cap).
+        client.capabilities = lambda: [{"target": "default", "capabilities": {"host": "after-effects", "namespaces": ["layer"], "methods": {"layer": ["getKeyframes", "setKeyframes", "setKeyframesWithOptions"]}}}]
+        layer.set_keyframes("opacity", [{"time": 0, "value": 1}])
+        self.assertEqual(client.calls[-1]["method"], "setKeyframes")
+        self.assertEqual(client.calls[-1]["options"], {"modal": False})
+
     def test_all_photoshop_layer_calls_preserve_document_scope(self):
         client = CapturingClient()
         session = PhotoshopSession(client)
