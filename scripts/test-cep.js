@@ -3405,6 +3405,11 @@ function testAfterEffectsCompositionOperations() {
   folder.items = {addFolder: (name) => addFolder(folder, name)};
   const source = {id: 50, name: "Footage", typeName: "Footage", parentFolder: rootFolder};
   items.push(source);
+  const copyLayer = layer => {
+    const copy = Object.create(Object.getPrototypeOf(layer),Object.getOwnPropertyDescriptors(layer));
+    copy.id = nextId++;
+    return copy;
+  };
   const makeComp = (name, layers, parent = rootFolder) => {
     const comp = {id: nextId++, name, typeName: "Composition", parentFolder: parent,
       width: 1920, height: 1080, duration: 10, frameRate: 25, pixelAspect: 1, bgColor: [0,0,0],
@@ -3413,12 +3418,15 @@ function testAfterEffectsCompositionOperations() {
       get numLayers() { return layers.length; }, layer(i) { return layers[i-1]; },
       duplicate() {
         events.push(["duplicate", this.id]);
-        return makeComp(name + " 2", layers.map(layer => ({...layer, id: nextId++})), parent);
+        const result = makeComp(name + " 2", layers.map(copyLayer), parent);
+        if (this.mutateDuplicate) this.mutateDuplicate(result);
+        return result;
       },
       layers: {precompose(indices, newName, moveAllAttributes) {
         events.push(["precompose", Array.from(indices), moveAllAttributes]);
         const selected = Array.from(indices).map(i => layers[i-1]);
-        const result = makeComp(newName, selected.map(layer => ({...layer, id: nextId++})));
+        const result = makeComp(newName, selected.map(copyLayer));
+        if (comp.mutatePrecompose) comp.mutatePrecompose(result);
         for (const i of Array.from(indices).sort((a,b)=>b-a)) layers.splice(i-1,1);
         layers.splice(Math.min(...indices)-1,0,{id:nextId++,name:newName,locked:false,source:result});
         layers.forEach((layer,i)=> { layer.index=i+1; });
@@ -3517,6 +3525,88 @@ function testAfterEffectsCompositionOperations() {
   assert.deepEqual(events.find(e=>Array.isArray(e)&&e[0]==="precompose"),["precompose",[1,2],true]);
   assert.equal(comp.numLayers,2);
   assert.equal(comp.layer(2).id,303);
+  const unknownSource = (layer, mode) => {
+    Object.defineProperty(layer,"source",{configurable:true,
+      get(){if(mode==="throw") throw Error("native source read failed");return undefined;}});
+  };
+  const fresh = (layerSources=[source,source,source]) => makeComp("R2",layerSources.map((src,i)=>
+    ({id:900+i,name:"Layer "+i,typeName:"AVLayer",locked:false,source:src})));
+  const otherSource={id:51,name:"Other",typeName:"Footage",parentFolder:rootFolder};
+  items.push(otherSource);
+  const postBad = (target,method,args) => {
+    const before=events.length;
+    const result=run("comp",method,[target.id,...args]);
+    assert.ok(result.error,"must reject unconfirmed write receipt");
+    assert.match(result.error.message,/edits may remain; inspect before undoing or retrying/);
+    const writes=events.slice(before);
+    assert.equal(writes.length,3,"one native operation enclosed by one undo group");
+    assert.equal(writes[0][0],"begin");
+    assert.equal(writes[1][0],method);
+    assert.equal(writes[2],"end");
+  };
+  {
+    // The mocked native operation copies a raw camera/light or AV descriptor
+    // without consulting its getter; all preflight knowledge must come from JSX.
+    for(const mode of ["throw","undefined","null"]) {
+      const target=fresh();
+      if(mode==="null") target.layer(2).source=null;
+      else unknownSource(target.layer(2),mode);
+      bad("comp","duplicate",[target.id,opts],/source.*unavailable|source.*unknown/i);
+      bad("comp","precompose",[target.id,[900,902],"Pre",opts],/source.*unavailable|source.*unknown/i);
+    }
+    for(const mode of ["throw","undefined"]) {
+      const target=fresh();
+      target.mutateDuplicate=(child)=>unknownSource(child.layer(1),mode);
+      postBad(target,"duplicate",[opts]);
+    }
+    const noSource=makeComp("Native no-source",[
+      {id:910,name:"Camera",typeName:"CameraLayer",locked:false},
+      {id:911,name:"Light",typeName:"LightLayer",locked:false},
+      {id:912,name:"Text",typeName:"TextLayer",locked:false,source:null},
+      {id:913,name:"Shape",typeName:"ShapeLayer",locked:false,source:null}
+    ]);
+    assert.equal(run("comp","duplicate",[noSource.id,opts]).result.numLayers,4);
+    const mixed=makeComp("Camera after AV",[
+      {id:914,name:"Plate",typeName:"AVLayer",locked:false,source},
+      {id:915,name:"Native camera",typeName:"CameraLayer",locked:false}]);
+    unknownSource(mixed.layer(2),"throw");
+    assert.equal(run("comp","duplicate",[mixed.id,opts]).result.numLayers,2);
+    assert.equal(run("comp","precompose",[mixed.id,[914,915],"Mixed",opts]).result.composition.numLayers,2);
+
+    assert.equal(run("comp","precompose",[noSource.id,[913,910,912,911],"No source",opts]).result.composition.numLayers,4);
+  }
+  {
+    const good=fresh([source,otherSource,source]);
+    const moved=run("comp","precompose",[good.id,[902,900],"Same sources",opts]).result;
+    assert.equal(moved.composition.numLayers,2);
+    assert.deepEqual(events.filter(e=>Array.isArray(e)&&e[0]==="precompose").at(-1),["precompose",[1,3],true]);
+    for(const fault of ["wrong","throw","undefined","reordered"]) {
+      const target=fault==="reordered"?fresh([source,source,otherSource]):fresh([source,otherSource,source]);
+      target.mutatePrecompose=child=>{
+        if(fault==="wrong"){child.layer(1).source=otherSource;child.layer(2).source=otherSource;}
+        else if(fault==="reordered"){
+          const a=child.layer(1).source;child.layer(1).source=child.layer(2).source;child.layer(2).source=a;
+        } else unknownSource(child.layer(1),fault);
+      };
+      postBad(target,"precompose",[[902,900],"Child",opts]);
+    }
+    const replacementUnknown=fresh();
+    const createPrecomp=replacementUnknown.layers.precompose;
+    replacementUnknown.layers.precompose=function(...args){
+      const result=createPrecomp.apply(this,args);
+      let reads=0;
+      Object.defineProperty(replacementUnknown.layer(1),"source",{configurable:true,
+        get(){if(++reads===1)return result;throw Error("replacement source read failed");}});
+      return result;
+    };
+    postBad(replacementUnknown,"precompose",[[900,902],"Replacement",opts]);
+    const sourceLess=makeComp("Source-less",[
+      {id:920,name:"One",typeName:"TextLayer",locked:false,source:null},
+      {id:921,name:"Two",typeName:"ShapeLayer",locked:false,source:null}]);
+    sourceLess.mutatePrecompose=child=>{child.layer(1).typeName="ShapeLayer";};
+    postBad(sourceLess,"precompose",[[920,921],"Child",opts]);
+  }
+
 }
 
 function testAfterEffectsProjectEdits() {

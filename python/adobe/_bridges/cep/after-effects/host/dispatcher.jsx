@@ -716,10 +716,38 @@ function adobepyAfterEffectsA3LayerSnapshot(comp) {
     var layer = comp.layer(i), id = adobepyAfterEffectsRequireEditId(adobepySafeValue(layer, "id"), "layer");
     if (Object.prototype.hasOwnProperty.call(seen, String(id))) throw new Error("Duplicate After Effects layer ID");
     seen[String(id)] = true;
-    var source = adobepySafeValue(layer, "source");
-    layers.push({id: id, index: i, sourceId: source ? adobepyAfterEffectsRequireEditId(adobepySafeValue(source, "id"), "source") : null});
+    var kind = adobepyAfterEffectsLayerClassName(layer);
+    var noSource = kind === "CameraLayer" || kind === "LightLayer" || kind === "TextLayer" || kind === "ShapeLayer";
+    var source = undefined;
+    try { source = layer.source; } catch (error) {
+      if (!noSource) throw new Error("After Effects layer source unavailable for stable id: " + id);
+    }
+    if (noSource) {
+      // These native layer classes do not have a source AVItem. In particular,
+      // CameraLayer/LightLayer need not expose the AVLayer.source property.
+      // Their class and name are the limited identity evidence used here.
+      var name = adobepySafeValue(layer, "name");
+      if ((source !== null && typeof source !== "undefined") || typeof name !== "string") {
+        throw new Error("After Effects source-less layer identity unavailable for stable id: " + id);
+      }
+      layers.push({id: id, index: i, sourceId: null, sourceLessKind: kind, name: name});
+    } else {
+      // Unknown is not source-less. An AV layer with a missing or throwing
+      // source getter cannot support a verified copy or precomposition.
+      if (typeof source === "undefined" || source === null) {
+        throw new Error("After Effects layer source unavailable for stable id: " + id);
+      }
+      layers.push({id: id, index: i, sourceId: adobepyAfterEffectsRequireEditId(adobepySafeValue(source, "id"), "source")});
+    }
   }
   return layers;
+}
+
+// The native operation may assign a new layer ID; match the observable source
+// identity (or a known source-less class and name), never the old layer ID.
+function adobepyAfterEffectsA3SameLayerSource(a, b) {
+  return a.sourceId === b.sourceId && (a.sourceId !== null ||
+    (a.sourceLessKind === b.sourceLessKind && a.name === b.name));
 }
 
 function adobepyAfterEffectsDuplicateComp(compId, options) {
@@ -736,8 +764,9 @@ function adobepyAfterEffectsDuplicateComp(compId, options) {
     if (copied.length !== original.length || current.length !== original.length ||
         (typeof name !== "undefined" && duplicate.name !== name)) throw new Error("After Effects duplicate readback not confirmed");
     for (var i = 0; i < original.length; i += 1) {
-      if (String(current[i].id) !== String(original[i].id) || current[i].sourceId !== original[i].sourceId ||
-          copied[i].sourceId !== original[i].sourceId) throw new Error("After Effects duplicate source/layer readback not confirmed");
+      if (String(current[i].id) !== String(original[i].id) ||
+          !adobepyAfterEffectsA3SameLayerSource(current[i], original[i]) ||
+          !adobepyAfterEffectsA3SameLayerSource(copied[i], original[i])) throw new Error("After Effects duplicate source/layer readback not confirmed");
     }
     return adobepyAfterEffectsItem(duplicate, project);
   });
@@ -881,7 +910,7 @@ function adobepyAfterEffectsPrecompose(compId, layerIds, name, options) {
   if (!adobepyAfterEffectsEditBoolean(options, "moveAllAttributes", true)) throw new Error("After Effects moveAllAttributes must be true");
   if (!adobepyAfterEffectsIsArray(layerIds) || !layerIds.length) throw new Error("After Effects nonempty layerIds required");
   if (!comp.layers || typeof comp.layers.precompose !== "function") throw new Error("After Effects precompose unavailable");
-  var wanted = {}, indices = [], original = adobepyAfterEffectsA3LayerSnapshot(comp), remaining = [];
+  var wanted = {}, indices = [], original = adobepyAfterEffectsA3LayerSnapshot(comp), selected = [], remaining = [];
   for (var i = 0; i < layerIds.length; i += 1) {
     var id = String(adobepyAfterEffectsRequireEditId(layerIds[i], "layer"));
     if (Object.prototype.hasOwnProperty.call(wanted, id)) throw new Error("Duplicate After Effects layer ID in precompose");
@@ -893,6 +922,7 @@ function adobepyAfterEffectsPrecompose(compId, layerIds, name, options) {
     if (Object.prototype.hasOwnProperty.call(wanted, String(row.id))) {
       if (adobepySafeValue(comp.layer(row.index), "locked") !== false) throw new Error("After Effects locked or unknown-lock layer");
       indices.push(row.index);
+      selected.push(row);
     } else remaining.push(row);
   }
   if (indices.length !== layerIds.length) throw new Error("After Effects layer not found by stable ID in parent composition");
@@ -901,6 +931,15 @@ function adobepyAfterEffectsPrecompose(compId, layerIds, name, options) {
     var nested = adobepyAfterEffectsA3NewItem(project, comp.layers.precompose(indices, name, true), prior, "composition");
     if (nested.name !== name || adobepyAfterEffectsA3Count(nested, "numLayers") !== indices.length) {
       throw new Error("After Effects precomposition readback not confirmed");
+    }
+    // Verify the selected layers moved into the child in the original stack
+    // order. Count and a valid parent replacement alone do not prove this.
+    var moved = adobepyAfterEffectsA3LayerSnapshot(nested);
+    if (moved.length !== selected.length) throw new Error("After Effects precomposition child layer count readback not confirmed");
+    for (var m = 0; m < selected.length; m += 1) {
+      if (!adobepyAfterEffectsA3SameLayerSource(moved[m], selected[m])) {
+        throw new Error("After Effects precomposition child layer source readback not confirmed");
+      }
     }
     var parent = adobepyAfterEffectsA3Comp(project, compId), current = adobepyAfterEffectsA3LayerSnapshot(parent);
     if (current.length !== remaining.length + 1) throw new Error("After Effects parent layer count readback not confirmed");
@@ -912,13 +951,17 @@ function adobepyAfterEffectsPrecompose(compId, layerIds, name, options) {
         replacement = parent.layer(after.index);
       } else {
         if (rest >= remaining.length || String(after.id) !== String(remaining[rest].id) ||
-            after.sourceId !== remaining[rest].sourceId) throw new Error("After Effects unselected layers changed");
+            !adobepyAfterEffectsA3SameLayerSource(after, remaining[rest])) throw new Error("After Effects unselected layers changed");
         rest += 1;
       }
     }
     if (!replacement || rest !== remaining.length) throw new Error("After Effects replacement layer readback not confirmed");
+    var parentLayer = adobepyAfterEffectsLayer(replacement, parent);
+    if (!parentLayer || String(parentLayer.sourceId) !== String(nested.id)) {
+      throw new Error("After Effects replacement layer source readback not confirmed");
+    }
     return {composition: adobepyAfterEffectsItem(nested, project),
-      parentCompositionId: parent.id, parentLayer: adobepyAfterEffectsLayer(replacement, parent)};
+      parentCompositionId: parent.id, parentLayer: parentLayer};
   });
 }
 

@@ -652,8 +652,11 @@ if layers:
   and uses `moveAllAttributes=true` only; leave-attributes and unprecompose are
   not part of this API. Success returns the new composition, the parent
   composition ID, the replacement parent layer with its source ID, and
-  `undoGroupClosed=true`. Unselected parent layers are checked; no whole-render
-  equivalence is promised. Native layer IDs inside the new comp may differ.
+  `undoGroupClosed=true`. The moved child layers are checked in stack order
+  against their source item IDs (known source-less classes use class/name);
+  unselected parent layers are also checked. Missing/unknown AV source IDs
+  fail closed, and no whole-render equivalence is promised. Native layer IDs
+  inside the new comp may differ.
 
 The script-facing methods use the `project.createFolder` and `comp` namespaces.
 Python exposes `create_folder` / `createFolder`, `duplicate`,
