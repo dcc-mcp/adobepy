@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.25.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.24.0...adobepy-v0.25.0) (2027-01-02)
+
+
+### Features
+
+* **after-effects:** support property-path keyframes, 3D/separated dimensions, and removeKeyframes ([#191](https://github.com/dcc-mcp/adobepy/issues/191)) ([7931eeb](https://github.com/dcc-mcp/adobepy/commit/7931eeba3237623e915b69ca5a5e6456cf381369))
+
+
+### Bug Fixes
+
+* **after-effects:** keep CEP host dispatcher.jsx pure ASCII for $.evalFile ([#188](https://github.com/dcc-mcp/adobepy/issues/188)) ([db3b8fc](https://github.com/dcc-mcp/adobepy/commit/db3b8fc7ee8ed7167c951df4b905b8773b781cb7))
+
 ## [0.24.0](https://github.com/dcc-mcp/adobepy/compare/adobepy-v0.23.0...adobepy-v0.24.0) (2027-01-01)
 
 
