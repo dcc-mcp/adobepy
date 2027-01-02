@@ -368,6 +368,7 @@
       "adobepyDispatch.__adobepyAeKeyframesA2a === true",
       'typeof adobepyAfterEffectsRemoveKeyframes === "function"',
       "adobepyDispatch.__adobepyAeCompositionA3 === true",
+      "adobepyDispatch.__adobepyAeRendererUndoIsolation === true",
       'typeof adobepyAfterEffectsPrecompose === "function"'
     ],
     capabilities: {

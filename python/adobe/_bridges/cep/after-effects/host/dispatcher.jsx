@@ -301,6 +301,7 @@ function adobepyDispatch(payload) {
 }
 adobepyDispatch.__adobepyAeKeyframesA2a = true;
 adobepyDispatch.__adobepyAeCompositionA3 = true;
+adobepyDispatch.__adobepyAeRendererUndoIsolation = true;
 
 var ADOBEPY_MAX_ERROR_SOURCE_LENGTH = 256;
 
@@ -831,11 +832,24 @@ function adobepyAfterEffectsA3Equal(actual, wanted) {
   return actual === wanted;
 }
 
+// Exact equality decides whether a requested setting may be a write in a
+// renderer-changing transaction. Readback tolerance is not a no-write proof.
+function adobepyAfterEffectsA3SameSetting(actual, wanted) {
+  if (adobepyAfterEffectsIsArray(wanted)) {
+    if (!adobepyAfterEffectsIsArray(actual) || actual.length !== wanted.length) return false;
+    for (var i = 0; i < wanted.length; i += 1) {
+      if (!adobepyAfterEffectsA3SameSetting(actual[i], wanted[i])) return false;
+    }
+    return true;
+  }
+  return actual === wanted;
+}
+
 function adobepyAfterEffectsUpdateCompSettings(compId, settings, options) {
   var project = adobepyAfterEffectsA3Options(options, "|expectedProjectPath|undoName|");
   var comp = adobepyAfterEffectsA3Comp(project, compId);
   adobepyAfterEffectsEditFields(settings, "|name|width|height|duration|frameRate|pixelAspect|bgColor|workAreaStart|workAreaDuration|displayStartTime|motionBlur|shutterAngle|renderer|");
-  var plan = {}, size = 0, oldTiming = {}, timing = false;
+  var plan = {}, currentSettings = {}, size = 0, oldTiming = {}, timing = false;
   var numeric = {width:[1,30000,true],height:[1,30000,true],duration:[0,10800,false],
     frameRate:[1,99,false],pixelAspect:[0.01,100,false],workAreaStart:[0,10800,false],
     workAreaDuration:[0,10800,false],shutterAngle:[0,720,true]};
@@ -844,6 +858,7 @@ function adobepyAfterEffectsUpdateCompSettings(compId, settings, options) {
     var value = settings[key];
     var current = adobepySafeValue(comp, key);
     if (typeof current === "undefined" || current === null) throw new Error("After Effects setting unavailable: " + key);
+    currentSettings[key] = current;
     if (Object.prototype.hasOwnProperty.call(numeric, key)) {
       value = adobepyAfterEffectsA3Number(value, key, numeric[key][0], numeric[key][1], numeric[key][2]);
     } else if (key === "name") value = adobepyAfterEffectsA3Name(value);
@@ -869,6 +884,7 @@ function adobepyAfterEffectsUpdateCompSettings(compId, settings, options) {
     for (var t = 0; t < timeKeys.length; t += 1) {
       var timeKey = timeKeys[t];
       oldTiming[timeKey] = adobepyAfterEffectsA3Number(adobepySafeValue(comp, timeKey), timeKey, 0, 10800, false);
+      currentSettings[timeKey] = oldTiming[timeKey];
       if (!Object.prototype.hasOwnProperty.call(plan, timeKey)) plan[timeKey] = oldTiming[timeKey];
     }
     if (plan.workAreaStart + plan.workAreaDuration > plan.duration + 0.000001) {
@@ -878,20 +894,42 @@ function adobepyAfterEffectsUpdateCompSettings(compId, settings, options) {
       throw new Error("Current After Effects work area unavailable or inconsistent");
     }
   }
-  return adobepyAfterEffectsA3Undo(options, function () {
-    var ordinary = ["name","width","height","pixelAspect","bgColor","motionBlur","shutterAngle","renderer","frameRate","displayStartTime"];
-    for (var j = 0; j < ordinary.length; j += 1) {
-      var field = ordinary[j];
-      if (Object.prototype.hasOwnProperty.call(plan, field) && !adobepyAfterEffectsA3Equal(comp[field], plan[field])) comp[field] = plan[field];
+  // AE 25.6.4 can fail its native Undo when a renderer change shares an
+  // Undo group with other composition mutations. The native single-renderer
+  // and separate ordinary-setting groups are safe in the witnessed case.
+  // Preflight the entire final plan, including coupled timing defaults.
+  var rendererChanges = Object.prototype.hasOwnProperty.call(plan, "renderer") &&
+    !adobepyAfterEffectsA3SameSetting(currentSettings.renderer, plan.renderer);
+  if (rendererChanges) {
+    for (var setting in plan) {
+      if (Object.prototype.hasOwnProperty.call(plan, setting) && setting !== "renderer" &&
+          !adobepyAfterEffectsA3SameSetting(currentSettings[setting], plan[setting])) {
+        throw new Error("Invalid After Effects setting combination: changing renderer requires a separate updateSettings call from other setting changes");
+      }
     }
-    if (timing) {
-      if (plan.duration > comp.duration) comp.duration = plan.duration;
-      // Move start earlier first; when moving it later, shorten the duration
-      // first if necessary. Both orders keep the intermediate range valid.
-      if (plan.workAreaStart > comp.workAreaStart && comp.workAreaDuration > plan.workAreaDuration) comp.workAreaDuration = plan.workAreaDuration;
-      if (!adobepyAfterEffectsA3Equal(comp.workAreaStart, plan.workAreaStart)) comp.workAreaStart = plan.workAreaStart;
-      if (!adobepyAfterEffectsA3Equal(comp.workAreaDuration, plan.workAreaDuration)) comp.workAreaDuration = plan.workAreaDuration;
-      if (!adobepyAfterEffectsA3Equal(comp.duration, plan.duration)) comp.duration = plan.duration;
+  }
+  return adobepyAfterEffectsA3Undo(options, function () {
+    if (rendererChanges) {
+      // Never write non-renderer fields in this group, even if the renderer
+      // setter has a native side effect. The planned fields must still read back.
+      comp.renderer = plan.renderer;
+    } else {
+      // A same-valued renderer request must never invoke its setter in an
+      // ordinary-settings group, even if a native setter has a side effect.
+      var ordinary = ["name","width","height","pixelAspect","bgColor","motionBlur","shutterAngle","frameRate","displayStartTime"];
+      for (var j = 0; j < ordinary.length; j += 1) {
+        var field = ordinary[j];
+        if (Object.prototype.hasOwnProperty.call(plan, field) && !adobepyAfterEffectsA3Equal(comp[field], plan[field])) comp[field] = plan[field];
+      }
+      if (timing) {
+        if (plan.duration > comp.duration) comp.duration = plan.duration;
+        // Move start earlier first; when moving it later, shorten the duration
+        // first if necessary. Both orders keep the intermediate range valid.
+        if (plan.workAreaStart > comp.workAreaStart && comp.workAreaDuration > plan.workAreaDuration) comp.workAreaDuration = plan.workAreaDuration;
+        if (!adobepyAfterEffectsA3Equal(comp.workAreaStart, plan.workAreaStart)) comp.workAreaStart = plan.workAreaStart;
+        if (!adobepyAfterEffectsA3Equal(comp.workAreaDuration, plan.workAreaDuration)) comp.workAreaDuration = plan.workAreaDuration;
+        if (!adobepyAfterEffectsA3Equal(comp.duration, plan.duration)) comp.duration = plan.duration;
+      }
     }
     var updated = adobepyAfterEffectsA3Comp(project, compId);
     for (var k in plan) {

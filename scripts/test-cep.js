@@ -3468,13 +3468,78 @@ function testAfterEffectsCompositionOperations() {
   assert.equal(duplicated.numLayers,3);
   assert.equal(duplicated.undoGroupClosed,true);
   bad("comp","duplicate",["Parent",opts],/stable/);
+  // AE 25.6.4 real native Undo fails for a renderer transition grouped with
+  // other settings (both its original position and renderer-last). Two calls
+  // are safe, so this must be rejected before any native setter or Undo group.
+  const tracked = makeComp("Tracked renderer transaction", []);
+  const settingKeys = ["name","width","height","duration","frameRate","pixelAspect","bgColor",
+    "workAreaStart","workAreaDuration","displayStartTime","motionBlur","shutterAngle","renderer"];
+  const native = {};
+  for (const key of settingKeys) {
+    native[key] = tracked[key];
+    Object.defineProperty(tracked,key,{configurable:true,enumerable:true,get(){return native[key];},
+      set(value){events.push(["set",key,value]);native[key]=value;}});
+  }
+  const settingBefore = () => JSON.stringify(native);
+  const rejectMixed = (value) => {
+    const original = settingBefore();
+    const before = events.length;
+    const out = run("comp","updateSettings",[tracked.id,value,opts]);
+    assert.ok(out.error,"mixed renderer must be rejected");
+    assert.equal(out.error.code,-32004);
+    assert.match(out.error.message,/Invalid.*renderer.*separate/i);
+    assert.equal(events.length,before,"mixed renderer must not call setter or Undo");
+    assert.equal(settingBefore(),original,"mixed renderer must not mutate");
+  };
+  rejectMixed({renderer:"advanced3d",width:1280});
+  rejectMixed({renderer:"advanced3d",duration:8,workAreaStart:1,workAreaDuration:6});
+  rejectMixed({renderer:"advanced3d",frameRate:25.0000001}); // no readback-tolerance shortcut
+  rejectMixed({renderer:"advanced3d",bgColor:[0,0,0.0000001]});
+  rejectMixed({renderer:"advanced3d",workAreaDuration:9.9999999});
+  const trackedRun = (value, expectedSetters) => {
+    const before=events.length;
+    const out=run("comp","updateSettings",[tracked.id,value,opts]);
+    assert.equal(out.error,undefined);
+    assert.equal(out.result.undoGroupClosed,true);
+    const recorded=events.slice(before);
+    assert.deepEqual(recorded.map(x=>Array.isArray(x)?x[0]==="set"?x[1]:x[0]:x),["begin",...expectedSetters,"end"]);
+    return out.result;
+  };
+  // Same-valued renderer is not a mutation, nor are same-valued other fields.
+  trackedRun({renderer:"classic3d",width:1280},["width"]);
+  trackedRun({renderer:"advanced3d",width:1280,duration:10,workAreaStart:0,
+    workAreaDuration:10,bgColor:[0,0,0]},["renderer"]);
+  trackedRun({renderer:"advanced3d",width:1280,workAreaDuration:10},[]);
+  // If native renderer changes another requested no-op field as a side effect,
+  // do not write it back inside the renderer Undo group. Report unknown instead.
+  Object.defineProperty(tracked,"renderer",{configurable:true,enumerable:true,get(){return native.renderer;},
+    set(value){events.push(["set","renderer",value]);native.renderer=value;native.width=640;}});
+  const effectStart=events.length;
+  const sideEffect=run("comp","updateSettings",[tracked.id,{renderer:"classic3d",width:1280},opts]);
+  assert.match(sideEffect.error.message,/edit outcome unconfirmed/);
+  assert.deepEqual(events.slice(effectStart).map(x=>Array.isArray(x)?x[0]==="set"?x[1]:x[0]:x),["begin","renderer","end"]);
+  // Conversely, never set a requested renderer that matched at preflight if
+  // an ordinary native property setter changes it unexpectedly.
+  Object.defineProperty(tracked,"width",{configurable:true,enumerable:true,get(){return native.width;},
+    set(value){events.push(["set","width",value]);native.width=value;native.renderer="ADBE Calder";}});
+  const ordinaryEffectStart=events.length;
+  const ordinarySideEffect=run("comp","updateSettings",[tracked.id,{renderer:"classic3d",width:960},opts]);
+  assert.match(ordinarySideEffect.error.message,/edit outcome unconfirmed/);
+  assert.deepEqual(events.slice(ordinaryEffectStart).map(x=>Array.isArray(x)?x[0]==="set"?x[1]:x[0]:x),["begin","width","end"]);
+
+
+  // Perform the previously mixed call in two independent native Undo groups.
+  bad("comp","updateSettings",[comp.id,{width:1280,height:720,duration:8,
+    workAreaStart:1,workAreaDuration:6,frameRate:24,motionBlur:true,renderer:"advanced3d"},opts],/renderer.*separate/i);
   const updated = run("comp","updateSettings",[comp.id,{width:1280,height:720,duration:8,
-    workAreaStart:1,workAreaDuration:6,frameRate:24,motionBlur:true,renderer:"advanced3d"},opts]).result;
+    workAreaStart:1,workAreaDuration:6,frameRate:24,motionBlur:true},opts]).result;
+  assert.equal(updated.renderer,"ADBE Advanced 3d");
+  const updatedRenderer=run("comp","updateSettings",[comp.id,{renderer:"advanced3d"},opts]).result;
   assert.equal(updated.width,1280);
   assert.equal(updated.duration,8);
   assert.equal(updated.workAreaDuration,6);
   assert.equal(updated.motionBlur,true);
-  assert.equal(updated.renderer,"ADBE Calder");
+  assert.equal(updatedRenderer.renderer,"ADBE Calder");
   assert.deepEqual(updated.renderers,["ADBE Advanced 3d","ADBE Calder","ADBE Ernst"]);
   assert.deepEqual(updated.bgColor,[0,0,0]);
 
@@ -4471,7 +4536,7 @@ async function testAfterEffectsPropertyPathKeyframes() {
 
   // R3 regressions (5 blocking groups: P1-02, P2-05, P2-07, P2-09/P2-10).
   // P1-02: stale adobepyAfterEffectsRemoveKeyframes left behind while adobepyDispatch is replaced by old dispatcher.
-  for (const mode of ["init_overwrite", "post_hello_overwrite", "a3_init_stale", "a3_post_hello_stale"]) {
+  for (const mode of ["init_overwrite", "post_hello_overwrite", "a3_init_stale", "a3_post_hello_stale", "renderer_init_stale", "renderer_post_hello_stale"]) {
     const sentMsgs = [];
     const evalCtx = {
       console: { log() {}, error() {} },
@@ -4491,6 +4556,9 @@ async function testAfterEffectsPropertyPathKeyframes() {
     const postHelloOldDispatch = evalCtx.adobepyDispatch;
     const a2aDispatch = function (raw) { return postHelloOldDispatch(raw); };
     a2aDispatch.__adobepyAeKeyframesA2a = true;
+    const unsafeA3Dispatch = function(raw) { return postHelloOldDispatch(raw); };
+    unsafeA3Dispatch.__adobepyAeKeyframesA2a = true;
+    unsafeA3Dispatch.__adobepyAeCompositionA3 = true;
     const panelCtx = {
       console: { log() {}, error() {} },
       setTimeout(fn) { fn(); return 1; },
@@ -4513,10 +4581,13 @@ async function testAfterEffectsPropertyPathKeyframes() {
               evalCtx.adobepyDispatch = postHelloOldDispatch;
             } else if (script.includes("dispatcher.jsx") && mode === "a3_init_stale") {
               evalCtx.adobepyDispatch = a2aDispatch;
-            } else if (script.includes("dispatcher.jsx") && (mode === "post_hello_overwrite" || mode === "a3_post_hello_stale")) {
+            } else if (script.includes("dispatcher.jsx") && mode === "renderer_init_stale") {
+              evalCtx.adobepyDispatch = unsafeA3Dispatch;
+            } else if (script.includes("dispatcher.jsx") && (mode === "post_hello_overwrite" || mode === "a3_post_hello_stale" || mode === "renderer_post_hello_stale")) {
               const r2Fn = function () { return "{}"; };
               r2Fn.__adobepyAeKeyframesA2a = true;
               r2Fn.__adobepyAeCompositionA3 = true;
+              r2Fn.__adobepyAeRendererUndoIsolation = true;
               evalCtx.adobepyDispatch = r2Fn;
             }
             cb("true");
@@ -4538,13 +4609,14 @@ async function testAfterEffectsPropertyPathKeyframes() {
     runCepPanel(bundle, panelCtx);
     await waitForMicrotasks();
     await waitForMicrotasks();
-    if (mode === "init_overwrite" || mode === "a3_init_stale") {
+    if (mode === "init_overwrite" || mode === "a3_init_stale" || mode === "renderer_init_stale") {
       assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), false, "init_overwrite must not send hello");
       assert.strictEqual(evalCtx.__r3OldWriteCount, 0);
     } else {
       assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), true, "post_hello_overwrite must greet when R2 active");
       // Replace adobepyDispatch with old dispatcher AFTER hello.
-      evalCtx.adobepyDispatch = mode === "a3_post_hello_stale" ? a2aDispatch : postHelloOldDispatch;
+      evalCtx.adobepyDispatch = mode === "renderer_post_hello_stale" ? unsafeA3Dispatch :
+        mode === "a3_post_hello_stale" ? a2aDispatch : postHelloOldDispatch;
       sentMsgs.length = 0;
       panelCtx.__ws.onmessage({
         data: JSON.stringify({

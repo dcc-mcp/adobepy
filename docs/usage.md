@@ -646,6 +646,15 @@ if layers:
   only a recognized match-name family present in the native `comp.renderers`
   list. Unavailable/ambiguous renderer families are rejected before editing.
   The fresh composition exposes the raw renderer match name and list.
+  A renderer transition must be a separate `update_settings` call from other
+  setting changes: After Effects can fail native Undo for a combined renderer
+  and settings edit, even when both setters succeed. A mixed actual change is
+  rejected before any write or undo group (host-script error); the caller can
+  update the other settings, inspect the returned composition, and then call
+  `update_settings({"renderer": "advanced3d"}, expected_project_path=...)`.
+  Each call has its own native undo group. Same-valued requested fields are
+  allowed as no-ops; a renderer transition never writes the other fields in
+  that group, and the host still verifies the full requested result.
 - `comp.precompose` accepts nonempty distinct native layer IDs, not cached
   indices or names. All selected layers must be unlocked and belong to the
   target composition. It resolves current 1-based indices during the host call

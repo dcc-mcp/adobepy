@@ -2,7 +2,7 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
-from adobe.core.errors import CapabilityError, MethodNotFoundError
+from adobe.core.errors import CapabilityError, HostScriptError, MethodNotFoundError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
@@ -3559,6 +3559,7 @@ class FacadeTests(unittest.TestCase):
             methods = ["duplicate", "updateSettings", "precompose"]
             response = None
             override = False
+            renderer_rejection = False
             path = "C:/test.aep"
 
             def capabilities(self):
@@ -3573,6 +3574,8 @@ class FacadeTests(unittest.TestCase):
                     return {"path": self.path}
                 if method == "getCompositions":
                     return [{"id": 23, "name": "Parent", "itemType": "composition", "numLayers": 2}]
+                if self.renderer_rejection and method == "updateSettings":
+                    raise HostScriptError("Invalid After Effects setting combination: changing renderer requires a separate updateSettings call from other setting changes")
                 if self.override:
                     return self.response
                 if method == "createFolder":
@@ -3608,6 +3611,15 @@ class FacadeTests(unittest.TestCase):
         self.assertEqual(client.calls[-1], call)
         self.assertEqual(updated.pixelAspect, 1)
         self.assertIs(updated.motionBlur, True)
+        # Host-side current-state preflight is authoritative. Preserve the typed
+        # rejection and never auto-retry/split a public RPC; the caller chooses.
+        client.renderer_rejection = True
+        before = len(client.calls)
+        with self.assertRaisesRegex(HostScriptError, "renderer.*separate"):
+            comp.update_settings({"renderer": "advanced3d", "width": 1280}, expected_project_path=client.path)
+        self.assertEqual(len(client.calls), before + 1)
+        self.assertEqual(client.calls[-1]["args"][1], {"renderer": "advanced3d", "width": 1280})
+        client.renderer_rejection = False
         client.override = True
         for available, native, requested, succeeds in (
             (["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"], "ADBE Advanced 3d", "classic3d", True),

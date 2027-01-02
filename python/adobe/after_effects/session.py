@@ -803,7 +803,7 @@ class CompositionProxy:
         self, settings: dict[str, Any], *, expected_project_path: str,
         undo_name: str = "Update composition settings", timeout_ms: int | None = None,
     ) -> "CompositionProxy":
-        """Update allowlisted native settings; returns the verified fresh composition."""
+        """Update allowlisted settings; change the renderer in a separate call from other edits."""
         target = _a3_id(self.id)
         options = _a3_options(expected_project_path, undo_name)
         settings = _a3_settings(settings)
