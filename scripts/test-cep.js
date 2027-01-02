@@ -150,6 +150,7 @@ async function main() {
   await testAfterEffectsPropertyPathKeyframes();
   testAfterEffectsFontsAndTextStyles();
   testAfterEffectsProjectEdits();
+  testAfterEffectsCompositionOperations();
   console.log("CEP bridge protocol test passed");
 }
 
@@ -3385,6 +3386,294 @@ function testAfterEffectsFontsAndTextStyles() {
   }
 }
 
+
+function testAfterEffectsCompositionOperations() {
+  const events = [];
+  function File(filePath) { this.fsName = String(filePath); }
+  const rootFolder = {id: 100, typeName: "Folder", name: "Root"};
+  const folder = {id: 21, typeName: "Folder", name: "Assets", parentFolder: rootFolder};
+  const items = [folder];
+  let nextId = 200;
+  function addFolder(parent, name) {
+    events.push(["folder", parent.id, name]);
+    const item = {id: nextId++, typeName: "Folder", name, parentFolder: parent, numItems: 0};
+    item.items = {addFolder: (childName) => addFolder(item, childName)};
+    items.push(item);
+    return item;
+  }
+  rootFolder.items = {addFolder: (name) => addFolder(rootFolder, name)};
+  folder.items = {addFolder: (name) => addFolder(folder, name)};
+  const source = {id: 50, name: "Footage", typeName: "Footage", parentFolder: rootFolder};
+  items.push(source);
+  const copyLayer = layer => {
+    const copy = Object.create(Object.getPrototypeOf(layer),Object.getOwnPropertyDescriptors(layer));
+    copy.id = nextId++;
+    return copy;
+  };
+  const makeComp = (name, layers, parent = rootFolder) => {
+    const comp = {id: nextId++, name, typeName: "Composition", parentFolder: parent,
+      width: 1920, height: 1080, duration: 10, frameRate: 25, pixelAspect: 1, bgColor: [0,0,0],
+      workAreaStart: 0, workAreaDuration: 10, displayStartTime: 0, motionBlur: false, shutterAngle: 180,
+      renderer: "ADBE Advanced 3d", renderers: ["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"],
+      get numLayers() { return layers.length; }, layer(i) { return layers[i-1]; },
+      duplicate() {
+        events.push(["duplicate", this.id]);
+        const result = makeComp(name + " 2", layers.map(copyLayer), parent);
+        if (this.mutateDuplicate) this.mutateDuplicate(result);
+        return result;
+      },
+      layers: {precompose(indices, newName, moveAllAttributes) {
+        events.push(["precompose", Array.from(indices), moveAllAttributes]);
+        const selected = Array.from(indices).map(i => layers[i-1]);
+        const result = makeComp(newName, selected.map(copyLayer));
+        if (comp.mutatePrecompose) comp.mutatePrecompose(result);
+        for (const i of Array.from(indices).sort((a,b)=>b-a)) layers.splice(i-1,1);
+        layers.splice(Math.min(...indices)-1,0,{id:nextId++,name:newName,locked:false,source:result});
+        layers.forEach((layer,i)=> { layer.index=i+1; });
+        return result;
+      }}
+    };
+    layers.forEach((layer,i) => { layer.index=i+1; });
+    items.push(comp);
+    return comp;
+  };
+  const comp = makeComp("Parent", [{id: 301, name:"Same", locked:false, source},
+    {id:302,name:"Same",locked:false,source},{id:303,name:"Keep",locked:false,source}]);
+  const project = {file:new File("C:/test.aep"), rootFolder, items: rootFolder.items,
+    get numItems(){return items.length;}, item(i){return items[i-1];}};
+  const context = loadDispatcher(afterEffectsDispatcherPath,
+    {File, app:{version:"25.6",project,beginUndoGroup(name){events.push(["begin",name]);},endUndoGroup(){events.push("end");}}});
+  const opts = {expectedProjectPath:"C:/test.aep",undoName:"A3"};
+  const run = (ns, method, args) => dispatch(context, "a3", ns, method, args);
+  const bad = (ns, method, args, pattern) => {
+    const before = events.length;
+    const result = run(ns,method,args);
+    assert.ok(result.error, "expected rejection");
+    assert.match(result.error.message, pattern);
+    assert.equal(events.length,before,"preflight must not open undo or mutate");
+  };
+  bad("project","createFolder",[{...opts,name:"Test",expectedProjectPath:"C:/wrong.aep"}],/path mismatch/);
+  bad("project","createFolder",[{...opts,name:"",parentFolderId:21}],/name/);
+  bad("project","createFolder",[{...opts,name:"Test",parentFolderId:50}],/folder/i);
+  const created = run("project","createFolder",[{...opts,name:"Nested",parentFolderId:21}]).result;
+  assert.equal(created.itemType,"folder");
+  assert.equal(created.parentFolderId,21);
+  assert.equal(created.undoGroupClosed,true);
+  const deeper = run("project","createFolder",[{...opts,name:"Deeper",parentFolderId:created.id}]).result;
+  assert.equal(deeper.parentFolderId,created.id);
+
+  const duplicated = run("comp","duplicate",[comp.id,{...opts,newName:"Copy"}]).result;
+  assert.notEqual(duplicated.id,comp.id);
+  assert.equal(duplicated.name,"Copy");
+  assert.equal(duplicated.numLayers,3);
+  assert.equal(duplicated.undoGroupClosed,true);
+  bad("comp","duplicate",["Parent",opts],/stable/);
+  // AE 25.6.4 real native Undo fails for a renderer transition grouped with
+  // other settings (both its original position and renderer-last). Two calls
+  // are safe, so this must be rejected before any native setter or Undo group.
+  const tracked = makeComp("Tracked renderer transaction", []);
+  const settingKeys = ["name","width","height","duration","frameRate","pixelAspect","bgColor",
+    "workAreaStart","workAreaDuration","displayStartTime","motionBlur","shutterAngle","renderer"];
+  const native = {};
+  for (const key of settingKeys) {
+    native[key] = tracked[key];
+    Object.defineProperty(tracked,key,{configurable:true,enumerable:true,get(){return native[key];},
+      set(value){events.push(["set",key,value]);native[key]=value;}});
+  }
+  const settingBefore = () => JSON.stringify(native);
+  const rejectMixed = (value) => {
+    const original = settingBefore();
+    const before = events.length;
+    const out = run("comp","updateSettings",[tracked.id,value,opts]);
+    assert.ok(out.error,"mixed renderer must be rejected");
+    assert.equal(out.error.code,-32004);
+    assert.match(out.error.message,/Invalid.*renderer.*separate/i);
+    assert.equal(events.length,before,"mixed renderer must not call setter or Undo");
+    assert.equal(settingBefore(),original,"mixed renderer must not mutate");
+  };
+  rejectMixed({renderer:"advanced3d",width:1280});
+  rejectMixed({renderer:"advanced3d",duration:8,workAreaStart:1,workAreaDuration:6});
+  rejectMixed({renderer:"advanced3d",frameRate:25.0000001}); // no readback-tolerance shortcut
+  rejectMixed({renderer:"advanced3d",bgColor:[0,0,0.0000001]});
+  rejectMixed({renderer:"advanced3d",workAreaDuration:9.9999999});
+  const trackedRun = (value, expectedSetters) => {
+    const before=events.length;
+    const out=run("comp","updateSettings",[tracked.id,value,opts]);
+    assert.equal(out.error,undefined);
+    assert.equal(out.result.undoGroupClosed,true);
+    const recorded=events.slice(before);
+    assert.deepEqual(recorded.map(x=>Array.isArray(x)?x[0]==="set"?x[1]:x[0]:x),["begin",...expectedSetters,"end"]);
+    return out.result;
+  };
+  // Same-valued renderer is not a mutation, nor are same-valued other fields.
+  trackedRun({renderer:"classic3d",width:1280},["width"]);
+  trackedRun({renderer:"advanced3d",width:1280,duration:10,workAreaStart:0,
+    workAreaDuration:10,bgColor:[0,0,0]},["renderer"]);
+  trackedRun({renderer:"advanced3d",width:1280,workAreaDuration:10},[]);
+  // If native renderer changes another requested no-op field as a side effect,
+  // do not write it back inside the renderer Undo group. Report unknown instead.
+  Object.defineProperty(tracked,"renderer",{configurable:true,enumerable:true,get(){return native.renderer;},
+    set(value){events.push(["set","renderer",value]);native.renderer=value;native.width=640;}});
+  const effectStart=events.length;
+  const sideEffect=run("comp","updateSettings",[tracked.id,{renderer:"classic3d",width:1280},opts]);
+  assert.match(sideEffect.error.message,/edit outcome unconfirmed/);
+  assert.deepEqual(events.slice(effectStart).map(x=>Array.isArray(x)?x[0]==="set"?x[1]:x[0]:x),["begin","renderer","end"]);
+  // Conversely, never set a requested renderer that matched at preflight if
+  // an ordinary native property setter changes it unexpectedly.
+  Object.defineProperty(tracked,"width",{configurable:true,enumerable:true,get(){return native.width;},
+    set(value){events.push(["set","width",value]);native.width=value;native.renderer="ADBE Calder";}});
+  const ordinaryEffectStart=events.length;
+  const ordinarySideEffect=run("comp","updateSettings",[tracked.id,{renderer:"classic3d",width:960},opts]);
+  assert.match(ordinarySideEffect.error.message,/edit outcome unconfirmed/);
+  assert.deepEqual(events.slice(ordinaryEffectStart).map(x=>Array.isArray(x)?x[0]==="set"?x[1]:x[0]:x),["begin","width","end"]);
+
+
+  // Perform the previously mixed call in two independent native Undo groups.
+  bad("comp","updateSettings",[comp.id,{width:1280,height:720,duration:8,
+    workAreaStart:1,workAreaDuration:6,frameRate:24,motionBlur:true,renderer:"advanced3d"},opts],/renderer.*separate/i);
+  const updated = run("comp","updateSettings",[comp.id,{width:1280,height:720,duration:8,
+    workAreaStart:1,workAreaDuration:6,frameRate:24,motionBlur:true},opts]).result;
+  assert.equal(updated.renderer,"ADBE Advanced 3d");
+  const updatedRenderer=run("comp","updateSettings",[comp.id,{renderer:"advanced3d"},opts]).result;
+  assert.equal(updated.width,1280);
+  assert.equal(updated.duration,8);
+  assert.equal(updated.workAreaDuration,6);
+  assert.equal(updated.motionBlur,true);
+  assert.equal(updatedRenderer.renderer,"ADBE Calder");
+  assert.deepEqual(updated.renderers,["ADBE Advanced 3d","ADBE Calder","ADBE Ernst"]);
+  assert.deepEqual(updated.bgColor,[0,0,0]);
+
+  const all = run("comp","updateSettings",[comp.id,{name:"Renamed",pixelAspect:2,bgColor:[0.1,0.5,0.9],
+    displayStartTime:-5,shutterAngle:360},opts]).result;
+  assert.equal(all.name,"Renamed");
+  assert.equal(all.pixelAspect,2);
+  assert.deepEqual(all.bgColor,[0.1,0.5,0.9]);
+  assert.equal(all.displayStartTime,-5);
+  assert.equal(all.shutterAngle,360);
+  context.app.version="16.1";
+  bad("comp","updateSettings",[comp.id,{displayStartTime:-2},opts],/displayStartTime/);
+  context.app.version="25.6";
+
+  for (const invalid of [{width:0},{width:true},{width:1.5},{height:30001},{frameRate:100},{renderer:"bogus"},{duration:5},{motionBlur:null},{pixelAspect:0},{bgColor:[0,0]},{shutterAngle:721},
+    {workAreaStart:4,workAreaDuration:6},{unknown:1}]) {
+    bad("comp","updateSettings",[comp.id,invalid,opts],/setting|field|duration|renderer|width|frameRate|workArea|motionBlur/i);
+  }
+  const previous = comp.renderers;
+  comp.renderers = ["ADBE Classic 3d","ADBE Advanced 3d","ADBE Cinema 4d"];
+  assert.equal(run("comp","updateSettings",[comp.id,{renderer:"classic3d"},opts]).result.renderer,"ADBE Classic 3d");
+  assert.equal(run("comp","updateSettings",[comp.id,{renderer:"advanced3d"},opts]).result.renderer,"ADBE Advanced 3d");
+  comp.renderers = ["ADBE Classic 3d","ADBE Calder","ADBE Advanced 3d"];
+  bad("comp","updateSettings",[comp.id,{renderer:"classic3d"},opts],/ambiguous/i);
+  comp.renderers = ["ADBE Advanced 3d"];
+  bad("comp","updateSettings",[comp.id,{renderer:"classic3d"},opts],/ambiguous/i);
+  comp.renderers = previous;
+  const rootCreated = run("project","createFolder",[{...opts,name:"Root child"}]).result;
+  assert.equal(rootCreated.parentFolderId,100);
+  Object.defineProperty(comp,"height",{get(){return 720;},set(){throw Error("native height failure");},configurable:true});
+  const incomplete = run("comp","updateSettings",[comp.id,{width:640,height:480},opts]);
+  assert.match(incomplete.error.message,/edits may remain; inspect before undoing or retrying/);
+  assert.equal(comp.width,640);
+  assert.equal(events.at(-1),"end");
+  bad("comp","precompose",[comp.id,[301,301],"Pre",opts],/duplicate/i);
+  bad("comp","precompose",[comp.id,[1],"Pre",opts],/layer/i);
+  bad("comp","precompose",[comp.id,[301],"Pre",{...opts,moveAllAttributes:false}],/moveAllAttributes/i);
+  comp.layer(2).locked=true;
+  bad("comp","precompose",[comp.id,[301,302],"Pre",opts],/locked/i);
+  comp.layer(2).locked=undefined;
+  bad("comp","precompose",[comp.id,[301,302],"Pre",opts],/locked/i);
+  comp.layer(2).locked=false;
+  const pre = run("comp","precompose",[comp.id,[302,301],"Pre",opts]).result;
+  assert.equal(pre.composition.name,"Pre");
+  assert.equal(pre.parentLayer.sourceId,pre.composition.id);
+  assert.equal(pre.parentCompositionId,comp.id);
+  assert.equal(pre.undoGroupClosed,true);
+  assert.deepEqual(events.find(e=>Array.isArray(e)&&e[0]==="precompose"),["precompose",[1,2],true]);
+  assert.equal(comp.numLayers,2);
+  assert.equal(comp.layer(2).id,303);
+  const unknownSource = (layer, mode) => {
+    Object.defineProperty(layer,"source",{configurable:true,
+      get(){if(mode==="throw") throw Error("native source read failed");return undefined;}});
+  };
+  const fresh = (layerSources=[source,source,source]) => makeComp("R2",layerSources.map((src,i)=>
+    ({id:900+i,name:"Layer "+i,typeName:"AVLayer",locked:false,source:src})));
+  const otherSource={id:51,name:"Other",typeName:"Footage",parentFolder:rootFolder};
+  items.push(otherSource);
+  const postBad = (target,method,args) => {
+    const before=events.length;
+    const result=run("comp",method,[target.id,...args]);
+    assert.ok(result.error,"must reject unconfirmed write receipt");
+    assert.match(result.error.message,/edits may remain; inspect before undoing or retrying/);
+    const writes=events.slice(before);
+    assert.equal(writes.length,3,"one native operation enclosed by one undo group");
+    assert.equal(writes[0][0],"begin");
+    assert.equal(writes[1][0],method);
+    assert.equal(writes[2],"end");
+  };
+  {
+    // The mocked native operation copies a raw camera/light or AV descriptor
+    // without consulting its getter; all preflight knowledge must come from JSX.
+    for(const mode of ["throw","undefined","null"]) {
+      const target=fresh();
+      if(mode==="null") target.layer(2).source=null;
+      else unknownSource(target.layer(2),mode);
+      bad("comp","duplicate",[target.id,opts],/source.*unavailable|source.*unknown/i);
+      bad("comp","precompose",[target.id,[900,902],"Pre",opts],/source.*unavailable|source.*unknown/i);
+    }
+    for(const mode of ["throw","undefined"]) {
+      const target=fresh();
+      target.mutateDuplicate=(child)=>unknownSource(child.layer(1),mode);
+      postBad(target,"duplicate",[opts]);
+    }
+    const noSource=makeComp("Native no-source",[
+      {id:910,name:"Camera",typeName:"CameraLayer",locked:false},
+      {id:911,name:"Light",typeName:"LightLayer",locked:false},
+      {id:912,name:"Text",typeName:"TextLayer",locked:false,source:null},
+      {id:913,name:"Shape",typeName:"ShapeLayer",locked:false,source:null}
+    ]);
+    assert.equal(run("comp","duplicate",[noSource.id,opts]).result.numLayers,4);
+    const mixed=makeComp("Camera after AV",[
+      {id:914,name:"Plate",typeName:"AVLayer",locked:false,source},
+      {id:915,name:"Native camera",typeName:"CameraLayer",locked:false}]);
+    unknownSource(mixed.layer(2),"throw");
+    assert.equal(run("comp","duplicate",[mixed.id,opts]).result.numLayers,2);
+    assert.equal(run("comp","precompose",[mixed.id,[914,915],"Mixed",opts]).result.composition.numLayers,2);
+
+    assert.equal(run("comp","precompose",[noSource.id,[913,910,912,911],"No source",opts]).result.composition.numLayers,4);
+  }
+  {
+    const good=fresh([source,otherSource,source]);
+    const moved=run("comp","precompose",[good.id,[902,900],"Same sources",opts]).result;
+    assert.equal(moved.composition.numLayers,2);
+    assert.deepEqual(events.filter(e=>Array.isArray(e)&&e[0]==="precompose").at(-1),["precompose",[1,3],true]);
+    for(const fault of ["wrong","throw","undefined","reordered"]) {
+      const target=fault==="reordered"?fresh([source,source,otherSource]):fresh([source,otherSource,source]);
+      target.mutatePrecompose=child=>{
+        if(fault==="wrong"){child.layer(1).source=otherSource;child.layer(2).source=otherSource;}
+        else if(fault==="reordered"){
+          const a=child.layer(1).source;child.layer(1).source=child.layer(2).source;child.layer(2).source=a;
+        } else unknownSource(child.layer(1),fault);
+      };
+      postBad(target,"precompose",[[902,900],"Child",opts]);
+    }
+    const replacementUnknown=fresh();
+    const createPrecomp=replacementUnknown.layers.precompose;
+    replacementUnknown.layers.precompose=function(...args){
+      const result=createPrecomp.apply(this,args);
+      let reads=0;
+      Object.defineProperty(replacementUnknown.layer(1),"source",{configurable:true,
+        get(){if(++reads===1)return result;throw Error("replacement source read failed");}});
+      return result;
+    };
+    postBad(replacementUnknown,"precompose",[[900,902],"Replacement",opts]);
+    const sourceLess=makeComp("Source-less",[
+      {id:920,name:"One",typeName:"TextLayer",locked:false,source:null},
+      {id:921,name:"Two",typeName:"ShapeLayer",locked:false,source:null}]);
+    sourceLess.mutatePrecompose=child=>{child.layer(1).typeName="ShapeLayer";};
+    postBad(sourceLess,"precompose",[[920,921],"Child",opts]);
+  }
+
+}
+
 function testAfterEffectsProjectEdits() {
   const events = [];
   const availableFiles = new Set(["C:/test.aep", "C:/saved.aep", "C:/shot.mov", "C:/replacement.mov",
@@ -4247,13 +4536,14 @@ async function testAfterEffectsPropertyPathKeyframes() {
 
   // R3 regressions (5 blocking groups: P1-02, P2-05, P2-07, P2-09/P2-10).
   // P1-02: stale adobepyAfterEffectsRemoveKeyframes left behind while adobepyDispatch is replaced by old dispatcher.
-  for (const mode of ["init_overwrite", "post_hello_overwrite"]) {
+  for (const mode of ["init_overwrite", "post_hello_overwrite", "a3_init_stale", "a3_post_hello_stale", "renderer_init_stale", "renderer_post_hello_stale"]) {
     const sentMsgs = [];
     const evalCtx = {
       console: { log() {}, error() {} },
       JSON,
       adobepyDomHasMethod() { return true; },
       adobepyAfterEffectsRemoveKeyframes() {},
+      adobepyAfterEffectsPrecompose() {},
       adobepyDispatch() { return JSON.stringify({ jsonrpc: "2.0", id: "old", result: { id: 101, compId: 501 } }); },
       __r3OldWriteCount: 0,
     };
@@ -4264,6 +4554,11 @@ async function testAfterEffectsPropertyPathKeyframes() {
       return JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { id: 101, compId: 501 } });
     };
     const postHelloOldDispatch = evalCtx.adobepyDispatch;
+    const a2aDispatch = function (raw) { return postHelloOldDispatch(raw); };
+    a2aDispatch.__adobepyAeKeyframesA2a = true;
+    const unsafeA3Dispatch = function(raw) { return postHelloOldDispatch(raw); };
+    unsafeA3Dispatch.__adobepyAeKeyframesA2a = true;
+    unsafeA3Dispatch.__adobepyAeCompositionA3 = true;
     const panelCtx = {
       console: { log() {}, error() {} },
       setTimeout(fn) { fn(); return 1; },
@@ -4284,9 +4579,15 @@ async function testAfterEffectsPropertyPathKeyframes() {
             if (script.includes("dispatcher.jsx") && mode === "init_overwrite") {
               // Simulate R2 global left behind while old dispatcher replaces adobepyDispatch.
               evalCtx.adobepyDispatch = postHelloOldDispatch;
-            } else if (script.includes("dispatcher.jsx") && mode === "post_hello_overwrite") {
+            } else if (script.includes("dispatcher.jsx") && mode === "a3_init_stale") {
+              evalCtx.adobepyDispatch = a2aDispatch;
+            } else if (script.includes("dispatcher.jsx") && mode === "renderer_init_stale") {
+              evalCtx.adobepyDispatch = unsafeA3Dispatch;
+            } else if (script.includes("dispatcher.jsx") && (mode === "post_hello_overwrite" || mode === "a3_post_hello_stale" || mode === "renderer_post_hello_stale")) {
               const r2Fn = function () { return "{}"; };
               r2Fn.__adobepyAeKeyframesA2a = true;
+              r2Fn.__adobepyAeCompositionA3 = true;
+              r2Fn.__adobepyAeRendererUndoIsolation = true;
               evalCtx.adobepyDispatch = r2Fn;
             }
             cb("true");
@@ -4308,13 +4609,14 @@ async function testAfterEffectsPropertyPathKeyframes() {
     runCepPanel(bundle, panelCtx);
     await waitForMicrotasks();
     await waitForMicrotasks();
-    if (mode === "init_overwrite") {
+    if (mode === "init_overwrite" || mode === "a3_init_stale" || mode === "renderer_init_stale") {
       assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), false, "init_overwrite must not send hello");
       assert.strictEqual(evalCtx.__r3OldWriteCount, 0);
     } else {
       assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), true, "post_hello_overwrite must greet when R2 active");
       // Replace adobepyDispatch with old dispatcher AFTER hello.
-      evalCtx.adobepyDispatch = postHelloOldDispatch;
+      evalCtx.adobepyDispatch = mode === "renderer_post_hello_stale" ? unsafeA3Dispatch :
+        mode === "a3_post_hello_stale" ? a2aDispatch : postHelloOldDispatch;
       sentMsgs.length = 0;
       panelCtx.__ws.onmessage({
         data: JSON.stringify({

@@ -599,6 +599,80 @@ Advanced text styling, custom color creation, print presets, and specialized
 export option objects remain available through structured DOM access or raw
 ExtendScript until they are promoted into typed facades.
 
+## After Effects folder and composition edits
+
+These four typed writes use native AE operations and stable native item/layer IDs
+in a saved project. Obtain current project and composition proxies before editing.
+Each call checks its known input and host capability before mutation, executes a
+single native undo group, and verifies its result. An undo group is not an
+atomic rollback transaction: if a write throws, readback fails, or the bridge
+times out, the edit may have happened. Inspect the project before undoing or
+retrying; never blindly repeat a write.
+
+```python
+project = ae.project
+folder = project.create_folder("Shots")
+nested = project.create_folder("Assets", parent_folder_id=folder.id)
+comp = project.compositions[0]
+copy = comp.duplicate(expected_project_path=project.path, new_name="Shot duplicate")
+updated = copy.update_settings(
+    {"width": 1920, "height": 1080, "frame_rate": 24,
+     "duration": 5, "work_area_start": 0, "work_area_duration": 5},
+    expected_project_path=project.path,
+)
+layers = updated.layers
+if layers:
+    receipt = updated.precompose([layers[0].id], "Precomp",
+                                 expected_project_path=project.path)
+    assert receipt["parentLayer"]["sourceId"] == receipt["composition"]["id"]
+```
+
+- `project.createFolder` creates under the root or an existing folder ID;
+  existing rename/move/removal continue to use the project edit API.
+- `comp.duplicate` calls native `CompItem.duplicate()`, optionally renaming the
+  new comp. Layer sources remain shared; this is not recursive deep duplication.
+- `comp.updateSettings` accepts only `name`, `width`, `height`, `duration`,
+  `frameRate`, `pixelAspect`, `bgColor`, `workAreaStart`, `workAreaDuration`,
+  `displayStartTime`, `motionBlur`, `shutterAngle`, and `renderer`. Python
+  accepts snake_case setting names too; conflicting aliases are rejected.
+  Width/height are integers (1-30000); frameRate 1-99; duration and work area
+  seconds 0-10800; pixelAspect 0.01-100; bgColor three numbers from 0 to 1;
+  shutterAngle integer 0-720. Negative display start time requires AE 17.1+.
+  Shortening a composition requires the final work area to fit; explicitly
+  supply new work area bounds when needed. Requested values must read back
+  within a numeric tolerance of 1e-6; host normalization beyond this tolerance
+  is reported unconfirmed. Use frame-aligned times when changing frame rate or
+  timing. `renderer` takes `classic3d`, `advanced3d`, or `cinema4d` and resolves
+  only a recognized match-name family present in the native `comp.renderers`
+  list. Unavailable/ambiguous renderer families are rejected before editing.
+  The fresh composition exposes the raw renderer match name and list.
+  A renderer transition must be a separate `update_settings` call from other
+  setting changes: After Effects can fail native Undo for a combined renderer
+  and settings edit, even when both setters succeed. A mixed actual change is
+  rejected before any write or undo group (host-script error); the caller can
+  update the other settings, inspect the returned composition, and then call
+  `update_settings({"renderer": "advanced3d"}, expected_project_path=...)`.
+  Each call has its own native undo group. Same-valued requested fields are
+  allowed as no-ops; a renderer transition never writes the other fields in
+  that group, and the host still verifies the full requested result.
+- `comp.precompose` accepts nonempty distinct native layer IDs, not cached
+  indices or names. All selected layers must be unlocked and belong to the
+  target composition. It resolves current 1-based indices during the host call
+  and uses `moveAllAttributes=true` only; leave-attributes and unprecompose are
+  not part of this API. Success returns the new composition, the parent
+  composition ID, the replacement parent layer with its source ID, and
+  `undoGroupClosed=true`. The moved child layers are checked in stack order
+  against their source item IDs (known source-less classes use class/name);
+  unselected parent layers are also checked. Missing/unknown AV source IDs
+  fail closed, and no whole-render equivalence is promised. Native layer IDs
+  inside the new comp may differ.
+
+The script-facing methods use the `project.createFolder` and `comp` namespaces.
+Python exposes `create_folder` / `createFolder`, `duplicate`,
+`update_settings` / `updateSettings`, and `precompose`. This feature requires
+the matching AE CEP panel and dispatcher; an older dispatcher is rejected before
+advertising the new capabilities.
+
 ## After Effects project edits
 
 Read a fresh `ae.project` to inspect `dirty`; the flag is an optional host

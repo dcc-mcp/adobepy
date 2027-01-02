@@ -2,7 +2,7 @@ import unittest
 
 from adobe.after_effects import AfterEffects
 from adobe.after_effects.session import LayerProxy
-from adobe.core.errors import CapabilityError, MethodNotFoundError
+from adobe.core.errors import CapabilityError, HostScriptError, MethodNotFoundError
 from adobe.indesign import InDesign
 from adobe.illustrator import Illustrator
 from adobe.photoshop import Photoshop, PhotoshopSession, connect as connect_photoshop
@@ -3553,6 +3553,122 @@ class FacadeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             untitled.rename_item(42, "Not saved")
         self.assertEqual(len(client.calls), before)
+
+    def test_after_effects_a3_composition_operations(self):
+        class A3Client(CapturingClient):
+            methods = ["duplicate", "updateSettings", "precompose"]
+            response = None
+            override = False
+            renderer_rejection = False
+            path = "C:/test.aep"
+
+            def capabilities(self):
+                return [{"target": "default", "capabilities": {"host": "after-effects",
+                    "namespaces": ["project", "comp"],
+                    "methods": {"project": ["getActive", "getCompositions", "createFolder"], "comp": self.methods}}}]
+
+            def call(self, host, namespace, method, args=None, options=None, target=None):
+                self.calls.append({"namespace": namespace, "method": method, "args": list(args or []),
+                                   "options": options or {}})
+                if method == "getActive":
+                    return {"path": self.path}
+                if method == "getCompositions":
+                    return [{"id": 23, "name": "Parent", "itemType": "composition", "numLayers": 2}]
+                if self.renderer_rejection and method == "updateSettings":
+                    raise HostScriptError("Invalid After Effects setting combination: changing renderer requires a separate updateSettings call from other setting changes")
+                if self.override:
+                    return self.response
+                if method == "createFolder":
+                    return {"id": 40, "itemType": "folder", "name": args[0]["name"],
+                            "parentFolderId": args[0].get("parentFolderId", 100), "undoGroupClosed": True}
+                if method == "duplicate":
+                    return {"id": 42, "itemType": "composition", "name": args[1]["newName"], "undoGroupClosed": True}
+                if method == "updateSettings":
+                    return {"id": 23, "itemType": "composition", "undoGroupClosed": True, **args[1]}
+                if method == "precompose":
+                    return {"composition": {"id": 50, "itemType": "composition", "name": args[2], "numLayers": len(args[1])},
+                        "parentCompositionId": 23, "parentLayer": {"id": 51, "compId": 23, "sourceId": 50},
+                        "undoGroupClosed": True}
+                raise AssertionError(method)
+
+        client = A3Client()
+        project = AfterEffects(client=client).project
+        comp = project.compositions[0]
+        self.assertEqual(project.create_folder("Assets", parent_folder_id=21).id, 40)
+        call = client.calls[-1]
+        self.assertEqual(call["args"], [{"expectedProjectPath": client.path, "undoName": "Create folder",
+                                         "name": "Assets", "parentFolderId": 21}])
+        project.createFolder("Assets", parentFolderId=21)
+        self.assertEqual(client.calls[-1], call)
+        self.assertEqual(comp.duplicate(expected_project_path=client.path, new_name="Duplicate").id, 42)
+        self.assertEqual(client.calls[-1]["namespace"], "comp")
+        self.assertEqual(comp.update_settings({"frame_rate": 24, "pixel_aspect": 1, "motion_blur": True},
+                        expected_project_path=client.path).frame_rate, 24)
+        call = client.calls[-1]
+        self.assertEqual(call["args"][1], {"frameRate": 24, "pixelAspect": 1, "motionBlur": True})
+        updated = comp.updateSettings({"frameRate": 24, "pixelAspect": 1, "motionBlur": True},
+                                      expectedProjectPath=client.path)
+        self.assertEqual(client.calls[-1], call)
+        self.assertEqual(updated.pixelAspect, 1)
+        self.assertIs(updated.motionBlur, True)
+        # Host-side current-state preflight is authoritative. Preserve the typed
+        # rejection and never auto-retry/split a public RPC; the caller chooses.
+        client.renderer_rejection = True
+        before = len(client.calls)
+        with self.assertRaisesRegex(HostScriptError, "renderer.*separate"):
+            comp.update_settings({"renderer": "advanced3d", "width": 1280}, expected_project_path=client.path)
+        self.assertEqual(len(client.calls), before + 1)
+        self.assertEqual(client.calls[-1]["args"][1], {"renderer": "advanced3d", "width": 1280})
+        client.renderer_rejection = False
+        client.override = True
+        for available, native, requested, succeeds in (
+            (["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"], "ADBE Advanced 3d", "classic3d", True),
+            (["ADBE Classic 3d", "ADBE Advanced 3d", "ADBE Cinema 4d"], "ADBE Advanced 3d", "advanced3d", True),
+            (["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"], "ADBE Advanced 3d", "advanced3d", False),
+            (["ADBE Advanced 3d"], "ADBE Advanced 3d", "classic3d", False),
+            (None, "ADBE Advanced 3d", "classic3d", False),
+        ):
+            client.response = {"id": 23, "itemType": "composition", "undoGroupClosed": True,
+                               "renderer": native, "renderers": available}
+            if succeeds:
+                receipt = comp.update_settings({"renderer": requested}, expected_project_path=client.path)
+                self.assertEqual(receipt.renderer, native)
+                self.assertEqual(receipt.renderers, available)
+            else:
+                with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                    comp.update_settings({"renderer": requested}, expected_project_path=client.path)
+        client.override = False
+        result = comp.precompose([301, 302], "Nested", expected_project_path=client.path)
+        self.assertEqual(result["parentLayer"]["sourceId"], result["composition"]["id"])
+        self.assertEqual(client.calls[-1]["args"], [23, [301, 302], "Nested",
+                         {"expectedProjectPath": client.path, "undoName": "Precompose layers", "moveAllAttributes": True}])
+        before = len(client.calls)
+        for bad in ({"frame_rate": 24, "frameRate": 30}, {"duration": float("nan")},
+                    {"width": True}, {"frameRate": 100}, {"bgColor": [0,1]}, {"unknown": True}, {}):
+            with self.assertRaises(ValueError):
+                comp.update_settings(bad, expected_project_path=client.path)
+        for bad_ids in ([301, "301"], [True], ["layer"], [0], []):
+            with self.assertRaises(ValueError):
+                comp.precompose(bad_ids, "Nested", expected_project_path=client.path)
+        with self.assertRaises(ValueError):
+            comp.duplicate(expected_project_path="", new_name="Test")
+        self.assertEqual(len(client.calls), before)
+        client.methods = []
+        with self.assertRaises(CapabilityError):
+            comp.duplicate(expected_project_path=client.path, new_name="Test")
+        self.assertEqual(len(client.calls), before)
+        client.methods = ["duplicate", "updateSettings", "precompose"]
+        client.override = True
+        for bad in (None, {}, {"id": 23, "itemType": "composition", "undoGroupClosed": True},
+                    {"id": 42, "itemType": "composition", "undoGroupClosed": False}):
+            client.response = bad
+            with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+                comp.duplicate(expected_project_path=client.path, new_name="Test")
+        client.response = {"composition": {"id": 50, "itemType": "composition", "name": "Nested", "numLayers": 1},
+                           "parentCompositionId": 23, "parentLayer": {"id": 51, "compId": 23, "sourceId": 99},
+                           "undoGroupClosed": True}
+        with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
+            comp.precompose([301], "Nested", expected_project_path=client.path)
 
     def test_legacy_cep_facades(self):
         ae_client = CapturingClient()
