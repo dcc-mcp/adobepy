@@ -5037,6 +5037,35 @@ async function testAfterEffectsPropertyPathKeyframes() {
     assert.ok(keyTimeCalls <= N * 3 + 500, `6k value+curve keyTimeCalls must stay O(N), got ${keyTimeCalls}`);
     assert.ok(elapsedMs < 5000, `6k value+curve must finish well under 30s timeout, got ${elapsedMs}ms`);
   }
+  // Codex P2 (discussion_r5119648244): linear merge gap scan on large partial removals.
+  {
+    const N = 24000;
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const param = e.props.blur1Param;
+    param._keys.length = 0;
+    for (let i = 0; i < N; i += 1) {
+      param._keys.push({
+        time: i / 24,
+        value: i,
+        inInterpolation: "LINEAR",
+        outInterpolation: "LINEAR",
+        inEase: [{ speed: 0, influence: 33.333 }],
+        outEase: [{ speed: 0, influence: 33.333 }],
+      });
+    }
+    const t0 = Date.now();
+    const res = dispatch(e.ctx, "perf_24k_range_remove", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath,
+      startTime: 0,
+      endTime: 12000 / 24 - 0.001,
+      expectedProjectPath: expectedPath,
+    }]);
+    const elapsedMs = Date.now() - t0;
+    assert.ok(!res.error, res.error && res.error.message);
+    assert.strictEqual(res.result.removedCount, 12000);
+    assert.strictEqual(param._keys.length, 12000);
+    assert.ok(elapsedMs < 5000, `24k range removal must finish well under 30s timeout, got ${elapsedMs}ms`);
+  }
   // Ambiguity, exact tolerance boundary, and non-increasing host times preflight zero-write checks.
   {
     const e = makeEnv({ threeDLayer: true, separated: true });

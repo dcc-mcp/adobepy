@@ -1113,16 +1113,27 @@ function adobepyAfterEffectsEaseMatches(actualEase, expectedEase) {
 function adobepyAfterEffectsMinPositiveGap(timesA, timesB) {
   var minGap = 0;
   var i;
-  var j;
   var diff;
   for (i = 1; i < timesA.length; i += 1) {
     diff = Math.abs(timesA[i] - timesA[i - 1]);
     if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
   }
   if (timesB && timesB.length > 0) {
+    // Both sorted lists are ascending; a linear merge finds the closest pair in O(N + M).
+    var j = 0;
     for (i = 0; i < timesA.length; i += 1) {
-      for (j = 0; j < timesB.length; j += 1) {
-        diff = Math.abs(timesA[i] - timesB[j]);
+      var a = timesA[i];
+      while (j < timesB.length && timesB[j] < a) {
+        diff = a - timesB[j];
+        if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
+        j += 1;
+      }
+      // Equal times are skipped here, so advance over duplicates to expose the next distinct value.
+      while (j < timesB.length && timesB[j] === a) {
+        j += 1;
+      }
+      if (j < timesB.length) {
+        diff = timesB[j] - a;
         if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
       }
     }
