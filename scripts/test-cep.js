@@ -5185,6 +5185,111 @@ async function testAfterEffectsPropertyPathKeyframes() {
     assert.strictEqual(e.props.blur1Param._removeCalls.length, 0);
     assert.strictEqual(e.undoLog.length, 0);
   }
+
+  // PR #191 Codex P2 (discussion_r5119719135): empty ease arrays on HOLD-only properties are treated as absent on write.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const seedCb = dispatch(e.ctx, "hold_rt_seed", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: cbPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 0 }, { time: 1, value: 1 }],
+    }]);
+    assert.ok(!seedCb.error, seedCb.error && seedCb.error.message);
+
+    const readCb = dispatch(e.ctx, "hold_rt_get", "layer", "getKeyframes", [501, 101, cbPath]).result;
+    assert.strictEqual(readCb.length, 2);
+    assert.strictEqual(readCb[0].inInterpolation, "HOLD");
+    assert.strictEqual(readCb[0].outInterpolation, "HOLD");
+    assert.deepStrictEqual(normalizeVmValue(readCb[0].inEase), []);
+    assert.deepStrictEqual(normalizeVmValue(readCb[0].outEase), []);
+
+    // Replay returned keyframe objects verbatim after changing only value (no metadata stripped).
+    const replayPayload = readCb.map((item, idx) => ({ ...item, value: idx === 0 ? 1 : 0 }));
+    e.undoLog.length = 0;
+    const replayRes = dispatch(e.ctx, "hold_rt_set", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: cbPath,
+      expectedProjectPath: expectedPath,
+      undoName: "Replay hold keys",
+      keyframes: replayPayload,
+    }]);
+    assert.ok(!replayRes.error, replayRes.error && replayRes.error.message);
+    assert.deepStrictEqual(e.undoLog, [["begin", "Replay hold keys"], ["end"]]);
+    const afterReplay = dispatch(e.ctx, "hold_rt_get2", "layer", "getKeyframes", [501, 101, cbPath]).result;
+    assert.deepStrictEqual(afterReplay.map((k) => k.value), [1, 0]);
+    assert.strictEqual(afterReplay[0].inInterpolation, "HOLD");
+    assert.strictEqual(afterReplay[0].outInterpolation, "HOLD");
+    assert.deepStrictEqual(normalizeVmValue(afterReplay[0].inEase), []);
+    assert.deepStrictEqual(normalizeVmValue(afterReplay[0].outEase), []);
+
+    // Also allow replaying remainingKeyframes from removeKeyframes after modifying value.
+    const rmCb = dispatch(e.ctx, "hold_rt_rm", "layer", "removeKeyframes", [501, 101, {
+      path: cbPath,
+      indices: [2],
+      expectedProjectPath: expectedPath,
+    }]);
+    assert.ok(!rmCb.error, rmCb.error && rmCb.error.message);
+    assert.strictEqual(rmCb.result.remainingKeyframes.length, 1);
+    const replayRemaining = rmCb.result.remainingKeyframes.map((item) => ({ ...item, value: 0 }));
+    const replayRmRes = dispatch(e.ctx, "hold_rt_rm_replay", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: cbPath,
+      expectedProjectPath: expectedPath,
+      keyframes: replayRemaining,
+    }]);
+    assert.ok(!replayRmRes.error, replayRmRes.error && replayRmRes.error.message);
+    assert.strictEqual(dispatch(e.ctx, "hold_rt_rm_get", "layer", "getKeyframes", [501, 101, cbPath]).result[0].value, 0);
+
+    // Snake-case empty ease arrays with value (no interpolation fields) also succeed on HOLD-only properties.
+    const snakeRes = dispatch(e.ctx, "hold_rt_snake", "layer", "setKeyframesWithOptions", [501, 101, {
+      path: cbPath,
+      expectedProjectPath: expectedPath,
+      keyframes: [{ time: 0, value: 1, in_ease: [], out_ease: [] }],
+    }]);
+    assert.ok(!snakeRes.error, snakeRes.error && snakeRes.error.message);
+    assert.strictEqual(e.props.checkboxParam._keys[0].value, 1);
+
+    // Negative controls: zero writes and zero undo groups.
+    const writesBefore = e.props.checkboxParam._getWriteCount();
+    const cbSnapshot = JSON.stringify(e.props.checkboxParam._keys);
+    e.undoLog.length = 0;
+
+    for (const [label, entry, pattern] of [
+      ["nonempty_arr", { time: 0, value: 0, inEase: [{ speed: 0, influence: 66 }] }, /ease|bezier/i],
+      ["nonempty_obj", { time: 0, value: 0, outEase: { influence: 66 } }, /ease|bezier/i],
+      ["empty_ease_only", { time: 0, inEase: [], outEase: [] }, /must specify value or curve options/i],
+      ["dup_empty_ease", { time: 0, value: 0, inEase: [], in_ease: [] }, /Duplicate keyframe field/i],
+    ]) {
+      const bad = dispatch(e.ctx, `hold_neg_${label}`, "layer", "setKeyframesWithOptions", [501, 101, {
+        path: cbPath,
+        expectedProjectPath: expectedPath,
+        keyframes: [entry],
+      }]);
+      assert.strictEqual(bad.error && bad.error.code, -32004, label);
+      assert.match(bad.error.message, pattern, label);
+    }
+    assert.strictEqual(e.props.checkboxParam._getWriteCount(), writesBefore);
+    assert.strictEqual(JSON.stringify(e.props.checkboxParam._keys), cbSnapshot);
+    assert.strictEqual(e.undoLog.length, 0);
+
+    // BEZIER-capable properties must still reject empty ease arrays preflight with zero writes and zero undo.
+    const blurWritesBefore = e.props.blur1Param._getWriteCount();
+    const scalePath = ["ADBE Transform Group", "ADBE Scale"];
+    const scaleWritesBefore = e.props.scaleProp._getWriteCount();
+    for (const [label, targetPath, val, dims] of [
+      ["blur_empty_ease", blurPath, 10, 1],
+      ["scale_empty_ease", scalePath, [100, 100, 100], 3],
+    ]) {
+      const bad = dispatch(e.ctx, `bezier_neg_${label}`, "layer", "setKeyframesWithOptions", [501, 101, {
+        path: targetPath,
+        expectedProjectPath: expectedPath,
+        keyframes: [{ time: 0, value: val, inEase: [] }],
+      }]);
+      assert.strictEqual(bad.error && bad.error.code, -32004, label);
+      assert.match(bad.error.message, new RegExp(`Expected ${dims} ease entry\\/entries.*got 0`), label);
+    }
+    assert.strictEqual(e.props.blur1Param._getWriteCount(), blurWritesBefore);
+    assert.strictEqual(e.props.scaleProp._getWriteCount(), scaleWritesBefore);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
 }
 
 function runCepPanel(bundle, context) {

@@ -1745,6 +1745,8 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
   var bezier = typeof KeyframeInterpolationType !== "undefined"
     ? KeyframeInterpolationType.BEZIER
     : "BEZIER";
+  var bezierUnsupported = typeof property.isInterpolationTypeValid === "function" &&
+    !property.isInterpolationTypeValid(bezier);
   var index;
   for (index = 0; index < keyframes.length; index += 1) {
     var entry = keyframes[index];
@@ -1779,6 +1781,12 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
     var outInterpRaw = adobepyAfterEffectsFirstDefined(entry, "outInterpolation", "out_interpolation", isProtected);
     var inEaseRaw = adobepyAfterEffectsFirstDefined(entry, "inEase", "in_ease", isProtected);
     var outEaseRaw = adobepyAfterEffectsFirstDefined(entry, "outEase", "out_ease", isProtected);
+    if (bezierUnsupported && adobepyAfterEffectsIsArray(inEaseRaw) && inEaseRaw.length === 0) {
+      inEaseRaw = undefined;
+    }
+    if (bezierUnsupported && adobepyAfterEffectsIsArray(outEaseRaw) && outEaseRaw.length === 0) {
+      outEaseRaw = undefined;
+    }
     var sharedInterp = typeof sharedRaw !== "undefined" && sharedRaw !== null
       ? adobepyAfterEffectsInterpValue(sharedRaw, "keyframes[" + index + "].interpolation")
       : undefined;
@@ -1796,9 +1804,7 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, me
     var outEase = typeof outEaseRaw !== "undefined" && outEaseRaw !== null
       ? adobepyAfterEffectsBuildEaseArray(outEaseRaw, easeDims, "keyframes[" + index + "].outEase", isProtected)
       : undefined;
-    if (isProtected && (inEase || outEase) &&
-        typeof property.isInterpolationTypeValid === "function" &&
-        !property.isInterpolationTypeValid(bezier)) {
+    if (isProtected && (inEase || outEase) && bezierUnsupported) {
       throw new Error("Temporal ease is not supported for property that does not allow BEZIER interpolation");
     }
     // Explicit interpolation wins. Only infer Bezier on a side with supplied ease.
