@@ -1119,11 +1119,18 @@ function adobepyAfterEffectsMinPositiveGap(timesA, timesB) {
     diff = Math.abs(timesA[i] - timesA[i - 1]);
     if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
   }
-  if (timesB && timesB.length > 0) {
-    for (i = 0; i < timesA.length; i += 1) {
-      for (j = 0; j < timesB.length; j += 1) {
-        diff = Math.abs(timesA[i] - timesB[j]);
-        if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
+  if (timesB && timesB.length > 0 && timesA.length > 0) {
+    // Both arrays are sorted ascending: two-pointer merge finds the exact
+    // global minimum positive cross-gap in O(N + M) instead of O(N * M).
+    i = 0;
+    j = 0;
+    while (i < timesA.length && j < timesB.length) {
+      diff = Math.abs(timesA[i] - timesB[j]);
+      if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
+      if (timesA[i] < timesB[j]) {
+        i += 1;
+      } else {
+        j += 1;
       }
     }
   }
@@ -2328,9 +2335,16 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
   var beforeCount = adobepyAfterEffectsRequireKeyCount(property);
   var keyTimes = [];
   var keyRoving = [];
+  var prevRmKeyTime = null;
   var i;
   for (i = 1; i <= beforeCount; i += 1) {
-    keyTimes.push(adobepyAfterEffectsRequireKeyTime(property, i));
+    var rmKt = adobepyAfterEffectsRequireKeyTime(property, i);
+    if (prevRmKeyTime !== null && rmKt <= prevRmKeyTime) {
+      throw new Error("After Effects keyframe times are not strictly increasing at index " + i +
+        ": previous " + prevRmKeyTime + ", got " + rmKt);
+    }
+    prevRmKeyTime = rmKt;
+    keyTimes.push(rmKt);
     keyRoving.push(Boolean(
       property.isSpatial &&
       i > 1 &&
@@ -2365,19 +2379,10 @@ function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options)
     }
     for (i = 0; i < options.times.length; i += 1) {
       var reqTime = adobepyAfterEffectsFiniteNumber(options.times[i], "times[" + i + "]");
-      var matches = [];
-      for (var k = 0; k < keyTimes.length; k += 1) {
-        if (Math.abs(keyTimes[k] - reqTime) <= tolerance) {
-          matches.push(k + 1);
-        }
-      }
-      if (matches.length === 0) {
+      var matchedIdx = adobepyAfterEffectsFindUniqueIndexInSorted(keyTimes, reqTime, tolerance);
+      if (matchedIdx === 0) {
         throw new Error("Unable to locate keyframe at time " + reqTime);
       }
-      if (matches.length > 1) {
-        throw new Error("Ambiguous keyframe time " + reqTime + " matched multiple indices: " + matches.join(", "));
-      }
-      var matchedIdx = matches[0];
       if (Object.prototype.hasOwnProperty.call(seen, String(matchedIdx))) {
         throw new Error("Duplicate After Effects keyframe target from times selector at index " + matchedIdx);
       }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -3353,17 +3354,21 @@ def _validate_remove_keyframes_receipt(
         if times is None or removed_count != len(times):
             raise RuntimeError(f"After Effects remove_keyframes receipt removedCount does not match requested times; {hint}")
         matched_indices: set[int] = set()
+        n_slots = len(slot_times)
         for req_t in times:
-            hits = [
-                slot_idx
-                for slot_idx, st in enumerate(slot_times, start=1)
-                if abs(st - req_t) <= time_tolerance
-            ]
-            if len(hits) != 1:
+            pivot = bisect.bisect_left(slot_times, req_t)
+            left = pivot
+            while left > 0 and abs(slot_times[left - 1] - req_t) <= time_tolerance:
+                left -= 1
+            right = pivot
+            while right < n_slots and abs(slot_times[right] - req_t) <= time_tolerance:
+                right += 1
+            if right - left != 1:
                 raise RuntimeError(f"After Effects remove_keyframes receipt times selector is missing or ambiguous against timeline; {hint}")
-            if hits[0] in matched_indices:
+            hit_idx = left + 1
+            if hit_idx in matched_indices:
                 raise RuntimeError(f"After Effects remove_keyframes receipt times selector matched duplicate index; {hint}")
-            matched_indices.add(hits[0])
+            matched_indices.add(hit_idx)
         if sorted(matched_indices) != removed_indices:
             raise RuntimeError(f"After Effects remove_keyframes receipt removedIndices do not match unique times matches; {hint}")
     elif selector_kind == "range":

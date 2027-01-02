@@ -2376,6 +2376,29 @@ class FacadeTests(unittest.TestCase):
                 layer.removeKeyframes(spatial_target, indices=[3], expectedProjectPath=project_path)["removedCount"],
                 1,
             )
+        # Large times selector receipt validation stays O(M log N).
+        big_total = 12000
+        big_half = 6000
+        big_receipt = {
+            "compId": 201, "layerId": 21, "path": blur_path,
+            "removedCount": big_half,
+            "removedIndices": list(range(big_half + 1, big_total + 1)),
+            "removedTimes": [i / 24.0 for i in range(big_half, big_total)],
+            "remainingCount": big_half,
+            "remainingKeyframes": [
+                {"index": i + 1, "time": i / 24.0, "value": float(i % 100)}
+                for i in range(big_half)
+            ],
+        }
+        client.call = lambda *a, _r=big_receipt, **kw: _r
+        self.assertEqual(
+            layer.remove_keyframes(
+                blur_path,
+                times=[i / 24.0 for i in range(big_half, big_total)],
+                expected_project_path=project_path,
+            )["removedCount"],
+            big_half,
+        )
         client.call = orig_call
 
         # Older bridge without removeKeyframes fails closed for path mode and guarded writes.

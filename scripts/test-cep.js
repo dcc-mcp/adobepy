@@ -5089,6 +5089,102 @@ async function testAfterEffectsPropertyPathKeyframes() {
     assert.strictEqual(e.props.blur1Param._getWriteCount(), 0);
     assert.strictEqual(e.undoLog.length, 0);
   }
+
+  // PR #191 Codex P2 (discussion_r5119648244): O(N + M) minPositiveGap & O(M log N) removeKeyframes times selector.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    const bruteGap = (a, b) => {
+      let minGap = 0;
+      for (let i = 1; i < a.length; i += 1) {
+        const d = Math.abs(a[i] - a[i - 1]);
+        if (d > 0 && (minGap === 0 || d < minGap)) minGap = d;
+      }
+      if (b && b.length > 0) {
+        for (let i = 0; i < a.length; i += 1) {
+          for (let j = 0; j < b.length; j += 1) {
+            const d = Math.abs(a[i] - b[j]);
+            if (d > 0 && (minGap === 0 || d < minGap)) minGap = d;
+          }
+        }
+      }
+      return minGap;
+    };
+    for (const [a, b] of [
+      [[], []],
+      [[1], []],
+      [[1], [1]],
+      [[1], [2.5]],
+      [[1, 5], [2, 3]],
+      [[1, 5], [1, 4]],
+      [[1, 1.0001], [1.0001]],
+      [[0, 2, 4, 6], [1.25, 2.001, 5.5]],
+      [[0, 0.5, 1, 2], [0.25, 0.75, 1.5, 3]],
+    ]) {
+      assert.strictEqual(
+        e.ctx.adobepyAfterEffectsMinPositiveGap(a, b),
+        bruteGap(a, b),
+        `minPositiveGap mismatch for ${JSON.stringify(a)} / ${JSON.stringify(b)}`,
+      );
+    }
+
+    // 24,000 keys range removal of 12,000 keys (Codex reproduction scenario).
+    const param = e.props.blur1Param;
+    param._keys.length = 0;
+    for (let i = 0; i < 24000; i += 1) {
+      param._keys.push({
+        time: i / 24,
+        value: i % 100,
+        inInterpolation: "LINEAR",
+        outInterpolation: "LINEAR",
+        inEase: [{ speed: 0, influence: 33.333 }],
+        outEase: [{ speed: 0, influence: 33.333 }],
+      });
+    }
+    const t0Range = Date.now();
+    const rmRangeRes = dispatch(e.ctx, "perf_24k_rm_range", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath,
+      startTime: 12000 / 24,
+      endTime: 23999 / 24,
+      expectedProjectPath: expectedPath,
+    }]);
+    const rangeElapsedMs = Date.now() - t0Range;
+    assert.ok(!rmRangeRes.error, rmRangeRes.error && rmRangeRes.error.message);
+    assert.strictEqual(rmRangeRes.result.removedCount, 12000);
+    assert.strictEqual(rmRangeRes.result.remainingCount, 12000);
+    assert.ok(rangeElapsedMs < 5000, `24k range removal must finish well under 30s timeout, got ${rangeElapsedMs}ms`);
+
+    // 12,000 keys times removal of 6,000 keys.
+    const rmTimes = [];
+    for (let i = 6000; i < 12000; i += 1) rmTimes.push(i / 24);
+    const t0Times = Date.now();
+    const rmTimesRes = dispatch(e.ctx, "perf_12k_rm_times", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath,
+      times: rmTimes,
+      expectedProjectPath: expectedPath,
+    }]);
+    const timesElapsedMs = Date.now() - t0Times;
+    assert.ok(!rmTimesRes.error, rmTimesRes.error && rmTimesRes.error.message);
+    assert.strictEqual(rmTimesRes.result.removedCount, 6000);
+    assert.strictEqual(rmTimesRes.result.remainingCount, 6000);
+    assert.ok(timesElapsedMs < 5000, `12k times removal must finish well under 30s timeout, got ${timesElapsedMs}ms`);
+  }
+  // removeKeyframes rejects non-increasing host keyTimes preflight with zero deletes and zero undo groups.
+  {
+    const e = makeEnv({ threeDLayer: true, separated: true });
+    e.props.blur1Param._keys.push(
+      { time: 1.0, value: 10, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+      { time: 0.5, value: 20, inInterpolation: "LINEAR", outInterpolation: "LINEAR", inEase: [{ speed: 0, influence: 33.333 }], outEase: [{ speed: 0, influence: 33.333 }] },
+    );
+    e.undoLog.length = 0;
+    const unsortRm = dispatch(e.ctx, "rm_unsorted_host", "layer", "removeKeyframes", [501, 101, {
+      path: blurPath,
+      times: [1.0],
+      expectedProjectPath: expectedPath,
+    }]);
+    assert.match(unsortRm.error.message, /not strictly increasing/i);
+    assert.strictEqual(e.props.blur1Param._removeCalls.length, 0);
+    assert.strictEqual(e.undoLog.length, 0);
+  }
 }
 
 function runCepPanel(bundle, context) {
