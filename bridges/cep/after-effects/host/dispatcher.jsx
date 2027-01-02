@@ -110,10 +110,13 @@ function adobepyDispatch(payload) {
     }
     if (request.namespace === "layer" && request.method === "getKeyframes") {
       var getKfArgs = request.args || [];
-      return adobepyResult(request.id, adobepyAfterEffectsGetKeyframes(app.project, getKfArgs[0], getKfArgs[1], String(getKfArgs[2] || "")));
+      return adobepyResult(request.id, adobepyAfterEffectsGetKeyframes(app.project, getKfArgs[0], getKfArgs[1], getKfArgs[2]));
     }
     if (request.namespace === "layer" && (request.method === "setKeyframes" || request.method === "setKeyframesWithOptions")) {
-      return adobepyResult(request.id, adobepyAfterEffectsSetKeyframes(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2] || {}));
+      return adobepyResult(request.id, adobepyAfterEffectsSetKeyframes(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2], request.method));
+    }
+    if (request.namespace === "layer" && request.method === "removeKeyframes") {
+      return adobepyResult(request.id, adobepyAfterEffectsRemoveKeyframes(app.project, (request.args || [])[0], (request.args || [])[1], (request.args || [])[2]));
     }
     if (request.namespace === "layer" && request.method === "moveToBeginning") {
       return adobepyResult(request.id, adobepyAfterEffectsMoveLayer(app.project, (request.args || [])[0], (request.args || [])[1], "moveToBeginning"));
@@ -284,6 +287,7 @@ function adobepyDispatch(payload) {
     );
   }
 }
+adobepyDispatch.__adobepyAeKeyframesA2a = true;
 
 var ADOBEPY_MAX_ERROR_SOURCE_LENGTH = 256;
 
@@ -1025,8 +1029,148 @@ function adobepyAfterEffectsInterpName(value) {
   return String(value);
 }
 
+var ADOBEPY_AE_LEGACY_TRANSFORM_NAMES = {
+  anchor_point: "ADBE Anchor Point",
+  position: "ADBE Position",
+  scale: "ADBE Scale",
+  rotation: "ADBE Rotate Z",
+  opacity: "ADBE Opacity",
+  "ADBE Anchor Point": "ADBE Anchor Point",
+  "ADBE Position": "ADBE Position",
+  "ADBE Scale": "ADBE Scale",
+  "ADBE Rotate Z": "ADBE Rotate Z",
+  "ADBE Opacity": "ADBE Opacity"
+};
+
+var ADOBEPY_AE_EXTENDED_TRANSFORM_NAMES = {
+  x_rotation: "ADBE Rotate X",
+  y_rotation: "ADBE Rotate Y",
+  z_rotation: "ADBE Rotate Z",
+  orientation: "ADBE Orientation",
+  x_position: "ADBE Position_0",
+  y_position: "ADBE Position_1",
+  z_position: "ADBE Position_2"
+};
+
+var ADOBEPY_AE_KEYFRAME_ENTRY_FIELDS = {
+  time: true,
+  value: true,
+  index: true,
+  interpolation: true,
+  inInterpolation: true,
+  in_interpolation: true,
+  outInterpolation: true,
+  out_interpolation: true,
+  inEase: true,
+  in_ease: true,
+  outEase: true,
+  out_ease: true
+};
+
+function adobepyAfterEffectsRequireValidInterp(raw, label) {
+  var name = adobepyAfterEffectsInterpName(raw);
+  if (name !== "LINEAR" && name !== "BEZIER" && name !== "HOLD") {
+    throw new Error("After Effects keyframe interpolation unavailable for " + label + ": " + String(raw));
+  }
+  return name;
+}
+
+function adobepyAfterEffectsRequireEaseArray(raw, dims, label) {
+  if (!raw || typeof raw.length !== "number" || raw.length !== dims) {
+    throw new Error("After Effects temporal ease unavailable or invalid length for " + label);
+  }
+  for (var idx = 0; idx < dims; idx += 1) {
+    var entry = raw[idx];
+    if (!entry || typeof entry.speed !== "number" || !isFinite(entry.speed) ||
+        typeof entry.influence !== "number" || !isFinite(entry.influence)) {
+      throw new Error("After Effects temporal ease entry unavailable for " + label + "[" + idx + "]");
+    }
+  }
+  return raw;
+}
+
+function adobepyAfterEffectsEaseMatches(actualEase, expectedEase) {
+  var tol = 1e-3;
+  if (!adobepyAfterEffectsIsArray(actualEase) || !adobepyAfterEffectsIsArray(expectedEase)) return false;
+  if (actualEase.length !== expectedEase.length) return false;
+  for (var idx = 0; idx < expectedEase.length; idx += 1) {
+    var a = actualEase[idx];
+    var e = expectedEase[idx];
+    if (!a || !e) return false;
+    if (typeof a.speed !== "number" || !isFinite(a.speed) ||
+        typeof a.influence !== "number" || !isFinite(a.influence) ||
+        typeof e.speed !== "number" || !isFinite(e.speed) ||
+        typeof e.influence !== "number" || !isFinite(e.influence)) {
+      return false;
+    }
+    if (Math.abs(a.speed - e.speed) > tol || Math.abs(a.influence - e.influence) > tol) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function adobepyAfterEffectsMinPositiveGap(timesA, timesB) {
+  var minGap = 0;
+  var i;
+  var j;
+  var diff;
+  for (i = 1; i < timesA.length; i += 1) {
+    diff = Math.abs(timesA[i] - timesA[i - 1]);
+    if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
+  }
+  if (timesB && timesB.length > 0) {
+    for (i = 0; i < timesA.length; i += 1) {
+      for (j = 0; j < timesB.length; j += 1) {
+        diff = Math.abs(timesA[i] - timesB[j]);
+        if (diff > 0 && (minGap === 0 || diff < minGap)) minGap = diff;
+      }
+    }
+  }
+  return minGap;
+}
+
+function adobepyAfterEffectsRequireReadableKeyValue(rawVal, valueType, property, layer, keyIndex) {
+  var idx;
+  if (valueType === "OneD" || valueType === "LAYER_INDEX" || valueType === "MASK_INDEX") {
+    if (typeof rawVal !== "number" || !isFinite(rawVal)) {
+      throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+    }
+    return rawVal;
+  }
+  if (!adobepyAfterEffectsIsArray(rawVal)) {
+    throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+  }
+  var len = rawVal.length;
+  if (valueType === "TwoD" || valueType === "TwoD_SPATIAL") {
+    if (len !== 2) throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+  } else if (valueType === "ThreeD" || valueType === "ThreeD_SPATIAL") {
+    var matchName = String(adobepySafeValue(property, "matchName") || "");
+    var allows2dShort = layer && adobepySafeValue(layer, "threeDLayer") === false &&
+      "|ADBE Position|ADBE Anchor Point|ADBE Scale|".indexOf("|" + matchName + "|") >= 0;
+    if (len !== 3 && !(allows2dShort && len === 2)) {
+      throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+    }
+  } else if (valueType === "COLOR") {
+    if (len !== 3 && len !== 4) {
+      throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+    }
+  } else {
+    throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+  }
+  for (idx = 0; idx < len; idx += 1) {
+    if (typeof rawVal[idx] !== "number" || !isFinite(rawVal[idx])) {
+      throw new Error("After Effects keyframe value unavailable or invalid at index " + keyIndex);
+    }
+  }
+  return rawVal;
+}
+
 function adobepyAfterEffectsInterpValue(raw, label) {
-  var text = String(raw).toUpperCase();
+  if (typeof raw !== "string") {
+    throw new Error("Unsupported keyframe interpolation for " + label + ": expected a string");
+  }
+  var text = raw.toUpperCase();
   if (typeof KeyframeInterpolationType !== "undefined") {
     if (text === "LINEAR") return KeyframeInterpolationType.LINEAR;
     if (text === "BEZIER") return KeyframeInterpolationType.BEZIER;
@@ -1034,10 +1178,11 @@ function adobepyAfterEffectsInterpValue(raw, label) {
   } else if (text === "LINEAR" || text === "BEZIER" || text === "HOLD") {
     return text;
   }
-  throw new Error("Unsupported keyframe interpolation for " + label + ": " + String(raw));
+  throw new Error("Unsupported keyframe interpolation for " + label + ": " + raw);
 }
 
 function adobepyAfterEffectsEaseDimension(property) {
+  if (String(adobepySafeValue(property, "matchName") || "") === "ADBE Orientation") return 1;
   if (typeof PropertyValueType !== "undefined") {
     if (property.propertyValueType === PropertyValueType.TwoD) return 2;
     if (property.propertyValueType === PropertyValueType.ThreeD) return 3;
@@ -1045,7 +1190,7 @@ function adobepyAfterEffectsEaseDimension(property) {
   return 1;
 }
 
-function adobepyAfterEffectsBuildEaseArray(raw, dims, label) {
+function adobepyAfterEffectsBuildEaseArray(raw, dims, label, strict) {
   var items = adobepyAfterEffectsIsArray(raw) ? raw : null;
   if (items !== null && items.length !== dims) {
     throw new Error("Expected " + dims + " ease entry/entries for " + label + ", got " + items.length);
@@ -1053,10 +1198,22 @@ function adobepyAfterEffectsBuildEaseArray(raw, dims, label) {
   var result = [];
   for (var index = 0; index < dims; index += 1) {
     var spec = items !== null ? items[index] : raw;
-    if (!spec || typeof spec !== "object") {
+    if (!adobepyAfterEffectsIsPlainObject(spec)) {
       throw new Error("Invalid ease specification for " + label);
     }
-    var speed = typeof spec.speed === "undefined" ? 0 : adobepyAfterEffectsFiniteNumber(spec.speed, label + ".speed");
+    if (strict) {
+      for (var key in spec) {
+        if (Object.prototype.hasOwnProperty.call(spec, key) && key !== "speed" && key !== "influence") {
+          throw new Error("Unsupported ease field for " + label + ": " + key);
+        }
+      }
+    }
+    var speed;
+    if (!Object.prototype.hasOwnProperty.call(spec, "speed") || typeof spec.speed === "undefined") {
+      speed = 0;
+    } else {
+      speed = adobepyAfterEffectsFiniteNumber(spec.speed, label + ".speed");
+    }
     var influence = adobepyAfterEffectsFiniteNumber(spec.influence, label + ".influence");
     if (influence < 0.1 || influence > 100) {
       throw new Error("Ease influence out of range [0.1, 100] for " + label + ": " + influence);
@@ -1070,8 +1227,31 @@ function adobepyAfterEffectsBuildEaseArray(raw, dims, label) {
   return result;
 }
 
-function adobepyAfterEffectsSerializeEaseArray(values) {
+function adobepyAfterEffectsSerializeEaseArray(values, strict, expectedDims, label) {
   var out = [];
+  if (strict) {
+    if (!values || typeof values.length !== "number" || values.length === 0) {
+      throw new Error("After Effects temporal ease unavailable for " + (label || "keyframe"));
+    }
+    if (typeof expectedDims === "number" && expectedDims > 0 && values.length !== expectedDims) {
+      throw new Error("After Effects temporal ease length mismatch for " + (label || "keyframe") +
+        ": expected " + expectedDims + ", got " + values.length);
+    }
+    for (var sIdx = 0; sIdx < values.length; sIdx += 1) {
+      var rawEase = values[sIdx];
+      if (!rawEase || typeof rawEase !== "object" ||
+          typeof rawEase.speed !== "number" || !isFinite(rawEase.speed) ||
+          typeof rawEase.influence !== "number" || !isFinite(rawEase.influence)) {
+        throw new Error("After Effects temporal ease entry unavailable or invalid for " +
+          (label || "keyframe") + "[" + sIdx + "]");
+      }
+      out.push({
+        speed: rawEase.speed,
+        influence: rawEase.influence
+      });
+    }
+    return out;
+  }
   if (!values || typeof values.length !== "number") return out;
   for (var index = 0; index < values.length; index += 1) {
     out.push({
@@ -1082,64 +1262,516 @@ function adobepyAfterEffectsSerializeEaseArray(values) {
   return out;
 }
 
+function adobepyAfterEffectsRequireKeyCount(property) {
+  var raw = property.numKeys;
+  if (typeof raw !== "number" || !isFinite(raw) || raw < 0 || Math.floor(raw) !== raw || raw > 9007199254740991) {
+    throw new Error("After Effects property numKeys unavailable");
+  }
+  return raw;
+}
+
+function adobepyAfterEffectsRequireKeyTime(property, keyIndex) {
+  if (typeof property.keyTime !== "function") {
+    throw new Error("After Effects Property.keyTime unavailable");
+  }
+  var raw = property.keyTime(keyIndex);
+  if (typeof raw !== "number" || !isFinite(raw)) {
+    throw new Error("After Effects keyframe time unavailable at index " + keyIndex);
+  }
+  return raw;
+}
+
 function adobepyAfterEffectsFindKeyIndex(property, time) {
   if (!Number(property.numKeys || 0)) return 0;
   var keyIndex = property.nearestKeyIndex(time);
   return keyIndex >= 1 && Math.abs(Number(property.keyTime(keyIndex)) - time) <= 1e-4 ? keyIndex : 0;
 }
 
-function adobepyAfterEffectsFirstDefined(entry, camelKey, snakeKey) {
-  if (typeof entry[camelKey] !== "undefined" && entry[camelKey] !== null) return entry[camelKey];
-  if (snakeKey && typeof entry[snakeKey] !== "undefined" && entry[snakeKey] !== null) return entry[snakeKey];
+function adobepyAfterEffectsLowerBound(sortedTimes, target) {
+  var lo = 0;
+  var hi = sortedTimes.length;
+  while (lo < hi) {
+    var mid = (lo + hi) >>> 1;
+    if (sortedTimes[mid] < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function adobepyAfterEffectsFindFirstInSorted(sortedTimes, time, tolerance) {
+  if (!sortedTimes.length) return 0;
+  var pivot = adobepyAfterEffectsLowerBound(sortedTimes, time);
+  var left = pivot;
+  while (left > 0 && Math.abs(sortedTimes[left - 1] - time) <= tolerance) {
+    left -= 1;
+  }
+  if (left < pivot) return left + 1;
+  if (pivot < sortedTimes.length && Math.abs(sortedTimes[pivot] - time) <= tolerance) {
+    return pivot + 1;
+  }
+  return 0;
+}
+
+function adobepyAfterEffectsFindUniqueIndexInSorted(sortedTimes, time, tolerance, ambiguousLabel) {
+  if (!sortedTimes.length) return 0;
+  var pivot = adobepyAfterEffectsLowerBound(sortedTimes, time);
+  var left = pivot;
+  while (left > 0 && Math.abs(sortedTimes[left - 1] - time) <= tolerance) {
+    left -= 1;
+  }
+  var right = pivot;
+  while (right < sortedTimes.length && Math.abs(sortedTimes[right] - time) <= tolerance) {
+    right += 1;
+  }
+  var matchCount = right - left;
+  if (matchCount === 0) return 0;
+  if (matchCount > 1) {
+    if (ambiguousLabel) {
+      throw new Error("Ambiguous keyframe time " + time + " matched multiple " + ambiguousLabel);
+    }
+    var shown = [];
+    var limit = Math.min(right, left + 10);
+    for (var mi = left; mi < limit; mi += 1) {
+      shown.push(mi + 1);
+    }
+    throw new Error("Ambiguous keyframe time " + time + " matched multiple indices: " +
+      shown.join(", ") + (matchCount > 10 ? ", ..." : ""));
+  }
+  return left + 1;
+}
+
+function adobepyAfterEffectsFindUniqueKeyIndex(property, time, tolerance) {
+  var count = adobepyAfterEffectsRequireKeyCount(property);
+  var matches = [];
+  for (var idx = 1; idx <= count; idx += 1) {
+    var kt = adobepyAfterEffectsRequireKeyTime(property, idx);
+    if (Math.abs(kt - time) <= tolerance) {
+      matches.push(idx);
+    }
+  }
+  if (matches.length > 1) {
+    throw new Error("Ambiguous keyframe time " + time + " matched multiple indices: " + matches.join(", "));
+  }
+  return matches.length === 1 ? matches[0] : 0;
+}
+
+function adobepyAfterEffectsFirstDefined(entry, camelKey, snakeKey, strict) {
+  var hasCamel = Object.prototype.hasOwnProperty.call(entry, camelKey) &&
+    typeof entry[camelKey] !== "undefined" && entry[camelKey] !== null;
+  var hasSnake = Boolean(snakeKey) && Object.prototype.hasOwnProperty.call(entry, snakeKey) &&
+    typeof entry[snakeKey] !== "undefined" && entry[snakeKey] !== null;
+  if (strict && hasCamel && hasSnake) {
+    throw new Error("Duplicate keyframe field: specify either " + camelKey + " or " + snakeKey + ", not both");
+  }
+  if (hasCamel) return entry[camelKey];
+  if (hasSnake) return entry[snakeKey];
   return undefined;
 }
 
-function adobepyAfterEffectsGetKeyframes(project, compKey, layerKey, propertyName) {
-  var comp = adobepyAfterEffectsRequireComp(project, compKey);
-  var layer = adobepyAfterEffectsRequireLayer(comp, layerKey);
-  var property = adobepyAfterEffectsTransformProperty(layer, String(propertyName || ""));
-  var count = Number(property.numKeys || 0);
+function adobepyAfterEffectsIsPlainObject(value) {
+  return Boolean(value && typeof value === "object" && !adobepyAfterEffectsIsArray(value));
+}
+
+function adobepyAfterEffectsRequireUndoGroup() {
+  if (typeof app.beginUndoGroup !== "function" || typeof app.endUndoGroup !== "function") {
+    throw new Error("After Effects undo groups unavailable");
+  }
+}
+
+function adobepyAfterEffectsUndoName(raw, fallback) {
+  if (typeof raw === "undefined" || raw === null) return fallback;
+  if (typeof raw !== "string" || raw.replace(/^\s+|\s+$/g, "") === "") {
+    throw new Error("After Effects undoName must be a non-empty string");
+  }
+  return raw;
+}
+
+function adobepyAfterEffectsResolveKeyframePath(layer, path) {
+  if (!adobepyAfterEffectsIsArray(path) || path.length === 0) {
+    throw new Error("After Effects property path must be a non-empty array");
+  }
+  var resolved = adobepyAfterEffectsResolveDiscoveryPath(layer, path);
+  if (resolved.isRoot || !resolved.target || typeof PropertyType === "undefined" ||
+      resolved.target.propertyType !== PropertyType.PROPERTY) {
+    throw new Error("After Effects property path must end at a value property");
+  }
+  return { property: resolved.target, path: resolved.path, segments: resolved.segments };
+}
+
+function adobepyAfterEffectsCheckKeyframeProperty(layer, property, mode, strictPathMode) {
+  var isLeader;
+  var isSeparated;
+  var isFollower;
+  var threeDLayer;
+  if (strictPathMode) {
+    isLeader = property.isSeparationLeader;
+    if (isLeader === true) {
+      isSeparated = property.dimensionsSeparated;
+      if (typeof isSeparated !== "boolean") {
+        throw new Error("After Effects property dimensionsSeparated state unavailable");
+      }
+      if (isSeparated === true) {
+        throw new Error("After Effects property dimensions are separated; target individual dimension properties instead");
+      }
+    }
+    isFollower = property.isSeparationFollower;
+    if (isFollower === true) {
+      var strictLeader = property.separationLeader;
+      if (!strictLeader || strictLeader.dimensionsSeparated !== true) {
+        throw new Error("After Effects separated dimension follower is unavailable while leader dimensions are not separated");
+      }
+    }
+  } else {
+    if (adobepySafeValue(property, "isSeparationLeader") === true &&
+        adobepySafeValue(property, "dimensionsSeparated") === true) {
+      throw new Error("After Effects property dimensions are separated; target individual dimension properties instead");
+    }
+    if (adobepySafeValue(property, "isSeparationFollower") === true) {
+      var leader = adobepySafeValue(property, "separationLeader");
+      if (!leader || adobepySafeValue(leader, "dimensionsSeparated") !== true) {
+        throw new Error("After Effects separated dimension follower is unavailable while leader dimensions are not separated");
+      }
+    }
+  }
+  var matchName = String(adobepySafeValue(property, "matchName") || "");
+  if (strictPathMode && "|ADBE Rotate X|ADBE Rotate Y|ADBE Orientation|ADBE Position_2|".indexOf("|" + matchName + "|") >= 0) {
+    var layerType = adobepyAfterEffectsLayerType(layer);
+    if (layerType === "camera" || layerType === "light") {
+      threeDLayer = true;
+    } else {
+      threeDLayer = layer.threeDLayer;
+      if (typeof threeDLayer !== "boolean") {
+        throw new Error("After Effects layer threeDLayer state unavailable");
+      }
+    }
+    if (threeDLayer === false) {
+      throw new Error("After Effects 3D property requires threeDLayer=true: " + matchName);
+    }
+  } else if (adobepySafeValue(layer, "threeDLayer") === false &&
+      "|ADBE Rotate X|ADBE Rotate Y|ADBE Orientation|ADBE Position_2|".indexOf("|" + matchName + "|") >= 0) {
+    throw new Error("After Effects 3D property requires threeDLayer=true: " + matchName);
+  }
+  if (typeof PropertyValueType !== "undefined" &&
+      typeof PropertyValueType.NO_VALUE !== "undefined" &&
+      adobepySafeValue(property, "propertyValueType") === PropertyValueType.NO_VALUE) {
+    throw new Error("After Effects property has no value and cannot hold keyframes");
+  }
+  if (strictPathMode && mode !== "read" && property.canVaryOverTime !== true) {
+    throw new Error("After Effects property cannot vary over time");
+  }
+  if (strictPathMode) {
+    return adobepyAfterEffectsPropertyValueType(property);
+  }
+  return null;
+}
+
+function adobepyAfterEffectsKeyframeValue(value, valueType, property, target) {
+  if (valueType === "OneD" || valueType === "LAYER_INDEX" || valueType === "MASK_INDEX") {
+    adobepyAfterEffectsFiniteNumber(value, valueType);
+    if (valueType === "LAYER_INDEX" || valueType === "MASK_INDEX") {
+      if (value < 0 || Math.floor(value) !== value) {
+        throw new Error("Invalid After Effects " + valueType + " value");
+      }
+      if (valueType === "LAYER_INDEX") {
+        var numLayers = target.comp.numLayers;
+        if (typeof numLayers !== "number" || !isFinite(numLayers) || numLayers < 0 || Math.floor(numLayers) !== numLayers) {
+          throw new Error("After Effects composition numLayers unavailable");
+        }
+        if (value > numLayers) {
+          throw new Error("After Effects Layer Control index out of range");
+        }
+      }
+      if (valueType === "MASK_INDEX") {
+        var masks = adobepyPropertyGroup(target.layer, "ADBE Mask Parade");
+        var maskCount = Number(adobepySafeValue(masks, "numProperties") || 0);
+        if (value > maskCount) {
+          throw new Error("After Effects mask index out of range");
+        }
+      }
+    }
+    if (typeof property.hasMin === "boolean" && property.hasMin === true &&
+        typeof property.minValue === "number" && value < property.minValue) {
+      throw new Error("After Effects property value out of range");
+    }
+    if (typeof property.hasMax === "boolean" && property.hasMax === true &&
+        typeof property.maxValue === "number" && value > property.maxValue) {
+      throw new Error("After Effects property value out of range");
+    }
+    return value;
+  }
+  if (!adobepyAfterEffectsIsArray(value)) {
+    throw new Error("Invalid After Effects " + valueType + " value dimensions");
+  }
+  var len = value.length;
+  var idx;
+  if (valueType === "TwoD" || valueType === "TwoD_SPATIAL") {
+    if (len !== 2) throw new Error("Invalid After Effects " + valueType + " value dimensions");
+    for (idx = 0; idx < len; idx += 1) adobepyAfterEffectsFiniteNumber(value[idx], valueType);
+    return value;
+  }
+  if (valueType === "ThreeD" || valueType === "ThreeD_SPATIAL") {
+    var matchName = String(adobepySafeValue(property, "matchName") || "");
+    var allows2dShort = target && adobepySafeValue(target.layer, "threeDLayer") === false &&
+      "|ADBE Position|ADBE Anchor Point|ADBE Scale|".indexOf("|" + matchName + "|") >= 0;
+    if (len !== 3 && !(allows2dShort && len === 2)) {
+      throw new Error("Invalid After Effects " + valueType + " value dimensions");
+    }
+    for (idx = 0; idx < len; idx += 1) adobepyAfterEffectsFiniteNumber(value[idx], valueType);
+    return value;
+  }
+  if (valueType === "COLOR") {
+    if (len !== 3 && len !== 4) {
+      throw new Error("Invalid After Effects COLOR value dimensions");
+    }
+    for (idx = 0; idx < len; idx += 1) adobepyAfterEffectsFiniteNumber(value[idx], "COLOR");
+    // Normalize 3-element RGB explicitly to RGBA with alpha=1 without clamping HDR channels.
+    if (len === 3) return [value[0], value[1], value[2], 1];
+    return value;
+  }
+  throw new Error("Unsupported After Effects property value type");
+}
+
+function adobepyAfterEffectsValuesMatch(actual, expected, valueType) {
+  var tol = 1e-3;
+  if (typeof expected === "number") {
+    return typeof actual === "number" && isFinite(actual) && Math.abs(actual - expected) <= tol;
+  }
+  if (!adobepyAfterEffectsIsArray(expected) || !adobepyAfterEffectsIsArray(actual)) return false;
+  if (actual.length < expected.length) return false;
+  if (valueType === "COLOR" && actual.length !== expected.length) return false;
+  if (expected.length === 3 && actual.length !== 3) return false;
+  for (var idx = 0; idx < expected.length; idx += 1) {
+    if (typeof actual[idx] !== "number" || !isFinite(actual[idx]) || Math.abs(actual[idx] - expected[idx]) > tol) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function adobepyAfterEffectsTrySerializeEase(property, methodName, index, strict, expectedDims) {
+  if (typeof property[methodName] !== "function") return [];
+  var bezier = typeof KeyframeInterpolationType !== "undefined"
+    ? KeyframeInterpolationType.BEZIER
+    : "BEZIER";
+  if (strict && typeof property.isInterpolationTypeValid === "function" && !property.isInterpolationTypeValid(bezier)) {
+    return [];
+  }
+  try {
+    return adobepyAfterEffectsSerializeEaseArray(
+      property[methodName](index),
+      strict,
+      expectedDims,
+      methodName + "(" + index + ")"
+    );
+  } catch (error) {
+    if (strict) {
+      throw new Error("After Effects keyframe temporal ease unavailable at index " + index + ": " +
+        (error && error.message ? error.message : String(error)));
+    }
+    return [];
+  }
+}
+
+function adobepyAfterEffectsSerializeKeyframes(property, strict, valueType, layer) {
+  var count = strict ? adobepyAfterEffectsRequireKeyCount(property) : Number(property.numKeys || 0);
+  if (count === 0) return [];
+  if (strict && typeof property.keyValue !== "function") {
+    throw new Error("After Effects Property.keyValue unavailable");
+  }
+  var easeDims = strict ? adobepyAfterEffectsEaseDimension(property) : 0;
   var result = [];
   for (var index = 1; index <= count; index += 1) {
+    var kt = strict ? adobepyAfterEffectsRequireKeyTime(property, index) : Number(property.keyTime(index));
+    var kv = strict
+      ? adobepyAfterEffectsRequireReadableKeyValue(property.keyValue(index), valueType, property, layer, index)
+      : property.keyValue(index);
+    var inInterp = null;
+    if (typeof property.keyInInterpolationType === "function") {
+      inInterp = strict
+        ? adobepyAfterEffectsRequireValidInterp(property.keyInInterpolationType(index), "key[" + index + "].inInterpolation")
+        : adobepyAfterEffectsInterpName(property.keyInInterpolationType(index));
+    }
+    var outInterp = null;
+    if (typeof property.keyOutInterpolationType === "function") {
+      outInterp = strict
+        ? adobepyAfterEffectsRequireValidInterp(property.keyOutInterpolationType(index), "key[" + index + "].outInterpolation")
+        : adobepyAfterEffectsInterpName(property.keyOutInterpolationType(index));
+    }
     result.push({
       index: index,
-      time: Number(property.keyTime(index)),
-      value: property.keyValue(index),
-      inInterpolation: typeof property.keyInInterpolationType === "function"
-        ? adobepyAfterEffectsInterpName(property.keyInInterpolationType(index))
-        : null,
-      outInterpolation: typeof property.keyOutInterpolationType === "function"
-        ? adobepyAfterEffectsInterpName(property.keyOutInterpolationType(index))
-        : null,
-      inEase: typeof property.keyInTemporalEase === "function"
-        ? adobepyAfterEffectsSerializeEaseArray(property.keyInTemporalEase(index))
-        : [],
-      outEase: typeof property.keyOutTemporalEase === "function"
-        ? adobepyAfterEffectsSerializeEaseArray(property.keyOutTemporalEase(index))
-        : []
+      time: kt,
+      value: kv,
+      inInterpolation: inInterp,
+      outInterpolation: outInterp,
+      inEase: adobepyAfterEffectsTrySerializeEase(property, "keyInTemporalEase", index, strict, easeDims),
+      outEase: adobepyAfterEffectsTrySerializeEase(property, "keyOutTemporalEase", index, strict, easeDims)
     });
   }
   return result;
 }
 
-function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
-  var comp = adobepyAfterEffectsRequireComp(project, compKey);
-  var layer = adobepyAfterEffectsRequireLayer(comp, layerKey);
-  var property = adobepyAfterEffectsTransformProperty(layer, String(options.property || ""));
-  var keyframes = options.keyframes || [];
+function adobepyAfterEffectsFormatBatchError(opName, stage, completed, total, failedTarget, failure, closeFailure, phaseSummary) {
+  var msg = "After Effects " + opName + " failed during " + stage +
+    " after completing " + completed + " of " + total;
+  if (phaseSummary) {
+    msg += " (" + phaseSummary + ")";
+  }
+  if (failedTarget !== null && typeof failedTarget !== "undefined") {
+    msg += " (target=" + String(failedTarget) + ")";
+  }
+  if (failure !== null) {
+    msg += ": " + failure;
+  }
+  if (closeFailure !== null) {
+    msg += "; endUndoGroup failed: " + closeFailure;
+  }
+  msg += "; partial changes may remain; inspect the layer by stable id before retrying";
+  return msg;
+}
+
+function adobepyAfterEffectsGetKeyframes(project, compKey, layerKey, propertyOrPath) {
+  var comp;
+  var layer;
+  var property;
+  var isStrict = false;
+  var valueType = null;
+  if (adobepyAfterEffectsIsArray(propertyOrPath)) {
+    isStrict = true;
+    var target = adobepyAfterEffectsPropertyTarget(project, compKey, layerKey, false);
+    comp = target.comp;
+    layer = target.layer;
+    var resolved = adobepyAfterEffectsResolveKeyframePath(layer, propertyOrPath);
+    property = resolved.property;
+    valueType = adobepyAfterEffectsCheckKeyframeProperty(layer, property, "read", true);
+  } else if (typeof propertyOrPath === "string") {
+    if (Object.prototype.hasOwnProperty.call(ADOBEPY_AE_EXTENDED_TRANSFORM_NAMES, propertyOrPath)) {
+      isStrict = true;
+      var extTarget = adobepyAfterEffectsPropertyTarget(project, compKey, layerKey, false);
+      comp = extTarget.comp;
+      layer = extTarget.layer;
+      property = adobepyAfterEffectsTransformProperty(layer, propertyOrPath);
+      valueType = adobepyAfterEffectsCheckKeyframeProperty(layer, property, "read", true);
+    } else {
+      comp = adobepyAfterEffectsRequireComp(project, compKey);
+      layer = adobepyAfterEffectsRequireLayer(comp, layerKey);
+      property = adobepyAfterEffectsTransformProperty(layer, propertyOrPath);
+      adobepyAfterEffectsCheckKeyframeProperty(layer, property, "read", false);
+    }
+  } else {
+    throw new Error("After Effects keyframe target must be a property name string or non-empty path array");
+  }
+  return adobepyAfterEffectsSerializeKeyframes(property, isStrict, valueType, layer);
+}
+
+function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options, methodName) {
+  if (!adobepyAfterEffectsIsPlainObject(options)) {
+    throw new Error("After Effects setKeyframes options object required");
+  }
+  var hasPath = Object.prototype.hasOwnProperty.call(options, "path") &&
+    typeof options.path !== "undefined" && options.path !== null;
+  var hasProperty = Object.prototype.hasOwnProperty.call(options, "property") &&
+    typeof options.property !== "undefined" && options.property !== null;
+  var hasExpectedPath = Object.prototype.hasOwnProperty.call(options, "expectedProjectPath") &&
+    typeof options.expectedProjectPath !== "undefined" && options.expectedProjectPath !== null;
+  var hasUndoName = Object.prototype.hasOwnProperty.call(options, "undoName") &&
+    typeof options.undoName !== "undefined" && options.undoName !== null;
+  if (hasPath && hasProperty) {
+    throw new Error("Specify either path or property, not both");
+  }
+  if (hasProperty && typeof options.property !== "string") {
+    throw new Error("After Effects property name must be a string");
+  }
+  var isNewAlias = hasProperty && Object.prototype.hasOwnProperty.call(ADOBEPY_AE_EXTENDED_TRANSFORM_NAMES, options.property);
+  var isProtected = hasPath || hasExpectedPath || hasUndoName || isNewAlias;
+  if (isProtected && methodName !== "setKeyframesWithOptions") {
+    throw new Error("Property path, extended aliases, expectedProjectPath, and undoName require layer.setKeyframesWithOptions");
+  }
+  var comp;
+  var layer;
+  var property;
+  var valueType = null;
+  var target = null;
+  var undoName = null;
+  if (isProtected) {
+    adobepyAfterEffectsEditFields(options, "|path|property|keyframes|expectedProjectPath|undoName|");
+    project = adobepyAfterEffectsRequireEditProject(options.expectedProjectPath);
+    undoName = adobepyAfterEffectsUndoName(options.undoName, "Set property keyframes");
+    target = adobepyAfterEffectsPropertyTarget(project, compKey, layerKey, true);
+    comp = target.comp;
+    layer = target.layer;
+    if (hasPath) {
+      var resolved = adobepyAfterEffectsResolveKeyframePath(layer, options.path);
+      property = resolved.property;
+    } else {
+      if (!options.property) throw new Error("After Effects property name must be a non-empty string");
+      property = adobepyAfterEffectsTransformProperty(layer, options.property);
+    }
+    valueType = adobepyAfterEffectsCheckKeyframeProperty(layer, property, "write", true);
+  } else {
+    adobepyAfterEffectsEditFields(options, "|property|keyframes|");
+    comp = adobepyAfterEffectsRequireComp(project, compKey);
+    layer = adobepyAfterEffectsRequireLayer(comp, layerKey);
+    property = adobepyAfterEffectsTransformProperty(layer, String(options.property || ""));
+    adobepyAfterEffectsCheckKeyframeProperty(layer, property, "write", false);
+  }
+  var keyframes = options.keyframes;
+  if (typeof keyframes === "undefined" || keyframes === null) {
+    if (isProtected) throw new Error("After Effects keyframes must be a non-empty array");
+    keyframes = [];
+  } else if (!adobepyAfterEffectsIsArray(keyframes)) {
+    throw new Error("After Effects keyframes must be an array");
+  }
+  if (isProtected && keyframes.length === 0) {
+    throw new Error("After Effects keyframes must be a non-empty array");
+  }
+  if (isProtected && keyframes.length > 10000) {
+    throw new Error("After Effects keyframes batch exceeds maximum size of 10000");
+  }
   var plans = [];
   var firstValue = -1;
+  var anyEase = false;
+  var anyCurve = false;
   var easeDims = adobepyAfterEffectsEaseDimension(property);
+  var bezier = typeof KeyframeInterpolationType !== "undefined"
+    ? KeyframeInterpolationType.BEZIER
+    : "BEZIER";
   var index;
   for (index = 0; index < keyframes.length; index += 1) {
-    var entry = keyframes[index] || {};
-    if (firstValue < 0 && typeof entry.value !== "undefined") firstValue = index;
+    var entry = keyframes[index];
+    if (isProtected) {
+      if (!adobepyAfterEffectsIsPlainObject(entry)) {
+        throw new Error("After Effects keyframes[" + index + "] must be an object");
+      }
+      for (var ek in entry) {
+        if (Object.prototype.hasOwnProperty.call(entry, ek) &&
+            !Object.prototype.hasOwnProperty.call(ADOBEPY_AE_KEYFRAME_ENTRY_FIELDS, ek)) {
+          throw new Error("Unsupported After Effects keyframe field: " + ek);
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(entry, "index") &&
+          typeof entry.index !== "undefined" && entry.index !== null) {
+        if (typeof entry.index !== "number" || !isFinite(entry.index) || entry.index < 1 || Math.floor(entry.index) !== entry.index) {
+          throw new Error("Invalid After Effects keyframe index at keyframes[" + index + "]");
+        }
+      }
+    } else {
+      entry = entry || {};
+    }
+    var hasValue = typeof entry.value !== "undefined";
+    if (firstValue < 0 && hasValue) firstValue = index;
     var time = adobepyAfterEffectsFiniteNumber(entry.time, "keyframes[" + index + "].time");
+    var plannedValue = entry.value;
+    if (isProtected && hasValue) {
+      plannedValue = adobepyAfterEffectsKeyframeValue(entry.value, valueType, property, target);
+    }
     var sharedRaw = entry.interpolation;
-    var inInterpRaw = adobepyAfterEffectsFirstDefined(entry, "inInterpolation", "in_interpolation");
-    var outInterpRaw = adobepyAfterEffectsFirstDefined(entry, "outInterpolation", "out_interpolation");
-    var inEaseRaw = adobepyAfterEffectsFirstDefined(entry, "inEase", "in_ease");
-    var outEaseRaw = adobepyAfterEffectsFirstDefined(entry, "outEase", "out_ease");
+    var inInterpRaw = adobepyAfterEffectsFirstDefined(entry, "inInterpolation", "in_interpolation", isProtected);
+    var outInterpRaw = adobepyAfterEffectsFirstDefined(entry, "outInterpolation", "out_interpolation", isProtected);
+    var inEaseRaw = adobepyAfterEffectsFirstDefined(entry, "inEase", "in_ease", isProtected);
+    var outEaseRaw = adobepyAfterEffectsFirstDefined(entry, "outEase", "out_ease", isProtected);
     var sharedInterp = typeof sharedRaw !== "undefined" && sharedRaw !== null
       ? adobepyAfterEffectsInterpValue(sharedRaw, "keyframes[" + index + "].interpolation")
       : undefined;
@@ -1152,49 +1784,156 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
       ? adobepyAfterEffectsInterpValue(outInterpRaw, "keyframes[" + index + "].outInterpolation")
       : sharedInterp;
     var inEase = typeof inEaseRaw !== "undefined" && inEaseRaw !== null
-      ? adobepyAfterEffectsBuildEaseArray(inEaseRaw, easeDims, "keyframes[" + index + "].inEase")
+      ? adobepyAfterEffectsBuildEaseArray(inEaseRaw, easeDims, "keyframes[" + index + "].inEase", isProtected)
       : undefined;
     var outEase = typeof outEaseRaw !== "undefined" && outEaseRaw !== null
-      ? adobepyAfterEffectsBuildEaseArray(outEaseRaw, easeDims, "keyframes[" + index + "].outEase")
+      ? adobepyAfterEffectsBuildEaseArray(outEaseRaw, easeDims, "keyframes[" + index + "].outEase", isProtected)
       : undefined;
+    if (isProtected && (inEase || outEase) &&
+        typeof property.isInterpolationTypeValid === "function" &&
+        !property.isInterpolationTypeValid(bezier)) {
+      throw new Error("Temporal ease is not supported for property that does not allow BEZIER interpolation");
+    }
     // Explicit interpolation wins. Only infer Bezier on a side with supplied ease.
-    var bezier = typeof KeyframeInterpolationType !== "undefined"
-      ? KeyframeInterpolationType.BEZIER
-      : "BEZIER";
     if (inEase && typeof inInterp === "undefined") inInterp = bezier;
     if (outEase && typeof outInterp === "undefined") outInterp = bezier;
+    var wantsCurve = typeof inInterp !== "undefined" || typeof outInterp !== "undefined" ||
+      typeof inEase !== "undefined" || typeof outEase !== "undefined";
+    if (inEase || outEase) anyEase = true;
+    if (wantsCurve) anyCurve = true;
+    if (isProtected && !hasValue && !wantsCurve) {
+      throw new Error("After Effects keyframes[" + index + "] must specify value or curve options");
+    }
+    if (typeof property.isInterpolationTypeValid === "function") {
+      if (typeof inInterp !== "undefined" && !property.isInterpolationTypeValid(inInterp)) {
+        throw new Error("Unsupported interpolation " + adobepyAfterEffectsInterpName(inInterp) +
+          " for keyframes[" + index + "].inInterpolation");
+      }
+      if (typeof outInterp !== "undefined" && !property.isInterpolationTypeValid(outInterp)) {
+        throw new Error("Unsupported interpolation " + adobepyAfterEffectsInterpName(outInterp) +
+          " for keyframes[" + index + "].outInterpolation");
+      }
+    }
     plans.push({
       time: time,
-      value: entry.value,
+      hasValue: hasValue,
+      value: plannedValue,
       inInterp: inInterp,
       outInterp: outInterp,
       inEase: inEase,
-      outEase: outEase
+      outEase: outEase,
+      wantsCurve: wantsCurve
     });
+  }
+  var beforeCount = 0;
+  var existingTimes = [];
+  var existingRoving = [];
+  var plannedTimes = [];
+  var plannedSlots = [];
+  var hasRovingKey = false;
+  if (isProtected) {
+    if (typeof property.keyTime !== "function") {
+      throw new Error("After Effects Property.keyTime unavailable");
+    }
+    if (typeof property.keyValue !== "function") {
+      throw new Error("After Effects Property.keyValue unavailable");
+    }
+    beforeCount = adobepyAfterEffectsRequireKeyCount(property);
+    var prevExistingTime = null;
+    for (index = 1; index <= beforeCount; index += 1) {
+      var existingKt = adobepyAfterEffectsRequireKeyTime(property, index);
+      if (prevExistingTime !== null && existingKt <= prevExistingTime) {
+        throw new Error("After Effects keyframe times are not strictly increasing at index " + index +
+          ": previous " + prevExistingTime + ", got " + existingKt);
+      }
+      prevExistingTime = existingKt;
+      existingTimes.push(existingKt);
+      var slotIsRoving = Boolean(
+        property.isSpatial &&
+        typeof property.keyRoving === "function" &&
+        property.keyRoving(index)
+      );
+      existingRoving.push(slotIsRoving);
+      if (slotIsRoving) hasRovingKey = true;
+    }
+    for (index = 0; index < existingTimes.length; index += 1) {
+      plannedSlots.push({ time: existingTimes[index], isRoving: existingRoving[index] });
+    }
+    var newValueTimes = [];
+    for (index = 0; index < plans.length; index += 1) {
+      if (!plans[index].hasValue) continue;
+      var pt = plans[index].time;
+      if (adobepyAfterEffectsFindFirstInSorted(existingTimes, pt, 1e-9) === 0) {
+        newValueTimes.push(pt);
+      }
+    }
+    newValueTimes.sort(function (a, b) { return a - b; });
+    var lastNewTime = null;
+    for (index = 0; index < newValueTimes.length; index += 1) {
+      if (lastNewTime === null || Math.abs(newValueTimes[index] - lastNewTime) > 1e-9) {
+        plannedSlots.push({ time: newValueTimes[index], isRoving: false });
+        lastNewTime = newValueTimes[index];
+      }
+    }
+    plannedSlots.sort(function (a, b) { return a.time - b.time; });
+    for (index = 0; index < plannedSlots.length; index += 1) {
+      plannedTimes.push(plannedSlots[index].time);
+    }
+    if (firstValue >= 0 && typeof property.setValueAtTime !== "function") {
+      throw new Error("After Effects Property.setValueAtTime unavailable");
+    }
+    if (anyCurve) {
+      if (typeof property.setInterpolationTypeAtKey !== "function" ||
+          typeof property.keyInInterpolationType !== "function" ||
+          typeof property.keyOutInterpolationType !== "function" ||
+          typeof property.nearestKeyIndex !== "function" ||
+          typeof property.keyTime !== "function") {
+        throw new Error("After Effects keyframe interpolation methods unavailable");
+      }
+    }
+    if (anyEase) {
+      if (typeof property.setTemporalEaseAtKey !== "function" ||
+          typeof property.keyInTemporalEase !== "function" ||
+          typeof property.keyOutTemporalEase !== "function") {
+        throw new Error("After Effects keyframe temporal ease methods unavailable");
+      }
+      if (beforeCount > 0) {
+        adobepyAfterEffectsRequireEaseArray(property.keyInTemporalEase(1), easeDims, "key[1].inEase");
+        adobepyAfterEffectsRequireEaseArray(property.keyOutTemporalEase(1), easeDims, "key[1].outEase");
+      }
+    }
   }
   // Value writes can retime roving keys onto later target times. Preflight the whole batch
   // before any write so an unsafe batch cannot leave a partially modified animation.
   if (firstValue >= 0 && property.isSpatial) {
-    var hasRovingKey = false;
-    for (index = 1; index <= Number(property.numKeys || 0); index += 1) {
-      if (typeof property.keyRoving === "function" && property.keyRoving(index)) {
-        hasRovingKey = true;
-        break;
+    if (!isProtected) {
+      for (index = 1; index <= Number(property.numKeys || 0); index += 1) {
+        if (typeof property.keyRoving === "function" && property.keyRoving(index)) {
+          hasRovingKey = true;
+          break;
+        }
       }
     }
     if (hasRovingKey) {
       for (index = 0; index < plans.length; index += 1) {
         var planned = plans[index];
-        var plansValue = typeof planned.value !== "undefined";
-        var plansCurve = typeof planned.inInterp !== "undefined" || typeof planned.outInterp !== "undefined" ||
-          typeof planned.inEase !== "undefined" || typeof planned.outEase !== "undefined";
+        var plansValue = planned.hasValue;
+        var plansCurve = planned.wantsCurve;
         if (!plansValue && !plansCurve) continue;
         var targetIdx = adobepyAfterEffectsFindKeyIndex(property, planned.time);
         // Curves may run after a value write retimes a roving key. The first value
         // write runs before any retiming, so single or leading value-only writes
         // (including creating a new key or updating a roving key) remain safe.
-        if (plansValue && index !== firstValue && (!targetIdx || property.keyRoving(targetIdx))) {
-          throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+        if (plansValue && index !== firstValue) {
+          if (isProtected) {
+            var matchedExistingIdx = adobepyAfterEffectsFindFirstInSorted(existingTimes, planned.time, 1e-9);
+            var exactFixedMatch = matchedExistingIdx > 0 && !existingRoving[matchedExistingIdx - 1];
+            if (!exactFixedMatch) {
+              throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+            }
+          } else if (!targetIdx || property.keyRoving(targetIdx)) {
+            throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
+          }
         }
         if (plansCurve && (index !== firstValue || (targetIdx && property.keyRoving(targetIdx)))) {
           throw new Error("Cannot target a roving key after a value write. Write values separately, then read back key times.");
@@ -1204,40 +1943,619 @@ function adobepyAfterEffectsSetKeyframes(project, compKey, layerKey, options) {
   }
   for (index = 0; index < plans.length; index += 1) {
     var pending = plans[index];
-    pending.wantsCurve = typeof pending.inInterp !== "undefined" || typeof pending.outInterp !== "undefined" ||
-      typeof pending.inEase !== "undefined" || typeof pending.outEase !== "undefined";
+    if (isProtected && pending.hasValue) {
+      var valSlotIdx = adobepyAfterEffectsFindFirstInSorted(plannedTimes, pending.time, 1e-9);
+      if (valSlotIdx > 0) {
+        pending.canonicalTime = plannedSlots[valSlotIdx - 1].time;
+        pending.boundIndex = valSlotIdx;
+        pending.isRoving = plannedSlots[valSlotIdx - 1].isRoving;
+      }
+    }
     if (!pending.wantsCurve) continue;
-    pending.keyIndex = adobepyAfterEffectsFindKeyIndex(property, pending.time);
-    var found = pending.keyIndex > 0;
-    for (var other = 0; !found && other < plans.length; other += 1) {
-      found = typeof plans[other].value !== "undefined" && Math.abs(plans[other].time - pending.time) <= 1e-4;
-    }
-    if (!found) throw new Error("Unable to locate keyframe at time " + pending.time);
-  }
-  for (index = 0; index < plans.length; index += 1) {
-    if (typeof plans[index].value !== "undefined") {
-      property.setValueAtTime(plans[index].time, plans[index].value);
-    }
-  }
-  for (index = 0; index < plans.length; index += 1) {
-    var plan = plans[index];
-    if (!plan.wantsCurve) continue;
-    // Easing can retime roving keys. Only value writes can insert keys and shift indices.
-    var keyIndex = firstValue < 0 ? plan.keyIndex : adobepyAfterEffectsFindKeyIndex(property, plan.time);
-    if (!keyIndex) throw new Error("Unable to locate keyframe at time " + plan.time);
-    // Capture both sides first: setting temporal ease may reset interpolation on the side the caller omitted.
-    var resolvedInInterp = typeof plan.inInterp !== "undefined" ? plan.inInterp : property.keyInInterpolationType(keyIndex);
-    var resolvedOutInterp = typeof plan.outInterp !== "undefined" ? plan.outInterp : property.keyOutInterpolationType(keyIndex);
-    if (typeof plan.inEase !== "undefined" || typeof plan.outEase !== "undefined") {
-      property.setTemporalEaseAtKey(
-        keyIndex,
-        typeof plan.inEase !== "undefined" ? plan.inEase : property.keyInTemporalEase(keyIndex),
-        typeof plan.outEase !== "undefined" ? plan.outEase : property.keyOutTemporalEase(keyIndex)
+    pending.keyIndex = isProtected
+      ? adobepyAfterEffectsFindUniqueIndexInSorted(existingTimes, pending.time, 1e-4)
+      : adobepyAfterEffectsFindKeyIndex(property, pending.time);
+    if (isProtected) {
+      var plannedIdx = adobepyAfterEffectsFindUniqueIndexInSorted(
+        plannedTimes,
+        pending.time,
+        1e-4,
+        "planned keys"
       );
+      if (plannedIdx === 0) {
+        throw new Error("Unable to locate keyframe at time " + pending.time);
+      }
+      pending.canonicalTime = plannedSlots[plannedIdx - 1].time;
+      pending.boundIndex = plannedIdx;
+      pending.isRoving = plannedSlots[plannedIdx - 1].isRoving;
+      if (pending.keyIndex > 0) {
+        if (!pending.hasValue) {
+          adobepyAfterEffectsRequireReadableKeyValue(
+            property.keyValue(pending.keyIndex),
+            valueType,
+            property,
+            layer,
+            pending.keyIndex
+          );
+        }
+        if (typeof pending.inInterp === "undefined") {
+          adobepyAfterEffectsRequireValidInterp(property.keyInInterpolationType(pending.keyIndex), "key[" + pending.keyIndex + "].inInterpolation");
+        }
+        if (typeof pending.outInterp === "undefined") {
+          adobepyAfterEffectsRequireValidInterp(property.keyOutInterpolationType(pending.keyIndex), "key[" + pending.keyIndex + "].outInterpolation");
+        }
+        if (pending.inEase || pending.outEase) {
+          if (typeof pending.inEase === "undefined") {
+            adobepyAfterEffectsRequireEaseArray(property.keyInTemporalEase(pending.keyIndex), easeDims, "key[" + pending.keyIndex + "].inEase");
+          }
+          if (typeof pending.outEase === "undefined") {
+            adobepyAfterEffectsRequireEaseArray(property.keyOutTemporalEase(pending.keyIndex), easeDims, "key[" + pending.keyIndex + "].outEase");
+          }
+        }
+      }
+    } else {
+      var found = pending.keyIndex > 0;
+      for (var other = 0; !found && other < plans.length; other += 1) {
+        found = plans[other].hasValue && Math.abs(plans[other].time - pending.time) <= 1e-4;
+      }
+      if (!found) throw new Error("Unable to locate keyframe at time " + pending.time);
     }
-    property.setInterpolationTypeAtKey(keyIndex, resolvedInInterp, resolvedOutInterp);
   }
+  var expectedByTime = [];
+  var fixedPlannedTimes = [];
+  if (isProtected) {
+    for (index = 0; index < plannedSlots.length; index += 1) {
+      if (!plannedSlots[index].isRoving) fixedPlannedTimes.push(plannedSlots[index].time);
+    }
+  }
+  var minSetGap = isProtected ? adobepyAfterEffectsMinPositiveGap(fixedPlannedTimes) : 0;
+  var setTimeTol = isProtected && minSetGap > 0 ? Math.min(1e-4, minSetGap / 4) : 1e-4;
+  if (isProtected) {
+    var expectedByBoundIndex = {};
+    for (index = 0; index < plans.length; index += 1) {
+      var pItem = plans[index];
+      var expBoundIndex = pItem.boundIndex;
+      var expTime = typeof pItem.canonicalTime === "number" ? pItem.canonicalTime : pItem.time;
+      var expIsRoving = Boolean(pItem.isRoving);
+      var expKey = String(expBoundIndex);
+      var existingExp = Object.prototype.hasOwnProperty.call(expectedByBoundIndex, expKey)
+        ? expectedByBoundIndex[expKey]
+        : null;
+      if (!existingExp) {
+        existingExp = {
+          boundIndex: expBoundIndex,
+          time: expTime,
+          isRoving: expIsRoving,
+          hasValue: false,
+          value: undefined,
+          inInterp: undefined,
+          outInterp: undefined,
+          inEase: undefined,
+          outEase: undefined
+        };
+        expectedByBoundIndex[expKey] = existingExp;
+        expectedByTime.push(existingExp);
+      }
+      if (pItem.hasValue) {
+        existingExp.hasValue = true;
+        existingExp.value = pItem.value;
+      }
+      if (typeof pItem.inInterp !== "undefined") existingExp.inInterp = pItem.inInterp;
+      if (typeof pItem.outInterp !== "undefined") existingExp.outInterp = pItem.outInterp;
+      if (typeof pItem.inEase !== "undefined") existingExp.inEase = pItem.inEase;
+      if (typeof pItem.outEase !== "undefined") existingExp.outEase = pItem.outEase;
+    }
+  }
+  var stage = "preflight";
+  var valuesWritten = 0;
+  var curvesApplied = 0;
+  var verifiedCount = 0;
+  var totalValueOps = 0;
+  var totalCurveOps = 0;
+  for (index = 0; index < plans.length; index += 1) {
+    if (plans[index].hasValue) totalValueOps += 1;
+    if (plans[index].wantsCurve) totalCurveOps += 1;
+  }
+  var failedTarget = null;
+  function applyKeyframeBatch() {
+    stage = "setValueAtTime";
+    for (index = 0; index < plans.length; index += 1) {
+      if (plans[index].hasValue) {
+        failedTarget = "time=" + plans[index].time;
+        property.setValueAtTime(plans[index].time, plans[index].value);
+        valuesWritten += 1;
+      }
+    }
+    stage = "setCurve";
+    var postValueTimes = null;
+    if (isProtected && !hasRovingKey && firstValue >= 0 && anyCurve) {
+      var postCount = adobepyAfterEffectsRequireKeyCount(property);
+      postValueTimes = [];
+      var prevPostTime = null;
+      for (var pki = 1; pki <= postCount; pki += 1) {
+        var postKt = adobepyAfterEffectsRequireKeyTime(property, pki);
+        if (prevPostTime !== null && postKt <= prevPostTime) {
+          throw new Error("After Effects keyframe times are not strictly increasing at index " + pki +
+            ": previous " + prevPostTime + ", got " + postKt);
+        }
+        prevPostTime = postKt;
+        postValueTimes.push(postKt);
+      }
+    }
+    for (index = 0; index < plans.length; index += 1) {
+      var plan = plans[index];
+      if (!plan.wantsCurve) continue;
+      var targetTime = isProtected && typeof plan.canonicalTime === "number" ? plan.canonicalTime : plan.time;
+      failedTarget = "time=" + targetTime;
+      // Easing can retime roving keys. Only value writes can insert keys and shift indices.
+      var keyIndex;
+      if (firstValue < 0) {
+        keyIndex = plan.keyIndex;
+      } else if (isProtected && hasRovingKey) {
+        keyIndex = plan.boundIndex;
+        if (!plan.isRoving) {
+          var curveActualTime = adobepyAfterEffectsRequireKeyTime(property, keyIndex);
+          if (Math.abs(curveActualTime - targetTime) > setTimeTol) {
+            throw new Error("After Effects keyframe time mismatch at index " + keyIndex +
+              ": expected " + targetTime + ", got " + curveActualTime);
+          }
+        }
+      } else if (isProtected) {
+        keyIndex = adobepyAfterEffectsFindUniqueIndexInSorted(postValueTimes, targetTime, setTimeTol);
+      } else {
+        keyIndex = adobepyAfterEffectsFindKeyIndex(property, plan.time);
+      }
+      if (!keyIndex) throw new Error("Unable to locate keyframe at time " + targetTime);
+      // Capture both sides first: setting temporal ease may reset interpolation on the side the caller omitted.
+      var resolvedInInterp = typeof plan.inInterp !== "undefined" ? plan.inInterp : property.keyInInterpolationType(keyIndex);
+      var resolvedOutInterp = typeof plan.outInterp !== "undefined" ? plan.outInterp : property.keyOutInterpolationType(keyIndex);
+      if (typeof plan.inEase !== "undefined" || typeof plan.outEase !== "undefined") {
+        property.setTemporalEaseAtKey(
+          keyIndex,
+          typeof plan.inEase !== "undefined" ? plan.inEase : property.keyInTemporalEase(keyIndex),
+          typeof plan.outEase !== "undefined" ? plan.outEase : property.keyOutTemporalEase(keyIndex)
+        );
+      }
+      property.setInterpolationTypeAtKey(keyIndex, resolvedInInterp, resolvedOutInterp);
+      curvesApplied += 1;
+    }
+    if (isProtected) {
+      stage = "readback";
+      failedTarget = null;
+      var finalCount = adobepyAfterEffectsRequireKeyCount(property);
+      if (finalCount < 1) {
+        throw new Error("After Effects keyframe readback returned empty key set");
+      }
+      if (finalCount !== plannedSlots.length) {
+        throw new Error("After Effects keyframe count mismatch after set: expected " + plannedSlots.length + ", got " + finalCount);
+      }
+      var prevActualSetTime = null;
+      var readbackTimes = [];
+      for (index = 0; index < finalCount; index += 1) {
+        failedTarget = "index=" + (index + 1);
+        var actualSetTime = adobepyAfterEffectsRequireKeyTime(property, index + 1);
+        if (prevActualSetTime !== null && actualSetTime <= prevActualSetTime) {
+          throw new Error("After Effects keyframe times are not strictly increasing at index " + (index + 1) +
+            ": previous " + prevActualSetTime + ", got " + actualSetTime);
+        }
+        prevActualSetTime = actualSetTime;
+        readbackTimes.push(actualSetTime);
+        if (!plannedSlots[index].isRoving && Math.abs(actualSetTime - plannedSlots[index].time) > setTimeTol) {
+          throw new Error("After Effects keyframe time mismatch at index " + (index + 1) +
+            ": expected " + plannedSlots[index].time + ", got " + actualSetTime);
+        }
+      }
+      var verifyTol = setTimeTol;
+      for (index = 0; index < expectedByTime.length; index += 1) {
+        var exp = expectedByTime[index];
+        var verifyIdx = exp.boundIndex;
+        failedTarget = exp.isRoving ? ("index=" + verifyIdx) : ("time=" + exp.time);
+        if (!verifyIdx || verifyIdx < 1 || verifyIdx > finalCount) {
+          throw new Error("After Effects keyframe readback missing bound key at index " + verifyIdx);
+        }
+        if (!exp.isRoving) {
+          var verifiedTime = readbackTimes[verifyIdx - 1];
+          if (Math.abs(verifiedTime - exp.time) > verifyTol) {
+            throw new Error("After Effects keyframe time mismatch at index " + verifyIdx +
+              ": expected " + exp.time + ", got " + verifiedTime);
+          }
+        }
+        var actualVal = adobepyAfterEffectsRequireReadableKeyValue(property.keyValue(verifyIdx), valueType, property, layer, verifyIdx);
+        if (exp.hasValue && !adobepyAfterEffectsValuesMatch(actualVal, exp.value, valueType)) {
+          throw new Error("After Effects keyframe value readback mismatch at " + failedTarget);
+        }
+        if (typeof exp.inInterp !== "undefined" && typeof property.keyInInterpolationType === "function") {
+          var actualIn = adobepyAfterEffectsInterpName(property.keyInInterpolationType(verifyIdx));
+          var wantIn = adobepyAfterEffectsInterpName(exp.inInterp);
+          if (actualIn !== wantIn) {
+            throw new Error("After Effects keyframe inInterpolation readback mismatch at " + failedTarget + ": expected " + wantIn + ", got " + actualIn);
+          }
+        }
+        if (typeof exp.outInterp !== "undefined" && typeof property.keyOutInterpolationType === "function") {
+          var actualOut = adobepyAfterEffectsInterpName(property.keyOutInterpolationType(verifyIdx));
+          var wantOut = adobepyAfterEffectsInterpName(exp.outInterp);
+          if (actualOut !== wantOut) {
+            throw new Error("After Effects keyframe outInterpolation readback mismatch at " + failedTarget + ": expected " + wantOut + ", got " + actualOut);
+          }
+        }
+        if (typeof exp.inEase !== "undefined") {
+          var actualInEase = adobepyAfterEffectsTrySerializeEase(property, "keyInTemporalEase", verifyIdx, true, easeDims);
+          if (!adobepyAfterEffectsEaseMatches(actualInEase, exp.inEase)) {
+            throw new Error("After Effects keyframe inEase readback mismatch at " + failedTarget);
+          }
+        }
+        if (typeof exp.outEase !== "undefined") {
+          var actualOutEase = adobepyAfterEffectsTrySerializeEase(property, "keyOutTemporalEase", verifyIdx, true, easeDims);
+          if (!adobepyAfterEffectsEaseMatches(actualOutEase, exp.outEase)) {
+            throw new Error("After Effects keyframe outEase readback mismatch at " + failedTarget);
+          }
+        }
+        verifiedCount += 1;
+      }
+    }
+  }
+  if (isProtected) {
+    adobepyAfterEffectsRequireUndoGroup();
+    var failure = null;
+    var closeFailure = null;
+    app.beginUndoGroup(undoName);
+    try {
+      applyKeyframeBatch();
+      stage = "endUndoGroup";
+      failedTarget = null;
+    } catch (error) {
+      failure = error && error.message ? String(error.message) : String(error);
+    } finally {
+      try {
+        app.endUndoGroup();
+      } catch (closeError) {
+        closeFailure = closeError && closeError.message ? String(closeError.message) : String(closeError);
+      }
+    }
+    if (failure !== null || closeFailure !== null) {
+      var stageCompleted = stage === "setValueAtTime"
+        ? valuesWritten
+        : (stage === "setCurve" ? curvesApplied : verifiedCount);
+      var stageTotal = stage === "setValueAtTime"
+        ? totalValueOps
+        : (stage === "setCurve" ? totalCurveOps : expectedByTime.length);
+      var phaseSummary = "values=" + valuesWritten + "/" + totalValueOps +
+        ", curves=" + curvesApplied + "/" + totalCurveOps +
+        ", verified=" + verifiedCount + "/" + expectedByTime.length;
+      throw new Error(adobepyAfterEffectsFormatBatchError("setKeyframesWithOptions", stage, stageCompleted, stageTotal, failedTarget, failure, closeFailure, phaseSummary));
+    }
+    var layerResult = adobepyAfterEffectsLayer(layer, comp);
+    if (!layerResult || String(layerResult.compId) !== String(adobepySafeValue(comp, "id")) ||
+        String(layerResult.id) !== String(adobepySafeValue(layer, "id"))) {
+      throw new Error("After Effects layer identity mismatch after setKeyframesWithOptions; inspect the layer before retrying");
+    }
+    return layerResult;
+  }
+  applyKeyframeBatch();
   return adobepyAfterEffectsLayer(layer, comp);
+}
+
+function adobepyAfterEffectsRemoveKeyframes(project, compKey, layerKey, options) {
+  if (!adobepyAfterEffectsIsPlainObject(options)) {
+    throw new Error("After Effects removeKeyframes options object required");
+  }
+  adobepyAfterEffectsEditFields(
+    options,
+    "|path|property|indices|times|startTime|endTime|all|timeTolerance|expectedProjectPath|undoName|"
+  );
+  project = adobepyAfterEffectsRequireEditProject(options.expectedProjectPath);
+  var undoName = adobepyAfterEffectsUndoName(options.undoName, "Remove property keyframes");
+  var target = adobepyAfterEffectsPropertyTarget(project, compKey, layerKey, true);
+  var comp = target.comp;
+  var layer = target.layer;
+  var hasPath = Object.prototype.hasOwnProperty.call(options, "path") &&
+    typeof options.path !== "undefined" && options.path !== null;
+  var hasProperty = Object.prototype.hasOwnProperty.call(options, "property") &&
+    typeof options.property !== "undefined" && options.property !== null;
+  if (hasPath === hasProperty) {
+    throw new Error("Specify either path or property, not both");
+  }
+  var property;
+  var canonicalPath;
+  var resolvedSegments;
+  if (hasPath) {
+    var resolved = adobepyAfterEffectsResolveKeyframePath(layer, options.path);
+    property = resolved.property;
+    canonicalPath = resolved.path;
+    resolvedSegments = resolved.segments;
+  } else {
+    if (typeof options.property !== "string" || options.property.length === 0) {
+      throw new Error("After Effects property name must be a non-empty string");
+    }
+    property = adobepyAfterEffectsTransformProperty(layer, options.property);
+    var propMn = String(adobepySafeValue(property, "matchName") || options.property);
+    var txGroup = adobepySafeValue(layer, "property") ? layer.property("ADBE Transform Group") : null;
+    canonicalPath = ["ADBE Transform Group", propMn];
+    resolvedSegments = [
+      {
+        matchName: "ADBE Transform Group",
+        name: adobepyStringOrNull(adobepySafeValue(txGroup, "name")),
+        matchedBy: "matchName"
+      },
+      {
+        matchName: adobepyStringOrNull(adobepySafeValue(property, "matchName")),
+        name: adobepyStringOrNull(adobepySafeValue(property, "name")),
+        matchedBy: (options.property === propMn ||
+          Object.prototype.hasOwnProperty.call(ADOBEPY_AE_LEGACY_TRANSFORM_NAMES, options.property) ||
+          Object.prototype.hasOwnProperty.call(ADOBEPY_AE_EXTENDED_TRANSFORM_NAMES, options.property))
+          ? "matchName"
+          : "name"
+      }
+    ];
+  }
+  var valueType = adobepyAfterEffectsCheckKeyframeProperty(layer, property, "remove", true);
+  if (typeof property.removeKey !== "function") {
+    throw new Error("After Effects Property.removeKey unavailable");
+  }
+  var hasTolerance = Object.prototype.hasOwnProperty.call(options, "timeTolerance") &&
+    typeof options.timeTolerance !== "undefined" && options.timeTolerance !== null;
+  var hasIndices = Object.prototype.hasOwnProperty.call(options, "indices") &&
+    typeof options.indices !== "undefined" && options.indices !== null;
+  var hasTimes = Object.prototype.hasOwnProperty.call(options, "times") &&
+    typeof options.times !== "undefined" && options.times !== null;
+  var hasStart = Object.prototype.hasOwnProperty.call(options, "startTime") &&
+    typeof options.startTime !== "undefined" && options.startTime !== null;
+  var hasEnd = Object.prototype.hasOwnProperty.call(options, "endTime") &&
+    typeof options.endTime !== "undefined" && options.endTime !== null;
+  var hasAll = Object.prototype.hasOwnProperty.call(options, "all") &&
+    typeof options.all !== "undefined" && options.all !== null;
+  if (hasStart !== hasEnd) {
+    throw new Error("startTime and endTime must be provided together");
+  }
+  var hasRange = hasStart && hasEnd;
+  var selectorCount = (hasIndices ? 1 : 0) + (hasTimes ? 1 : 0) + (hasRange ? 1 : 0) + (hasAll ? 1 : 0);
+  if (selectorCount !== 1) {
+    throw new Error("Specify exactly one selector: indices, times, startTime/endTime, or all");
+  }
+  if (hasTolerance && !hasTimes) {
+    throw new Error("After Effects timeTolerance is only supported with the times selector");
+  }
+  var tolerance = 1e-4;
+  if (hasTolerance) {
+    tolerance = adobepyAfterEffectsFiniteNumber(options.timeTolerance, "timeTolerance");
+    if (tolerance < 0 || tolerance > 0.5) {
+      throw new Error("After Effects timeTolerance must be within [0, 0.5]");
+    }
+  }
+  if (hasAll && options.all !== true) {
+    throw new Error("After Effects all selector must be boolean true");
+  }
+  var beforeCount = adobepyAfterEffectsRequireKeyCount(property);
+  var keyTimes = [];
+  var keyRoving = [];
+  var i;
+  for (i = 1; i <= beforeCount; i += 1) {
+    keyTimes.push(adobepyAfterEffectsRequireKeyTime(property, i));
+    keyRoving.push(Boolean(
+      property.isSpatial &&
+      i > 1 &&
+      i < beforeCount &&
+      typeof property.keyRoving === "function" &&
+      property.keyRoving(i)
+    ));
+  }
+  var targetIndices = [];
+  var seen = {};
+  if (hasIndices) {
+    if (!adobepyAfterEffectsIsArray(options.indices) || options.indices.length === 0) {
+      throw new Error("After Effects indices must be a non-empty array");
+    }
+    for (i = 0; i < options.indices.length; i += 1) {
+      var rawIdx = options.indices[i];
+      if (typeof rawIdx !== "number" || !isFinite(rawIdx) || Math.floor(rawIdx) !== rawIdx || rawIdx < 1) {
+        throw new Error("After Effects keyframe indices must be 1-based positive integers");
+      }
+      if (rawIdx > beforeCount) {
+        throw new Error("After Effects keyframe index out of range: " + rawIdx + " (numKeys=" + beforeCount + ")");
+      }
+      if (Object.prototype.hasOwnProperty.call(seen, String(rawIdx))) {
+        throw new Error("Duplicate After Effects keyframe index: " + rawIdx);
+      }
+      seen[String(rawIdx)] = true;
+      targetIndices.push(rawIdx);
+    }
+  } else if (hasTimes) {
+    if (!adobepyAfterEffectsIsArray(options.times) || options.times.length === 0) {
+      throw new Error("After Effects times must be a non-empty array");
+    }
+    for (i = 0; i < options.times.length; i += 1) {
+      var reqTime = adobepyAfterEffectsFiniteNumber(options.times[i], "times[" + i + "]");
+      var matches = [];
+      for (var k = 0; k < keyTimes.length; k += 1) {
+        if (Math.abs(keyTimes[k] - reqTime) <= tolerance) {
+          matches.push(k + 1);
+        }
+      }
+      if (matches.length === 0) {
+        throw new Error("Unable to locate keyframe at time " + reqTime);
+      }
+      if (matches.length > 1) {
+        throw new Error("Ambiguous keyframe time " + reqTime + " matched multiple indices: " + matches.join(", "));
+      }
+      var matchedIdx = matches[0];
+      if (Object.prototype.hasOwnProperty.call(seen, String(matchedIdx))) {
+        throw new Error("Duplicate After Effects keyframe target from times selector at index " + matchedIdx);
+      }
+      seen[String(matchedIdx)] = true;
+      targetIndices.push(matchedIdx);
+    }
+  } else if (hasRange) {
+    var startTime = adobepyAfterEffectsFiniteNumber(options.startTime, "startTime");
+    var endTime = adobepyAfterEffectsFiniteNumber(options.endTime, "endTime");
+    if (startTime > endTime) {
+      throw new Error("startTime must be less than or equal to endTime");
+    }
+    // Exact closed interval [startTime, endTime]; timeTolerance is rejected for ranges.
+    for (i = 0; i < keyTimes.length; i += 1) {
+      if (keyTimes[i] >= startTime && keyTimes[i] <= endTime) {
+        seen[String(i + 1)] = true;
+        targetIndices.push(i + 1);
+      }
+    }
+  } else if (hasAll) {
+    for (i = 1; i <= beforeCount; i += 1) {
+      seen[String(i)] = true;
+      targetIndices.push(i);
+    }
+  }
+  var removedIndices = targetIndices.slice(0).sort(function (a, b) { return a - b; });
+  var removedTimes = [];
+  for (i = 0; i < removedIndices.length; i += 1) {
+    removedTimes.push(keyTimes[removedIndices[i] - 1]);
+  }
+  var expectedRemainingTimes = [];
+  var expectedRemainingIndices = [];
+  var expectedRemainingRoving = [];
+  for (i = 0; i < keyTimes.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(seen, String(i + 1))) {
+      expectedRemainingTimes.push(keyTimes[i]);
+      expectedRemainingIndices.push(i + 1);
+      expectedRemainingRoving.push(keyRoving[i]);
+    }
+  }
+  var expectedRemainingValues = [];
+  if (expectedRemainingTimes.length > 0) {
+    if (typeof property.keyValue !== "function") {
+      throw new Error("After Effects Property.keyValue unavailable");
+    }
+    var rmEaseDims = adobepyAfterEffectsEaseDimension(property);
+    for (i = 0; i < expectedRemainingIndices.length; i += 1) {
+      var remIdx = expectedRemainingIndices[i];
+      expectedRemainingValues.push(
+        adobepyAfterEffectsRequireReadableKeyValue(
+          property.keyValue(remIdx),
+          valueType,
+          property,
+          layer,
+          remIdx
+        )
+      );
+      if (typeof property.keyInInterpolationType === "function") {
+        adobepyAfterEffectsRequireValidInterp(
+          property.keyInInterpolationType(remIdx),
+          "key[" + remIdx + "].inInterpolation"
+        );
+      }
+      if (typeof property.keyOutInterpolationType === "function") {
+        adobepyAfterEffectsRequireValidInterp(
+          property.keyOutInterpolationType(remIdx),
+          "key[" + remIdx + "].outInterpolation"
+        );
+      }
+      adobepyAfterEffectsTrySerializeEase(property, "keyInTemporalEase", remIdx, true, rmEaseDims);
+      adobepyAfterEffectsTrySerializeEase(property, "keyOutTemporalEase", remIdx, true, rmEaseDims);
+    }
+  }
+  var descIndices = removedIndices.slice(0).reverse();
+  var rmFailure = null;
+  var rmCloseFailure = null;
+  var rmCompleted = 0;
+  var rmStage = "removeKey";
+  var rmFailedTarget = null;
+  if (descIndices.length > 0) {
+    adobepyAfterEffectsRequireUndoGroup();
+    app.beginUndoGroup(undoName);
+    try {
+      for (i = 0; i < descIndices.length; i += 1) {
+        rmFailedTarget = "index=" + descIndices[i];
+        property.removeKey(descIndices[i]);
+        rmCompleted += 1;
+      }
+      rmStage = "endUndoGroup";
+      rmFailedTarget = null;
+    } catch (rmErr) {
+      rmFailure = rmErr && rmErr.message ? String(rmErr.message) : String(rmErr);
+    } finally {
+      try {
+        app.endUndoGroup();
+      } catch (rmCloseErr) {
+        rmCloseFailure = rmCloseErr && rmCloseErr.message ? String(rmCloseErr.message) : String(rmCloseErr);
+      }
+    }
+    if (rmFailure !== null || rmCloseFailure !== null) {
+      throw new Error(adobepyAfterEffectsFormatBatchError(
+        "removeKeyframes",
+        rmStage,
+        rmCompleted,
+        descIndices.length,
+        rmFailedTarget,
+        rmFailure,
+        rmCloseFailure,
+        "removed=" + rmCompleted + "/" + descIndices.length
+      ));
+    }
+  }
+  var remainingCount;
+  var remainingKeyframes;
+  var retimedRemainingKeys = [];
+  try {
+    remainingCount = adobepyAfterEffectsRequireKeyCount(property);
+    var expectedRemaining = beforeCount - descIndices.length;
+    if (remainingCount !== expectedRemaining) {
+      throw new Error("After Effects keyframe removal count mismatch: expected " + expectedRemaining + ", got " + remainingCount);
+    }
+    remainingKeyframes = adobepyAfterEffectsSerializeKeyframes(property, true, valueType, layer);
+    if (remainingKeyframes.length !== expectedRemainingTimes.length) {
+      throw new Error("After Effects remaining keyframe list mismatch: expected " + expectedRemainingTimes.length + ", got " + remainingKeyframes.length);
+    }
+    var minRmGap = adobepyAfterEffectsMinPositiveGap(expectedRemainingTimes, removedTimes);
+    var rmTimeTol = minRmGap > 0 ? Math.min(1e-6, minRmGap / 4) : 1e-6;
+    for (i = 0; i < expectedRemainingTimes.length; i += 1) {
+      rmFailedTarget = "index=" + (i + 1);
+      if (i > 0 && remainingKeyframes[i].time <= remainingKeyframes[i - 1].time) {
+        throw new Error("After Effects remaining keyframe times are not strictly increasing at index " + (i + 1) +
+          ": previous " + remainingKeyframes[i - 1].time + ", got " + remainingKeyframes[i].time);
+      }
+      var timeDelta = Math.abs(remainingKeyframes[i].time - expectedRemainingTimes[i]);
+      if (descIndices.length > 0 && expectedRemainingRoving[i]) {
+        if (remainingKeyframes[i].time !== expectedRemainingTimes[i]) {
+          retimedRemainingKeys.push({
+            index: i + 1,
+            previousTime: expectedRemainingTimes[i],
+            time: remainingKeyframes[i].time
+          });
+        }
+      } else if (timeDelta > rmTimeTol) {
+        throw new Error("After Effects remaining keyframe time mismatch: expected " + expectedRemainingTimes[i] + ", got " + remainingKeyframes[i].time);
+      }
+      if (!adobepyAfterEffectsValuesMatch(remainingKeyframes[i].value, expectedRemainingValues[i], valueType)) {
+        throw new Error("After Effects remaining keyframe value mismatch at index " + (i + 1));
+      }
+    }
+  } catch (readErr) {
+    throw new Error(adobepyAfterEffectsFormatBatchError(
+      "removeKeyframes",
+      "readback",
+      rmCompleted,
+      descIndices.length,
+      rmFailedTarget,
+      readErr && readErr.message ? String(readErr.message) : String(readErr),
+      null,
+      "removed=" + rmCompleted + "/" + descIndices.length
+    ));
+  }
+  var removeReceipt = {
+    compId: adobepySafeValue(comp, "id"),
+    layerId: adobepySafeValue(layer, "id"),
+    path: canonicalPath,
+    resolvedSegments: resolvedSegments,
+    propertyName: String(adobepySafeValue(property, "name") || ""),
+    matchName: String(adobepySafeValue(property, "matchName") || ""),
+    removedCount: descIndices.length,
+    removedIndices: removedIndices,
+    removedTimes: removedTimes,
+    remainingCount: remainingCount,
+    remainingKeyframes: remainingKeyframes
+  };
+  if (retimedRemainingKeys.length > 0) {
+    removeReceipt.retimedRemainingKeys = retimedRemainingKeys;
+  }
+  return removeReceipt;
 }
 
 function adobepyAfterEffectsMoveLayer(project, compKey, layerKey, method, targetKey) {
@@ -1258,7 +2576,14 @@ function adobepyAfterEffectsTransformProperty(layer, name) {
     position: "ADBE Position",
     scale: "ADBE Scale",
     rotation: "ADBE Rotate Z",
-    opacity: "ADBE Opacity"
+    opacity: "ADBE Opacity",
+    x_rotation: "ADBE Rotate X",
+    y_rotation: "ADBE Rotate Y",
+    z_rotation: "ADBE Rotate Z",
+    orientation: "ADBE Orientation",
+    x_position: "ADBE Position_0",
+    y_position: "ADBE Position_1",
+    z_position: "ADBE Position_2"
   };
   var matchName = names[name] || name;
   var transform = layer.property("ADBE Transform Group");
@@ -2169,6 +3494,7 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
   var current = layer;
   var isRoot = true;
   var resolvedPath = [];
+  var resolvedSegments = [];
   for (var index = 0; index < path.length; index += 1) {
     var segment = path[index];
     if (!current || typeof current.property !== "function") {
@@ -2176,6 +3502,7 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
     }
     var nextNode = null;
     var nextSeg = null;
+    var matchedBy = null;
     if (typeof segment === "number" && isFinite(segment) && segment >= 1 && Math.floor(segment) === segment) {
       var indexedSlot = adobepyAfterEffectsReadSlot(current, segment);
       if (!indexedSlot.ok) {
@@ -2200,6 +3527,7 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
       nextNode = indexedSlot.child;
       // Preserve explicit 1-based index for O(1) lookup and guaranteed uniqueness.
       nextSeg = segment;
+      matchedBy = "index";
     } else if (typeof segment === "string" && segment.length > 0) {
       var indexedGroup = typeof PropertyType !== "undefined" &&
         typeof PropertyType.INDEXED_GROUP !== "undefined" &&
@@ -2273,6 +3601,7 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
           nextNode = foundInfo.child;
           nextSeg = adobepyAfterEffectsChildSegment(foundInfo, selectorCounts, canProveUnique);
         }
+        matchedBy = foundInfo.matchName === segment ? "matchName" : "name";
       } else if (!indexedGroup && !collected.hasReadError && !collected.hasProbeReadError &&
                  !collected.identitiesIncomplete && !collected.hasProbeIdentityError && collected.enumeratedAll) {
         var fallbackProbe = adobepyAfterEffectsProbeNamedRoot(current, segment);
@@ -2289,6 +3618,7 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
           if (namedMn.ok && namedNm.ok && (namedMn.value === segment || namedNm.value === segment)) {
             nextNode = named;
             nextSeg = namedMn.value || segment;
+            matchedBy = namedMn.value === segment ? "matchName" : "name";
           }
         }
       }
@@ -2312,10 +3642,15 @@ function adobepyAfterEffectsResolveDiscoveryPath(layer, path) {
       throw new Error("Invalid After Effects property path segment");
     }
     resolvedPath.push(nextSeg);
+    resolvedSegments.push({
+      matchName: adobepyStringOrNull(adobepySafeValue(nextNode, "matchName")),
+      name: adobepyStringOrNull(adobepySafeValue(nextNode, "name")),
+      matchedBy: matchedBy
+    });
     current = nextNode;
     isRoot = false;
   }
-  return { target: current, isRoot: isRoot, path: resolvedPath };
+  return { target: current, isRoot: isRoot, path: resolvedPath, segments: resolvedSegments };
 }
 
 function adobepyAfterEffectsBuildNodeMetadata(node, nodePath, fallbackIndex, options, errors) {
@@ -2912,9 +4247,8 @@ function adobepyAfterEffectsListProperties(project, args) {
 // positional layer index. A property path is a sequence of exact names,
 // match names, or explicit 1-based indices (e.g. duplicate effects).
 function adobepyAfterEffectsPropertyTarget(project, compId, layerId, writable) {
-  if ((typeof compId !== "number" && typeof compId !== "string") || compId === "") {
-    throw new Error("After Effects stable composition id required");
-  }
+  adobepyAfterEffectsRequireEditId(compId, "composition");
+  adobepyAfterEffectsRequireEditId(layerId, "layer");
   var comp = adobepyAfterEffectsFindItemById(project, compId);
   if (!comp || adobepyAfterEffectsItemType(comp) !== "composition") {
     throw new Error("After Effects stable composition id required");

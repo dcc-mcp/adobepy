@@ -133,7 +133,7 @@
         if (typeof socket.close === "function") socket.close();
       };
       socket.onmessage = (event) => {
-        var _a3;
+        var _a3, _b3;
         let message;
         try {
           message = JSON.parse(event.data);
@@ -153,8 +153,10 @@
         if (message.type !== "request") return;
         const request = message.request;
         const requestLiteral = JSON.stringify(JSON.stringify(request)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+        const idLiteral = JSON.stringify((_b3 = request.id) != null ? _b3 : null).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+        const dispatchScript = config.runtimeChecks && config.runtimeChecks.length > 0 ? "(function(){if(!(".concat(config.runtimeChecks.join(" && "), ')){return JSON.stringify({jsonrpc:"2.0",id:').concat(idLiteral, ",error:{code:").concat(ERROR_CODES.ERROR_HOST_SCRIPT, ',message:"Adobe CEP host dispatcher runtime mismatch; refusing dispatch"}});}return adobepyDispatch(').concat(requestLiteral, ");})()") : "adobepyDispatch(".concat(requestLiteral, ")");
         try {
-          cep.evalScript("adobepyDispatch(".concat(requestLiteral, ")"), (raw) => {
+          cep.evalScript(dispatchScript, (raw) => {
             var _a4;
             try {
               if (typeof raw !== "string" || raw.trim() === "") {
@@ -185,7 +187,8 @@
         'typeof adobepyDomHasMethod === "function"',
         'typeof JSON === "object"',
         'typeof JSON.parse === "function"',
-        'typeof JSON.stringify === "function"'
+        'typeof JSON.stringify === "function"',
+        ...config.runtimeChecks || []
       ].join(" && ");
       cep.evalScript("".concat(probe, ' ? "ready" : "missing"'), (status) => {
         var _a2;
@@ -196,13 +199,24 @@
         }
       });
     };
+    const evalHostScript = (scriptPath, next) => {
+      cep.evalScript("$.evalFile(".concat(JSON.stringify(scriptPath), ")"), (result) => {
+        var _a2;
+        if (typeof result === "string" && result.trim() === "EvalScript error.") {
+          (_a2 = config.onStatus) == null ? void 0 : _a2.call(config, "error");
+          console.error("adobepy CEP host script failed to load", scriptPath, result);
+          return;
+        }
+        next();
+      });
+    };
     const loadDispatcher = () => {
-      cep.evalScript("$.evalFile(".concat(JSON.stringify("".concat(extensionPath, "/host/dispatcher.jsx")), ")"), verifyRuntime);
+      evalHostScript("".concat(extensionPath, "/host/dispatcher.jsx"), verifyRuntime);
     };
     const loadDomRuntime = () => {
-      cep.evalScript("$.evalFile(".concat(JSON.stringify("".concat(extensionPath, "/dist/dom.jsx")), ")"), loadDispatcher);
+      evalHostScript("".concat(extensionPath, "/dist/dom.jsx"), loadDispatcher);
     };
-    cep.evalScript("$.evalFile(".concat(JSON.stringify("".concat(extensionPath, "/dist/json.jsx")), ")"), loadDomRuntime);
+    evalHostScript("".concat(extensionPath, "/dist/json.jsx"), loadDomRuntime);
   }
   function boundedBootstrapNonce(value) {
     return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : void 0;
