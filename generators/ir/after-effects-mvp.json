@@ -30,7 +30,16 @@
         {"name": "save", "returns": "Project", "mutates": true},
         {"name": "editItems", "returns": "dict[str, Any]", "mutatesState": true, "requiresModalWhenMutating": true},
         {"name": "importFile", "returns": "FootageItem", "mutates": true},
-        {"name": "createComposition", "returns": "Composition", "mutates": true}
+        {"name": "createComposition", "returns": "Composition", "mutates": true},
+        {"name": "createFolder", "returns": "FolderItem", "mutatesState": true, "requiresModalWhenMutating": true}
+      ]
+    },
+    {
+      "name": "comp",
+      "methods": [
+        {"name": "duplicate", "returns": "Composition", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "updateSettings", "returns": "Composition", "mutatesState": true, "requiresModalWhenMutating": true},
+        {"name": "precompose", "returns": "dict[str, Any]", "mutatesState": true, "requiresModalWhenMutating": true}
       ]
     },
     {
@@ -174,7 +183,8 @@
         {"name": "replaceFootage", "returns": "dict[str, Any]", "source": "project.editItems"},
         {"name": "replaceLayerSource", "returns": "dict[str, Any]", "source": "project.editItems"},
         {"name": "importFile", "returns": "FootageItem"},
-        {"name": "createComposition", "returns": "Composition"}
+        {"name": "createComposition", "returns": "Composition"},
+        {"name": "createFolder", "returns": "FolderItem", "source": "project.createFolder"}
       ]
     },
     {
@@ -219,12 +229,22 @@
         {"name": "num_layers", "type": "int | None"},
         {"name": "work_area_start", "type": "float | None"},
         {"name": "work_area_duration", "type": "float | None"},
+        {"name": "pixel_aspect", "type": "float | None"},
+        {"name": "bg_color", "type": "list[float] | None"},
+        {"name": "display_start_time", "type": "float | None"},
+        {"name": "motion_blur", "type": "bool | None"},
+        {"name": "shutter_angle", "type": "int | None"},
+        {"name": "renderer", "type": "str | None"},
+        {"name": "renderers", "type": "list[str] | None"},
         {"name": "layers", "type": "list[Layer]", "source": "layer.getLayers"},
         {"name": "selected_layers", "type": "list[Layer]", "source": "layer.getSelected"},
         {"name": "typename", "type": "str | None"}
       ],
       "methods": [
         {"name": "getLayerById", "returns": "Layer | None"},
+        {"name": "duplicate", "returns": "Composition", "source": "comp.duplicate"},
+        {"name": "updateSettings", "returns": "Composition", "source": "comp.updateSettings"},
+        {"name": "precompose", "returns": "dict[str, Any]", "source": "comp.precompose"},
         {"name": "addTextLayer", "returns": "Layer"},
         {"name": "addSolidLayer", "returns": "Layer"},
         {"name": "addFootageLayer", "returns": "Layer"},

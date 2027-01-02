@@ -12,17 +12,20 @@ startCepBridge({
   runtimeChecks: [
     'typeof adobepyDispatch === "function"',
     'adobepyDispatch.__adobepyAeKeyframesA2a === true',
-    'typeof adobepyAfterEffectsRemoveKeyframes === "function"'
+    'typeof adobepyAfterEffectsRemoveKeyframes === "function"',
+    'adobepyDispatch.__adobepyAeCompositionA3 === true',
+    'typeof adobepyAfterEffectsPrecompose === "function"'
   ],
   capabilities: {
     host: "after-effects",
     bridgeKind: "cep",
     bridgeVersion: "0.1.0",
-    namespaces: ["app", "project", "item", "layer", "mask", "effect", "text", "renderQueue", "renderQueueItem", "outputModule", "dom", "raw"],
+    namespaces: ["app", "project", "comp", "item", "layer", "mask", "effect", "text", "renderQueue", "renderQueueItem", "outputModule", "dom", "raw"],
     features: ["extendscript", "projectInfo", "projectItems", "compositions", "footageItems", "layers", "masks", "effects", "text", "renderQueue", "outputModule", "officialDom"],
     methods: {
       app: ["getVersion", "getFonts", "getEffects", "openProject"],
-      project: ["getActive", "getItems", "getCompositions", "getFootageItems", "getFolders", "getActiveItem", "getSelectedItems", "save", "editItems", "importFile", "createComposition"],
+      project: ["getActive", "getItems", "getCompositions", "getFootageItems", "getFolders", "getActiveItem", "getSelectedItems", "save", "editItems", "importFile", "createComposition", "createFolder"],
+      comp: ["duplicate", "updateSettings", "precompose"],
       item: ["getById", "getByName"],
       layer: [
         "getLayers",

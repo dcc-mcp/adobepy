@@ -150,6 +150,7 @@ async function main() {
   await testAfterEffectsPropertyPathKeyframes();
   testAfterEffectsFontsAndTextStyles();
   testAfterEffectsProjectEdits();
+  testAfterEffectsCompositionOperations();
   console.log("CEP bridge protocol test passed");
 }
 
@@ -3385,6 +3386,139 @@ function testAfterEffectsFontsAndTextStyles() {
   }
 }
 
+
+function testAfterEffectsCompositionOperations() {
+  const events = [];
+  function File(filePath) { this.fsName = String(filePath); }
+  const rootFolder = {id: 100, typeName: "Folder", name: "Root"};
+  const folder = {id: 21, typeName: "Folder", name: "Assets", parentFolder: rootFolder};
+  const items = [folder];
+  let nextId = 200;
+  function addFolder(parent, name) {
+    events.push(["folder", parent.id, name]);
+    const item = {id: nextId++, typeName: "Folder", name, parentFolder: parent, numItems: 0};
+    item.items = {addFolder: (childName) => addFolder(item, childName)};
+    items.push(item);
+    return item;
+  }
+  rootFolder.items = {addFolder: (name) => addFolder(rootFolder, name)};
+  folder.items = {addFolder: (name) => addFolder(folder, name)};
+  const source = {id: 50, name: "Footage", typeName: "Footage", parentFolder: rootFolder};
+  items.push(source);
+  const makeComp = (name, layers, parent = rootFolder) => {
+    const comp = {id: nextId++, name, typeName: "Composition", parentFolder: parent,
+      width: 1920, height: 1080, duration: 10, frameRate: 25, pixelAspect: 1, bgColor: [0,0,0],
+      workAreaStart: 0, workAreaDuration: 10, displayStartTime: 0, motionBlur: false, shutterAngle: 180,
+      renderer: "ADBE Advanced 3d", renderers: ["ADBE Advanced 3d", "ADBE Calder", "ADBE Ernst"],
+      get numLayers() { return layers.length; }, layer(i) { return layers[i-1]; },
+      duplicate() {
+        events.push(["duplicate", this.id]);
+        return makeComp(name + " 2", layers.map(layer => ({...layer, id: nextId++})), parent);
+      },
+      layers: {precompose(indices, newName, moveAllAttributes) {
+        events.push(["precompose", Array.from(indices), moveAllAttributes]);
+        const selected = Array.from(indices).map(i => layers[i-1]);
+        const result = makeComp(newName, selected.map(layer => ({...layer, id: nextId++})));
+        for (const i of Array.from(indices).sort((a,b)=>b-a)) layers.splice(i-1,1);
+        layers.splice(Math.min(...indices)-1,0,{id:nextId++,name:newName,locked:false,source:result});
+        layers.forEach((layer,i)=> { layer.index=i+1; });
+        return result;
+      }}
+    };
+    layers.forEach((layer,i) => { layer.index=i+1; });
+    items.push(comp);
+    return comp;
+  };
+  const comp = makeComp("Parent", [{id: 301, name:"Same", locked:false, source},
+    {id:302,name:"Same",locked:false,source},{id:303,name:"Keep",locked:false,source}]);
+  const project = {file:new File("C:/test.aep"), rootFolder, items: rootFolder.items,
+    get numItems(){return items.length;}, item(i){return items[i-1];}};
+  const context = loadDispatcher(afterEffectsDispatcherPath,
+    {File, app:{version:"25.6",project,beginUndoGroup(name){events.push(["begin",name]);},endUndoGroup(){events.push("end");}}});
+  const opts = {expectedProjectPath:"C:/test.aep",undoName:"A3"};
+  const run = (ns, method, args) => dispatch(context, "a3", ns, method, args);
+  const bad = (ns, method, args, pattern) => {
+    const before = events.length;
+    const result = run(ns,method,args);
+    assert.ok(result.error, "expected rejection");
+    assert.match(result.error.message, pattern);
+    assert.equal(events.length,before,"preflight must not open undo or mutate");
+  };
+  bad("project","createFolder",[{...opts,name:"Test",expectedProjectPath:"C:/wrong.aep"}],/path mismatch/);
+  bad("project","createFolder",[{...opts,name:"",parentFolderId:21}],/name/);
+  bad("project","createFolder",[{...opts,name:"Test",parentFolderId:50}],/folder/i);
+  const created = run("project","createFolder",[{...opts,name:"Nested",parentFolderId:21}]).result;
+  assert.equal(created.itemType,"folder");
+  assert.equal(created.parentFolderId,21);
+  assert.equal(created.undoGroupClosed,true);
+  const deeper = run("project","createFolder",[{...opts,name:"Deeper",parentFolderId:created.id}]).result;
+  assert.equal(deeper.parentFolderId,created.id);
+
+  const duplicated = run("comp","duplicate",[comp.id,{...opts,newName:"Copy"}]).result;
+  assert.notEqual(duplicated.id,comp.id);
+  assert.equal(duplicated.name,"Copy");
+  assert.equal(duplicated.numLayers,3);
+  assert.equal(duplicated.undoGroupClosed,true);
+  bad("comp","duplicate",["Parent",opts],/stable/);
+  const updated = run("comp","updateSettings",[comp.id,{width:1280,height:720,duration:8,
+    workAreaStart:1,workAreaDuration:6,frameRate:24,motionBlur:true,renderer:"advanced3d"},opts]).result;
+  assert.equal(updated.width,1280);
+  assert.equal(updated.duration,8);
+  assert.equal(updated.workAreaDuration,6);
+  assert.equal(updated.motionBlur,true);
+  assert.equal(updated.renderer,"ADBE Calder");
+  assert.deepEqual(updated.renderers,["ADBE Advanced 3d","ADBE Calder","ADBE Ernst"]);
+  assert.deepEqual(updated.bgColor,[0,0,0]);
+
+  const all = run("comp","updateSettings",[comp.id,{name:"Renamed",pixelAspect:2,bgColor:[0.1,0.5,0.9],
+    displayStartTime:-5,shutterAngle:360},opts]).result;
+  assert.equal(all.name,"Renamed");
+  assert.equal(all.pixelAspect,2);
+  assert.deepEqual(all.bgColor,[0.1,0.5,0.9]);
+  assert.equal(all.displayStartTime,-5);
+  assert.equal(all.shutterAngle,360);
+  context.app.version="16.1";
+  bad("comp","updateSettings",[comp.id,{displayStartTime:-2},opts],/displayStartTime/);
+  context.app.version="25.6";
+
+  for (const invalid of [{width:0},{width:true},{width:1.5},{height:30001},{frameRate:100},{renderer:"bogus"},{duration:5},{motionBlur:null},{pixelAspect:0},{bgColor:[0,0]},{shutterAngle:721},
+    {workAreaStart:4,workAreaDuration:6},{unknown:1}]) {
+    bad("comp","updateSettings",[comp.id,invalid,opts],/setting|field|duration|renderer|width|frameRate|workArea|motionBlur/i);
+  }
+  const previous = comp.renderers;
+  comp.renderers = ["ADBE Classic 3d","ADBE Advanced 3d","ADBE Cinema 4d"];
+  assert.equal(run("comp","updateSettings",[comp.id,{renderer:"classic3d"},opts]).result.renderer,"ADBE Classic 3d");
+  assert.equal(run("comp","updateSettings",[comp.id,{renderer:"advanced3d"},opts]).result.renderer,"ADBE Advanced 3d");
+  comp.renderers = ["ADBE Classic 3d","ADBE Calder","ADBE Advanced 3d"];
+  bad("comp","updateSettings",[comp.id,{renderer:"classic3d"},opts],/ambiguous/i);
+  comp.renderers = ["ADBE Advanced 3d"];
+  bad("comp","updateSettings",[comp.id,{renderer:"classic3d"},opts],/ambiguous/i);
+  comp.renderers = previous;
+  const rootCreated = run("project","createFolder",[{...opts,name:"Root child"}]).result;
+  assert.equal(rootCreated.parentFolderId,100);
+  Object.defineProperty(comp,"height",{get(){return 720;},set(){throw Error("native height failure");},configurable:true});
+  const incomplete = run("comp","updateSettings",[comp.id,{width:640,height:480},opts]);
+  assert.match(incomplete.error.message,/edits may remain; inspect before undoing or retrying/);
+  assert.equal(comp.width,640);
+  assert.equal(events.at(-1),"end");
+  bad("comp","precompose",[comp.id,[301,301],"Pre",opts],/duplicate/i);
+  bad("comp","precompose",[comp.id,[1],"Pre",opts],/layer/i);
+  bad("comp","precompose",[comp.id,[301],"Pre",{...opts,moveAllAttributes:false}],/moveAllAttributes/i);
+  comp.layer(2).locked=true;
+  bad("comp","precompose",[comp.id,[301,302],"Pre",opts],/locked/i);
+  comp.layer(2).locked=undefined;
+  bad("comp","precompose",[comp.id,[301,302],"Pre",opts],/locked/i);
+  comp.layer(2).locked=false;
+  const pre = run("comp","precompose",[comp.id,[302,301],"Pre",opts]).result;
+  assert.equal(pre.composition.name,"Pre");
+  assert.equal(pre.parentLayer.sourceId,pre.composition.id);
+  assert.equal(pre.parentCompositionId,comp.id);
+  assert.equal(pre.undoGroupClosed,true);
+  assert.deepEqual(events.find(e=>Array.isArray(e)&&e[0]==="precompose"),["precompose",[1,2],true]);
+  assert.equal(comp.numLayers,2);
+  assert.equal(comp.layer(2).id,303);
+}
+
 function testAfterEffectsProjectEdits() {
   const events = [];
   const availableFiles = new Set(["C:/test.aep", "C:/saved.aep", "C:/shot.mov", "C:/replacement.mov",
@@ -4247,13 +4381,14 @@ async function testAfterEffectsPropertyPathKeyframes() {
 
   // R3 regressions (5 blocking groups: P1-02, P2-05, P2-07, P2-09/P2-10).
   // P1-02: stale adobepyAfterEffectsRemoveKeyframes left behind while adobepyDispatch is replaced by old dispatcher.
-  for (const mode of ["init_overwrite", "post_hello_overwrite"]) {
+  for (const mode of ["init_overwrite", "post_hello_overwrite", "a3_init_stale", "a3_post_hello_stale"]) {
     const sentMsgs = [];
     const evalCtx = {
       console: { log() {}, error() {} },
       JSON,
       adobepyDomHasMethod() { return true; },
       adobepyAfterEffectsRemoveKeyframes() {},
+      adobepyAfterEffectsPrecompose() {},
       adobepyDispatch() { return JSON.stringify({ jsonrpc: "2.0", id: "old", result: { id: 101, compId: 501 } }); },
       __r3OldWriteCount: 0,
     };
@@ -4264,6 +4399,8 @@ async function testAfterEffectsPropertyPathKeyframes() {
       return JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { id: 101, compId: 501 } });
     };
     const postHelloOldDispatch = evalCtx.adobepyDispatch;
+    const a2aDispatch = function (raw) { return postHelloOldDispatch(raw); };
+    a2aDispatch.__adobepyAeKeyframesA2a = true;
     const panelCtx = {
       console: { log() {}, error() {} },
       setTimeout(fn) { fn(); return 1; },
@@ -4284,9 +4421,12 @@ async function testAfterEffectsPropertyPathKeyframes() {
             if (script.includes("dispatcher.jsx") && mode === "init_overwrite") {
               // Simulate R2 global left behind while old dispatcher replaces adobepyDispatch.
               evalCtx.adobepyDispatch = postHelloOldDispatch;
-            } else if (script.includes("dispatcher.jsx") && mode === "post_hello_overwrite") {
+            } else if (script.includes("dispatcher.jsx") && mode === "a3_init_stale") {
+              evalCtx.adobepyDispatch = a2aDispatch;
+            } else if (script.includes("dispatcher.jsx") && (mode === "post_hello_overwrite" || mode === "a3_post_hello_stale")) {
               const r2Fn = function () { return "{}"; };
               r2Fn.__adobepyAeKeyframesA2a = true;
+              r2Fn.__adobepyAeCompositionA3 = true;
               evalCtx.adobepyDispatch = r2Fn;
             }
             cb("true");
@@ -4308,13 +4448,13 @@ async function testAfterEffectsPropertyPathKeyframes() {
     runCepPanel(bundle, panelCtx);
     await waitForMicrotasks();
     await waitForMicrotasks();
-    if (mode === "init_overwrite") {
+    if (mode === "init_overwrite" || mode === "a3_init_stale") {
       assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), false, "init_overwrite must not send hello");
       assert.strictEqual(evalCtx.__r3OldWriteCount, 0);
     } else {
       assert.strictEqual(sentMsgs.some((m) => m.type === "hello"), true, "post_hello_overwrite must greet when R2 active");
       // Replace adobepyDispatch with old dispatcher AFTER hello.
-      evalCtx.adobepyDispatch = postHelloOldDispatch;
+      evalCtx.adobepyDispatch = mode === "a3_post_hello_stale" ? a2aDispatch : postHelloOldDispatch;
       sentMsgs.length = 0;
       panelCtx.__ws.onmessage({
         data: JSON.stringify({

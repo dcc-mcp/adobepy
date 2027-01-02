@@ -437,6 +437,28 @@ class ProjectProxy:
             timeout_ms=timeoutMs,
         )
 
+
+    def create_folder(self, name: str, *, parent_folder_id: Any = None, undo_name: str = "Create folder",
+                      timeout_ms: int | None = None) -> "FolderItemProxy":
+        """Create a folder in this saved project using a stable parent ID or the root."""
+        options = _a3_options(self.path, undo_name)
+        options["name"] = _a3_name(name)
+        if parent_folder_id is not None:
+            options["parentFolderId"] = _a3_id(parent_folder_id)
+        self._session.require_method("project", "createFolder")
+        payload = self._session.invoke("project", "createFolder", options,
+                                       options=_modal_options(command_name=undo_name, timeout_ms=timeout_ms))
+        _a3_receipt(payload, "folder")
+        if payload.get("name") != name or (parent_folder_id is not None and
+                str(payload.get("parentFolderId")) != str(parent_folder_id)):
+            raise RuntimeError("After Effects folder readback unconfirmed; inspect before retrying")
+        return FolderItemProxy(payload)
+
+    def createFolder(self, name: str, *, parentFolderId: Any = None, undoName: str = "Create folder",
+                     timeoutMs: int | None = None) -> "FolderItemProxy":
+        return self.create_folder(name, parent_folder_id=parentFolderId,
+                                  undo_name=undoName, timeout_ms=timeoutMs)
+
     def create_composition(
         self,
         name: str,
@@ -706,6 +728,141 @@ class CompositionProxy:
     @property
     def workAreaDuration(self) -> float | None:
         return self.work_area_duration
+
+
+    @property
+    def pixel_aspect(self) -> float | None:
+        return _optional_float(_payload_value(self._payload, "pixelAspect", "pixel_aspect"))
+
+    @property
+    def pixelAspect(self) -> float | None:
+        return self.pixel_aspect
+
+    @property
+    def bg_color(self) -> list[float] | None:
+        value = _payload_value(self._payload, "bgColor", "bg_color")
+        return value if isinstance(value, list) and len(value) == 3 else None
+
+    @property
+    def bgColor(self) -> list[float] | None:
+        return self.bg_color
+
+    @property
+    def display_start_time(self) -> float | None:
+        return _optional_float(_payload_value(self._payload, "displayStartTime", "display_start_time"))
+
+    @property
+    def displayStartTime(self) -> float | None:
+        return self.display_start_time
+
+    @property
+    def motion_blur(self) -> bool | None:
+        value = _payload_value(self._payload, "motionBlur", "motion_blur")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def motionBlur(self) -> bool | None:
+        return self.motion_blur
+
+    @property
+    def shutter_angle(self) -> int | None:
+        return _optional_int(_payload_value(self._payload, "shutterAngle", "shutter_angle"))
+
+    @property
+    def shutterAngle(self) -> int | None:
+        return self.shutter_angle
+
+    @property
+    def renderer(self) -> str | None:
+        value = self._payload.get("renderer")
+        return value if isinstance(value, str) else None
+
+    @property
+    def renderers(self) -> list[str] | None:
+        value = self._payload.get("renderers")
+        return value if isinstance(value, list) and all(isinstance(v, str) for v in value) else None
+
+    def duplicate(
+        self, *, expected_project_path: str, new_name: str | None = None,
+        undo_name: str = "Duplicate composition", timeout_ms: int | None = None,
+    ) -> "CompositionProxy":
+        """Native composition duplicate; nested source compositions remain shared."""
+        target = _a3_id(self.id)
+        options = _a3_options(expected_project_path, undo_name)
+        if new_name is not None:
+            options["newName"] = _a3_name(new_name)
+        self._session.require_method("comp", "duplicate")
+        payload = self._session.invoke("comp", "duplicate", target, options,
+                                       options=_modal_options(command_name=undo_name, timeout_ms=timeout_ms))
+        _a3_receipt(payload, "composition")
+        if str(payload["id"]) == str(target) or (new_name is not None and payload.get("name") != new_name):
+            raise RuntimeError("After Effects duplicate readback unconfirmed; inspect before retrying")
+        return CompositionProxy(self._session, payload)
+
+    def update_settings(
+        self, settings: dict[str, Any], *, expected_project_path: str,
+        undo_name: str = "Update composition settings", timeout_ms: int | None = None,
+    ) -> "CompositionProxy":
+        """Update allowlisted native settings; returns the verified fresh composition."""
+        target = _a3_id(self.id)
+        options = _a3_options(expected_project_path, undo_name)
+        settings = _a3_settings(settings)
+        self._session.require_method("comp", "updateSettings")
+        payload = self._session.invoke("comp", "updateSettings", target, settings, options,
+                                       options=_modal_options(command_name=undo_name, timeout_ms=timeout_ms))
+        _a3_receipt(payload, "composition")
+        if str(payload["id"]) != str(target):
+            raise RuntimeError("After Effects settings readback unconfirmed; inspect before retrying")
+        for key, value in settings.items():
+            if key == "renderer":
+                matches = _a3_renderer_matches(payload.get(key), payload.get("renderers"), value)
+            else:
+                matches = _a3_equal(payload.get(key), value)
+            if not matches:
+                raise RuntimeError("After Effects setting readback unconfirmed: " + key + "; inspect before retrying")
+        return CompositionProxy(self._session, payload)
+
+    def updateSettings(
+        self, settings: dict[str, Any], *, expectedProjectPath: str,
+        undoName: str = "Update composition settings", timeoutMs: int | None = None,
+    ) -> "CompositionProxy":
+        return self.update_settings(settings, expected_project_path=expectedProjectPath,
+                                    undo_name=undoName, timeout_ms=timeoutMs)
+
+    def precompose(
+        self, layer_ids: list[Any], name: str, *, expected_project_path: str,
+        undo_name: str = "Precompose layers", timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Move the given stable layer IDs into a new composition (all attributes)."""
+        target = _a3_id(self.id)
+        options = _a3_options(expected_project_path, undo_name)
+        options["moveAllAttributes"] = True
+        if not isinstance(layer_ids, list) or not layer_ids:
+            raise ValueError("Nonempty stable layer ID list required")
+        ids = [_a3_id(layer_id) for layer_id in layer_ids]
+        if len(set(map(str, ids))) != len(ids):
+            raise ValueError("Duplicate stable layer IDs")
+        _a3_name(name)
+        self._session.require_method("comp", "precompose")
+        payload = self._session.invoke("comp", "precompose", target, ids, name, options,
+                                       options=_modal_options(command_name=undo_name, timeout_ms=timeout_ms))
+        if not isinstance(payload, dict) or payload.get("undoGroupClosed") is not True:
+            raise RuntimeError("After Effects precompose outcome unconfirmed; inspect before retrying")
+        child = payload.get("composition")
+        layer = payload.get("parentLayer")
+        _a3_receipt(child, "composition", undo=False)
+        try:
+            valid = (isinstance(layer, dict) and _a3_id(layer.get("id")) is not None and
+                     str(_a3_id(payload.get("parentCompositionId"))) == str(target) and
+                     str(_a3_id(layer.get("compId"))) == str(target) and
+                     str(_a3_id(layer.get("sourceId"))) == str(child["id"]) and
+                     str(child["id"]) != str(target) and child.get("name") == name and
+                     type(child.get("numLayers")) is int and child["numLayers"] == len(ids))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise RuntimeError("After Effects precompose readback unconfirmed; inspect before retrying")
+        return payload
 
     @property
     def layers(self) -> list["LayerProxy"]:
@@ -2855,6 +3012,110 @@ def _optional_bool(value: Any) -> bool | None:
             return False
     return None
 
+
+
+def _a3_id(value: Any) -> Any:
+    if (isinstance(value, bool) or not isinstance(value, (int, str)) or
+            not str(value).isascii() or not str(value).isdigit() or str(value).startswith("0") or
+            len(str(value)) > 16 or int(value) > 9007199254740991):
+        raise ValueError("Positive stable After Effects ID required")
+    return value
+
+
+def _a3_name(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value.encode("utf-16-le")) > 1024:
+        raise ValueError("Non-empty After Effects name (at most 512 characters) required")
+    return value
+
+
+def _a3_options(path: Any, undo_name: Any) -> dict[str, Any]:
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Saved expected_project_path required")
+    if not isinstance(undo_name, str) or not undo_name.strip() or len(undo_name.encode("utf-16-le")) > 256:
+        raise ValueError("Non-empty undo_name (at most 128 characters) required")
+    return {"expectedProjectPath": path, "undoName": undo_name}
+
+
+def _a3_receipt(payload: Any, kind: str, *, undo: bool = True) -> None:
+    try:
+        valid = (isinstance(payload, dict) and (not undo or payload.get("undoGroupClosed") is True) and
+                 payload.get("itemType") == kind and _a3_id(payload.get("id")) is not None)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise RuntimeError("After Effects edit outcome unconfirmed; inspect before retrying")
+
+
+def _a3_equal(actual: Any, wanted: Any) -> bool:
+    if isinstance(wanted, bool):
+        return actual is wanted
+    if isinstance(wanted, (float, int)):
+        try:
+            return (not isinstance(actual, bool) and isinstance(actual, (int, float)) and
+                    math.isfinite(actual) and abs(actual - wanted) <= 1e-6)
+        except OverflowError:
+            return False
+    if isinstance(wanted, list):
+        return (isinstance(actual, list) and len(actual) == len(wanted) and
+                all(_a3_equal(a, b) for a, b in zip(actual, wanted)))
+    return actual == wanted
+
+
+def _a3_renderer_matches(actual: Any, available: Any, requested: str) -> bool:
+    if not isinstance(available, list) or not all(isinstance(v, str) for v in available):
+        return False
+    known = set(available)
+    modern = bool(known & {"ADBE Classic 3d", "ADBE Cinema 4d"})
+    legacy = bool(known & {"ADBE Calder", "ADBE Ernst"})
+    if modern == legacy:
+        return False
+    expected = {
+        "classic3d": "ADBE Classic 3d" if modern else "ADBE Advanced 3d",
+        "advanced3d": "ADBE Advanced 3d" if modern else "ADBE Calder",
+        "cinema4d": "ADBE Cinema 4d" if modern else "ADBE Ernst",
+    }[requested]
+    return expected in known and actual == expected
+
+
+def _a3_settings(settings: Any) -> dict[str, Any]:
+    if not isinstance(settings, dict) or not settings:
+        raise ValueError("Nonempty composition settings required")
+    aliases = {"frame_rate": "frameRate", "pixel_aspect": "pixelAspect", "bg_color": "bgColor",
+               "work_area_start": "workAreaStart", "work_area_duration": "workAreaDuration",
+               "display_start_time": "displayStartTime", "motion_blur": "motionBlur",
+               "shutter_angle": "shutterAngle"}
+    numeric = {"width": (1, 30000, True), "height": (1, 30000, True), "duration": (0, 10800, False),
+               "frameRate": (1, 99, False), "pixelAspect": (0.01, 100, False),
+               "workAreaStart": (0, 10800, False), "workAreaDuration": (0, 10800, False),
+               "displayStartTime": (-10800, 86339, False), "shutterAngle": (0, 720, True)}
+
+    def number(value: Any, bounds: tuple[Any, ...]) -> bool:
+        return (not isinstance(value, bool) and isinstance(value, (int, float)) and
+                bounds[0] <= value <= bounds[1] and math.isfinite(value) and
+                (not bounds[2] or int(value) == value))
+
+    result: dict[str, Any] = {}
+    for key, value in settings.items():
+        canonical = aliases.get(key, key)
+        if canonical in result:
+            raise ValueError("Duplicate composition setting: " + str(canonical))
+        if canonical in numeric:
+            valid = number(value, numeric[canonical])
+        elif canonical == "name":
+            _a3_name(value)
+            valid = True
+        elif canonical == "bgColor":
+            valid = isinstance(value, list) and len(value) == 3 and all(number(v, (0, 1, False)) for v in value)
+        elif canonical == "motionBlur":
+            valid = isinstance(value, bool)
+        elif canonical == "renderer":
+            valid = value in ("classic3d", "advanced3d", "cinema4d")
+        else:
+            valid = False
+        if not valid:
+            raise ValueError("Unsupported or invalid composition setting: " + str(key))
+        result[canonical] = value
+    return result
 
 def _modal_options(
     *,

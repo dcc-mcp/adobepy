@@ -50,6 +50,18 @@ function adobepyDispatch(payload) {
     if (request.namespace === "project" && request.method === "createComposition") {
       return adobepyResult(request.id, adobepyAfterEffectsCreateComposition(app.project, (request.args || [])[0] || {}));
     }
+    if (request.namespace === "project" && request.method === "createFolder") {
+      return adobepyResult(request.id, adobepyAfterEffectsCreateFolder((request.args || [])[0]));
+    }
+    if (request.namespace === "comp" && request.method === "duplicate") {
+      return adobepyResult(request.id, adobepyAfterEffectsDuplicateComp((request.args || [])[0], (request.args || [])[1]));
+    }
+    if (request.namespace === "comp" && request.method === "updateSettings") {
+      return adobepyResult(request.id, adobepyAfterEffectsUpdateCompSettings((request.args || [])[0], (request.args || [])[1], (request.args || [])[2]));
+    }
+    if (request.namespace === "comp" && request.method === "precompose") {
+      return adobepyResult(request.id, adobepyAfterEffectsPrecompose((request.args || [])[0], (request.args || [])[1], (request.args || [])[2], (request.args || [])[3]));
+    }
     if (request.namespace === "item" && request.method === "getById") {
       return adobepyResult(request.id, adobepyAfterEffectsItem(adobepyAfterEffectsFindItemById(app.project, (request.args || [])[0]), app.project));
     }
@@ -288,6 +300,7 @@ function adobepyDispatch(payload) {
   }
 }
 adobepyDispatch.__adobepyAeKeyframesA2a = true;
+adobepyDispatch.__adobepyAeCompositionA3 = true;
 
 var ADOBEPY_MAX_ERROR_SOURCE_LENGTH = 256;
 
@@ -593,6 +606,320 @@ function adobepyAfterEffectsCreateComposition(project, options) {
     Number(options.frameRate || 30)
   );
   return adobepyAfterEffectsItem(comp, project);
+}
+
+
+function adobepyAfterEffectsA3Options(options, allowed) {
+  adobepyAfterEffectsEditFields(options, allowed);
+  var project = adobepyAfterEffectsRequireEditProject(options.expectedProjectPath);
+  if (typeof options.undoName !== "string" || !/\S/.test(options.undoName) || options.undoName.length > 128) {
+    throw new Error("After Effects undoName required");
+  }
+  if (typeof app.beginUndoGroup !== "function" || typeof app.endUndoGroup !== "function") {
+    throw new Error("After Effects undo groups unavailable");
+  }
+  return project;
+}
+
+function adobepyAfterEffectsA3Name(name) {
+  if (typeof name !== "string" || !/\S/.test(name) || name.length > 512) {
+    throw new Error("After Effects non-empty name (at most 512 characters) required");
+  }
+  return name;
+}
+
+function adobepyAfterEffectsA3Comp(project, id) {
+  var comp = adobepyAfterEffectsRequireEditItem(project, id);
+  if (adobepyAfterEffectsItemType(comp) !== "composition") throw new Error("After Effects composition id required");
+  return comp;
+}
+
+// Each operation is a single script and undo group, never a rollback promise.
+function adobepyAfterEffectsA3Undo(options, write) {
+  var result, failure = null, closeFailure = null;
+  app.beginUndoGroup(options.undoName);
+  try {
+    result = write();
+    adobepyAfterEffectsRequireEditProject(options.expectedProjectPath);
+  } catch (error) {
+    failure = String(error && error.message ? error.message : error);
+  } finally {
+    try { app.endUndoGroup(); } catch (closeError) {
+      closeFailure = String(closeError && closeError.message ? closeError.message : closeError);
+    }
+  }
+  if (failure !== null || closeFailure !== null || !result) {
+    throw new Error("After Effects edit outcome unconfirmed; edits may remain; inspect before undoing or retrying" +
+      (failure !== null ? "; " + failure : "") +
+      (closeFailure !== null ? "; endUndoGroup failed: " + closeFailure : ""));
+  }
+  result.undoGroupClosed = true;
+  return result;
+}
+
+function adobepyAfterEffectsA3Count(object, key) {
+  var count = adobepySafeValue(object, key);
+  if (typeof count !== "number" || !isFinite(count) || count < 0 || Math.floor(count) !== count) {
+    throw new Error("After Effects " + key + " unavailable");
+  }
+  return count;
+}
+
+function adobepyAfterEffectsA3ItemIds(project) {
+  var ids = {}, count = adobepyAfterEffectsA3Count(project, "numItems");
+  for (var i = 1; i <= count; i += 1) {
+    var id = String(adobepyAfterEffectsRequireEditId(adobepySafeValue(project.item(i), "id"), "item"));
+    if (Object.prototype.hasOwnProperty.call(ids, id)) throw new Error("Duplicate After Effects item ID");
+    ids[id] = true;
+  }
+  return ids;
+}
+
+function adobepyAfterEffectsA3NewItem(project, returned, prior, kind) {
+  var id = adobepyAfterEffectsRequireEditId(adobepySafeValue(returned, "id"), "new item");
+  if (Object.prototype.hasOwnProperty.call(prior, String(id))) throw new Error("After Effects new item ID is not new");
+  var now = adobepyAfterEffectsA3ItemIds(project);
+  for (var key in prior) {
+    if (Object.prototype.hasOwnProperty.call(prior, key) && !Object.prototype.hasOwnProperty.call(now, key)) {
+      throw new Error("After Effects existing item disappeared during native edit");
+    }
+  }
+  var item = adobepyAfterEffectsRequireEditItem(project, id);
+  if (adobepyAfterEffectsItemType(item) !== kind) throw new Error("After Effects new " + kind + " readback not confirmed");
+  return item;
+}
+
+function adobepyAfterEffectsCreateFolder(options) {
+  var project = adobepyAfterEffectsA3Options(options, "|expectedProjectPath|undoName|name|parentFolderId|");
+  var name = adobepyAfterEffectsA3Name(options.name);
+  var isRoot = options.parentFolderId === null || typeof options.parentFolderId === "undefined";
+  var parent = isRoot ? project.rootFolder : adobepyAfterEffectsRequireEditItem(project, options.parentFolderId);
+  if (!parent || adobepyAfterEffectsItemType(parent) !== "folder") throw new Error("After Effects parent folder required");
+  var parentId = adobepySafeValue(parent, "id");
+  if (!(isRoot && parentId === 0)) adobepyAfterEffectsRequireEditId(parentId, "parent folder");
+  var items = isRoot ? project.items : parent.items;
+  if (!items || typeof items.addFolder !== "function") throw new Error("After Effects addFolder unavailable");
+  var prior = adobepyAfterEffectsA3ItemIds(project);
+  return adobepyAfterEffectsA3Undo(options, function () {
+    var created = adobepyAfterEffectsA3NewItem(project, items.addFolder(name), prior, "folder");
+    if (adobepySafeValue(created, "name") !== name ||
+        String(adobepySafeValue(adobepySafeValue(created, "parentFolder"), "id")) !== String(parentId)) {
+      throw new Error("After Effects folder name or parent readback not confirmed");
+    }
+    return adobepyAfterEffectsItem(created, project);
+  });
+}
+
+function adobepyAfterEffectsA3LayerSnapshot(comp) {
+  var layers = [], seen = {}, count = adobepyAfterEffectsA3Count(comp, "numLayers");
+  for (var i = 1; i <= count; i += 1) {
+    var layer = comp.layer(i), id = adobepyAfterEffectsRequireEditId(adobepySafeValue(layer, "id"), "layer");
+    if (Object.prototype.hasOwnProperty.call(seen, String(id))) throw new Error("Duplicate After Effects layer ID");
+    seen[String(id)] = true;
+    var source = adobepySafeValue(layer, "source");
+    layers.push({id: id, index: i, sourceId: source ? adobepyAfterEffectsRequireEditId(adobepySafeValue(source, "id"), "source") : null});
+  }
+  return layers;
+}
+
+function adobepyAfterEffectsDuplicateComp(compId, options) {
+  var project = adobepyAfterEffectsA3Options(options, "|expectedProjectPath|undoName|newName|");
+  var comp = adobepyAfterEffectsA3Comp(project, compId);
+  var name = Object.prototype.hasOwnProperty.call(options, "newName") ? adobepyAfterEffectsA3Name(options.newName) : undefined;
+  if (typeof comp.duplicate !== "function") throw new Error("After Effects composition duplicate unavailable");
+  var prior = adobepyAfterEffectsA3ItemIds(project), original = adobepyAfterEffectsA3LayerSnapshot(comp);
+  return adobepyAfterEffectsA3Undo(options, function () {
+    var duplicate = adobepyAfterEffectsA3NewItem(project, comp.duplicate(), prior, "composition");
+    if (typeof name !== "undefined") duplicate.name = name;
+    duplicate = adobepyAfterEffectsA3Comp(project, duplicate.id);
+    var copied = adobepyAfterEffectsA3LayerSnapshot(duplicate), current = adobepyAfterEffectsA3LayerSnapshot(comp);
+    if (copied.length !== original.length || current.length !== original.length ||
+        (typeof name !== "undefined" && duplicate.name !== name)) throw new Error("After Effects duplicate readback not confirmed");
+    for (var i = 0; i < original.length; i += 1) {
+      if (String(current[i].id) !== String(original[i].id) || current[i].sourceId !== original[i].sourceId ||
+          copied[i].sourceId !== original[i].sourceId) throw new Error("After Effects duplicate source/layer readback not confirmed");
+    }
+    return adobepyAfterEffectsItem(duplicate, project);
+  });
+}
+
+function adobepyAfterEffectsA3Number(value, label, minimum, maximum, integer) {
+  if (typeof value !== "number" || !isFinite(value) || value < minimum || value > maximum ||
+      (integer && Math.floor(value) !== value)) throw new Error("Invalid After Effects setting " + label);
+  return value;
+}
+
+function adobepyAfterEffectsA3Renderer(comp, requested) {
+  var available = adobepyAfterEffectsA3RenderersOrNull(adobepySafeValue(comp, "renderers"));
+  if (!adobepyAfterEffectsIsArray(available)) throw new Error("After Effects renderers unavailable");
+  var known = {};
+  for (var i = 0; i < available.length; i += 1) {
+    if (typeof available[i] !== "string") throw new Error("After Effects renderer list unavailable");
+    known[available[i]] = true;
+  }
+  // AE briefly used a different match-name family for the same renderers.
+  // "ADBE Advanced 3d" is ambiguous unless the family is independently known.
+  var modern = known["ADBE Classic 3d"] === true || known["ADBE Cinema 4d"] === true;
+  var legacy = known["ADBE Calder"] === true || known["ADBE Ernst"] === true;
+  if (modern && legacy) throw new Error("Ambiguous After Effects renderer match-name family");
+  var match = null;
+  if (requested === "classic3d") match = modern ? "ADBE Classic 3d" : legacy ? "ADBE Advanced 3d" : null;
+  if (requested === "advanced3d") match = modern ? "ADBE Advanced 3d" : legacy ? "ADBE Calder" : null;
+  if (requested === "cinema4d") match = modern ? "ADBE Cinema 4d" : legacy ? "ADBE Ernst" : null;
+  if (!match || known[match] !== true) throw new Error("Unsupported or ambiguous After Effects renderer: " + requested);
+  return match;
+}
+
+function adobepyAfterEffectsA3RenderersOrNull(available) {
+  if (!adobepyAfterEffectsIsArray(available)) return null;
+  var result = [];
+  for (var i = 0; i < available.length; i += 1) {
+    if (typeof available[i] !== "string") return null;
+    result.push(available[i]);
+  }
+  return result;
+}
+
+function adobepyAfterEffectsA3ColorOrNull(color) {
+  if (!adobepyAfterEffectsIsArray(color) || color.length !== 3) return null;
+  for (var i = 0; i < 3; i += 1) {
+    if (typeof color[i] !== "number" || !isFinite(color[i]) || color[i] < 0 || color[i] > 1) return null;
+  }
+  return [color[0], color[1], color[2]];
+}
+
+function adobepyAfterEffectsA3Equal(actual, wanted) {
+  if (typeof wanted === "number") {
+    return typeof actual === "number" && isFinite(actual) && Math.abs(actual - wanted) <= 0.000001;
+  }
+  if (adobepyAfterEffectsIsArray(wanted)) {
+    if (!adobepyAfterEffectsIsArray(actual) || actual.length !== wanted.length) return false;
+    for (var i = 0; i < wanted.length; i += 1) {
+      if (!adobepyAfterEffectsA3Equal(actual[i], wanted[i])) return false;
+    }
+    return true;
+  }
+  return actual === wanted;
+}
+
+function adobepyAfterEffectsUpdateCompSettings(compId, settings, options) {
+  var project = adobepyAfterEffectsA3Options(options, "|expectedProjectPath|undoName|");
+  var comp = adobepyAfterEffectsA3Comp(project, compId);
+  adobepyAfterEffectsEditFields(settings, "|name|width|height|duration|frameRate|pixelAspect|bgColor|workAreaStart|workAreaDuration|displayStartTime|motionBlur|shutterAngle|renderer|");
+  var plan = {}, size = 0, oldTiming = {}, timing = false;
+  var numeric = {width:[1,30000,true],height:[1,30000,true],duration:[0,10800,false],
+    frameRate:[1,99,false],pixelAspect:[0.01,100,false],workAreaStart:[0,10800,false],
+    workAreaDuration:[0,10800,false],shutterAngle:[0,720,true]};
+  for (var key in settings) {
+    if (!Object.prototype.hasOwnProperty.call(settings, key)) continue;
+    var value = settings[key];
+    var current = adobepySafeValue(comp, key);
+    if (typeof current === "undefined" || current === null) throw new Error("After Effects setting unavailable: " + key);
+    if (Object.prototype.hasOwnProperty.call(numeric, key)) {
+      value = adobepyAfterEffectsA3Number(value, key, numeric[key][0], numeric[key][1], numeric[key][2]);
+    } else if (key === "name") value = adobepyAfterEffectsA3Name(value);
+    else if (key === "motionBlur") value = adobepyAfterEffectsEditBoolean(settings, key, false);
+    else if (key === "bgColor") {
+      if (!adobepyAfterEffectsIsArray(value) || value.length !== 3) throw new Error("Invalid After Effects setting bgColor");
+      for (var c = 0; c < 3; c += 1) adobepyAfterEffectsA3Number(value[c], key, 0, 1, false);
+    } else if (key === "displayStartTime") {
+      var version = /^(\d+)\.(\d+)/.exec(String(app.version || ""));
+      var min = version && (Number(version[1]) > 17 || (Number(version[1]) === 17 && Number(version[2]) >= 1)) ? -10800 : 0;
+      value = adobepyAfterEffectsA3Number(value, key, min, 86339, false);
+    } else if (key === "renderer") value = adobepyAfterEffectsA3Renderer(comp, value);
+    if (key === "duration" || key === "frameRate" || key === "workAreaStart" || key === "workAreaDuration") timing = true;
+    plan[key] = value;
+    size += 1;
+  }
+  if (!size) throw new Error("After Effects settings must not be empty");
+
+  // Validate the final combination using the current omitted values, before the
+  // undo group. Resize the work area in a valid order before shortening a comp.
+  if (timing) {
+    var timeKeys = ["duration","workAreaStart","workAreaDuration"];
+    for (var t = 0; t < timeKeys.length; t += 1) {
+      var timeKey = timeKeys[t];
+      oldTiming[timeKey] = adobepyAfterEffectsA3Number(adobepySafeValue(comp, timeKey), timeKey, 0, 10800, false);
+      if (!Object.prototype.hasOwnProperty.call(plan, timeKey)) plan[timeKey] = oldTiming[timeKey];
+    }
+    if (plan.workAreaStart + plan.workAreaDuration > plan.duration + 0.000001) {
+      throw new Error("Invalid After Effects workAreaStart/workAreaDuration for final duration");
+    }
+    if (oldTiming.workAreaStart + oldTiming.workAreaDuration > oldTiming.duration + 0.000001) {
+      throw new Error("Current After Effects work area unavailable or inconsistent");
+    }
+  }
+  return adobepyAfterEffectsA3Undo(options, function () {
+    var ordinary = ["name","width","height","pixelAspect","bgColor","motionBlur","shutterAngle","renderer","frameRate","displayStartTime"];
+    for (var j = 0; j < ordinary.length; j += 1) {
+      var field = ordinary[j];
+      if (Object.prototype.hasOwnProperty.call(plan, field) && !adobepyAfterEffectsA3Equal(comp[field], plan[field])) comp[field] = plan[field];
+    }
+    if (timing) {
+      if (plan.duration > comp.duration) comp.duration = plan.duration;
+      // Move start earlier first; when moving it later, shorten the duration
+      // first if necessary. Both orders keep the intermediate range valid.
+      if (plan.workAreaStart > comp.workAreaStart && comp.workAreaDuration > plan.workAreaDuration) comp.workAreaDuration = plan.workAreaDuration;
+      if (!adobepyAfterEffectsA3Equal(comp.workAreaStart, plan.workAreaStart)) comp.workAreaStart = plan.workAreaStart;
+      if (!adobepyAfterEffectsA3Equal(comp.workAreaDuration, plan.workAreaDuration)) comp.workAreaDuration = plan.workAreaDuration;
+      if (!adobepyAfterEffectsA3Equal(comp.duration, plan.duration)) comp.duration = plan.duration;
+    }
+    var updated = adobepyAfterEffectsA3Comp(project, compId);
+    for (var k in plan) {
+      if (Object.prototype.hasOwnProperty.call(plan, k) && !adobepyAfterEffectsA3Equal(adobepySafeValue(updated, k), plan[k])) {
+        throw new Error("After Effects setting readback not confirmed: " + k);
+      }
+    }
+    return adobepyAfterEffectsItem(updated, project);
+  });
+}
+
+function adobepyAfterEffectsPrecompose(compId, layerIds, name, options) {
+  var project = adobepyAfterEffectsA3Options(options, "|expectedProjectPath|undoName|moveAllAttributes|");
+  var comp = adobepyAfterEffectsA3Comp(project, compId);
+  adobepyAfterEffectsA3Name(name);
+  if (!adobepyAfterEffectsEditBoolean(options, "moveAllAttributes", true)) throw new Error("After Effects moveAllAttributes must be true");
+  if (!adobepyAfterEffectsIsArray(layerIds) || !layerIds.length) throw new Error("After Effects nonempty layerIds required");
+  if (!comp.layers || typeof comp.layers.precompose !== "function") throw new Error("After Effects precompose unavailable");
+  var wanted = {}, indices = [], original = adobepyAfterEffectsA3LayerSnapshot(comp), remaining = [];
+  for (var i = 0; i < layerIds.length; i += 1) {
+    var id = String(adobepyAfterEffectsRequireEditId(layerIds[i], "layer"));
+    if (Object.prototype.hasOwnProperty.call(wanted, id)) throw new Error("Duplicate After Effects layer ID in precompose");
+    wanted[id] = true;
+  }
+  // Resolve position from the parent comp now, never from a cached proxy index.
+  for (var j = 0; j < original.length; j += 1) {
+    var row = original[j];
+    if (Object.prototype.hasOwnProperty.call(wanted, String(row.id))) {
+      if (adobepySafeValue(comp.layer(row.index), "locked") !== false) throw new Error("After Effects locked or unknown-lock layer");
+      indices.push(row.index);
+    } else remaining.push(row);
+  }
+  if (indices.length !== layerIds.length) throw new Error("After Effects layer not found by stable ID in parent composition");
+  var prior = adobepyAfterEffectsA3ItemIds(project);
+  return adobepyAfterEffectsA3Undo(options, function () {
+    var nested = adobepyAfterEffectsA3NewItem(project, comp.layers.precompose(indices, name, true), prior, "composition");
+    if (nested.name !== name || adobepyAfterEffectsA3Count(nested, "numLayers") !== indices.length) {
+      throw new Error("After Effects precomposition readback not confirmed");
+    }
+    var parent = adobepyAfterEffectsA3Comp(project, compId), current = adobepyAfterEffectsA3LayerSnapshot(parent);
+    if (current.length !== remaining.length + 1) throw new Error("After Effects parent layer count readback not confirmed");
+    var replacement = null, rest = 0;
+    for (var k = 0; k < current.length; k += 1) {
+      var after = current[k];
+      if (String(after.sourceId) === String(nested.id)) {
+        if (replacement) throw new Error("After Effects replacement layer ambiguous");
+        replacement = parent.layer(after.index);
+      } else {
+        if (rest >= remaining.length || String(after.id) !== String(remaining[rest].id) ||
+            after.sourceId !== remaining[rest].sourceId) throw new Error("After Effects unselected layers changed");
+        rest += 1;
+      }
+    }
+    if (!replacement || rest !== remaining.length) throw new Error("After Effects replacement layer readback not confirmed");
+    return {composition: adobepyAfterEffectsItem(nested, project),
+      parentCompositionId: parent.id, parentLayer: adobepyAfterEffectsLayer(replacement, parent)};
+  });
 }
 
 function adobepyAfterEffectsCreateTextLayer(project, compKey, options) {
@@ -2681,6 +3008,13 @@ function adobepyAfterEffectsItem(item, project, index) {
     numLayers: adobepyNumberOrNull(adobepySafeValue(item, "numLayers")),
     workAreaStart: adobepyNumberOrNull(adobepySafeValue(item, "workAreaStart")),
     workAreaDuration: adobepyNumberOrNull(adobepySafeValue(item, "workAreaDuration")),
+    pixelAspect: adobepyNumberOrNull(adobepySafeValue(item, "pixelAspect")),
+    bgColor: itemType === "composition" ? adobepyAfterEffectsA3ColorOrNull(adobepySafeValue(item, "bgColor")) : null,
+    displayStartTime: adobepyNumberOrNull(adobepySafeValue(item, "displayStartTime")),
+    motionBlur: adobepyBooleanOrNull(adobepySafeValue(item, "motionBlur")),
+    shutterAngle: adobepyNumberOrNull(adobepySafeValue(item, "shutterAngle")),
+    renderer: typeof adobepySafeValue(item, "renderer") === "string" ? item.renderer : null,
+    renderers: itemType === "composition" ? adobepyAfterEffectsA3RenderersOrNull(adobepySafeValue(item, "renderers")) : null,
     typename: itemType === "composition" ? "CompItem" : itemType === "footage" ? "FootageItem" : itemType === "folder" ? "FolderItem" : "Item"
   };
 }
